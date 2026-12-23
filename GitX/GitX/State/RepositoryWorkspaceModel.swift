@@ -186,14 +186,18 @@ final class RepositoryWorkspaceModel {
     var historyAllBranches: Bool = true
     var historyIncludeRemotes: Bool = true
     var historyTopoOrder: Bool = true
-    var historySearchQuery: String = ""
-    private(set) var loadedHistoryQuery = ""
+    var historySearch = HistorySearch() {
+        didSet {
+            if oldValue.normalized != historyFilter { historyRequest?.cancel() }
+        }
+    }
+    private(set) var loadedHistoryFilter = HistorySearch()
     private var nextHistoryOffset: Int?
     @ObservationIgnored private var historyRequest: Task<GitService.HistoryPage, Error>?
     @ObservationIgnored private var historyGeneration = 0
 
-    var historyTerm: String { historySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var historySearchPending: Bool { loadedHistoryQuery != historyTerm }
+    var historyFilter: HistorySearch { historySearch.normalized }
+    var historySearchPending: Bool { loadedHistoryFilter != historyFilter }
     var isSelectingUncommittedInHistory: Bool = false
     var selectedCommit: GitCommit?
     var selectedCommitFiles: [CommitFileStat] = []
@@ -1899,7 +1903,7 @@ final class RepositoryWorkspaceModel {
             }
         }
 
-        let query = historyTerm
+        let query = historyFilter
         let previousCommitHash = reset ? selectedCommit?.hash : nil
         let wasSelectingUncommitted = query.isEmpty && reset && isSelectingUncommittedInHistory
         let offset = reset ? 0 : nextHistoryOffset ?? 0
@@ -1907,12 +1911,12 @@ final class RepositoryWorkspaceModel {
         let all = historyAllBranches, remotes = historyIncludeRemotes, topo = historyTopoOrder
         let request = Task {
             try await GitService.historyPage(at: path, allBranches: all, includeRemotes: remotes,
-                                             topoOrder: topo, searchQuery: query, offset: offset)
+                                             topoOrder: topo, search: query, offset: offset)
         }
         historyRequest = request
         do {
             let page = try await request.value
-            guard generation == historyGeneration, query == historyTerm else { return }
+            guard generation == historyGeneration, query == historyFilter else { return }
             let fetched = page.commits
             let updatedCommits: [GitCommit]
             if reset {
@@ -1939,8 +1943,8 @@ final class RepositoryWorkspaceModel {
                 return (rows, maxLanes, dates)
             }.value
 
-            guard generation == historyGeneration, query == historyTerm else { return }
-            loadedHistoryQuery = query
+            guard generation == historyGeneration, query == historyFilter else { return }
+            loadedHistoryFilter = query
             nextHistoryOffset = page.nextOffset
             commits = updatedCommits
             graphRows = computed.0

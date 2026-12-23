@@ -29,7 +29,11 @@ struct RepoRefDrawerView: View {
                 text: $query,
                 prompt: lang.t("搜索分支、标签…", "Search branches, tags…"),
                 hint: lang.t("搜索本地和远程分支、工作树、贮藏、标签", "Search branches, remotes, worktrees, stashes and tags")
-            )
+            ) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
             .padding([.horizontal, .top], 10)
             .padding(.bottom, 4)
             ScrollView {

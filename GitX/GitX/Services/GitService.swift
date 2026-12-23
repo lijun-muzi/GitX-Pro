@@ -797,11 +797,11 @@ enum GitService {
     // visible page without loading the entire repository or rescanning prior hits.
     static func historyPage(
         at path: String, allBranches: Bool, includeRemotes: Bool, topoOrder: Bool,
-        searchQuery: String, limit: Int = 200, offset: Int = 0
+        search: HistorySearch, limit: Int = 200, offset: Int = 0
     ) async throws -> HistoryPage {
-        let term = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filter = search.normalized
         let language = L10n.current
-        let batchSize = term.isEmpty ? limit + 1 : max(2048, limit + 1)
+        let batchSize = filter.isEmpty ? limit + 1 : max(2048, limit + 1)
         var cursor = offset
         var matches: [GitCommit] = []
         while true {
@@ -810,7 +810,8 @@ enum GitService {
                                             topoOrder: topoOrder, limit: batchSize, skip: cursor)
             try Task.checkCancellation()
             for commit in batch {
-                if commit.matchesHistory(term, language: language) {
+                try Task.checkCancellation()
+                if filter.matches(commit, language: language) {
                     if matches.count == limit { return HistoryPage(commits: matches, nextOffset: cursor) }
                     matches.append(commit)
                 }

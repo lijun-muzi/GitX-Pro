@@ -1,29 +1,26 @@
 import SwiftUI
 
-struct WorkspaceSearchField: View {
+struct WorkspaceSearchField<Leading: View>: View {
     @Binding var text: String
     let prompt: String
     let hint: String
     var loading = false
+    @ViewBuilder var leading: () -> Leading
     @Environment(\.appLanguage) private var lang
     @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
-            if loading {
-                ProgressView().controlSize(.mini)
-            } else {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
+            leading()
             TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .accessibilityLabel(hint)
+                .help(hint)
                 .onExitCommand {
                     if text.isEmpty { focused = false } else { text = "" }
                 }
+            if loading { ProgressView().controlSize(.mini) }
             if !text.isEmpty {
                 Button {
                     text = ""
@@ -44,6 +41,5 @@ struct WorkspaceSearchField: View {
                 .strokeBorder(focused ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: focused ? 2 : 0.5)
                 .allowsHitTesting(false)
         }
-        .help(hint)
     }
 }

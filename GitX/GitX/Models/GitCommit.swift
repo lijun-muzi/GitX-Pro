@@ -31,20 +31,6 @@ struct GitCommit: Identifiable, Hashable, Sendable {
         [refs.map(\.name).joined(separator: "\n"), subject, body]
             .filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
-
-    func matchesHistory(_ term: String, language: AppLanguage) -> Bool {
-        func matches(_ field: String) -> Bool { field.localizedCaseInsensitiveContains(term) }
-        if term.isEmpty || matches(hash) || matches(subject) || matches(body)
-            || matches(authorName) || matches(authorEmail) || refs.contains(where: { matches($0.name) }) {
-            return true
-        }
-        // Avoid formatting dates for every commit during an ordinary text search.
-        if term.allSatisfy({ $0.isNumber || "-: /".contains($0) }) {
-            let date = DateDisplay.compactDateTimeString(from: authorDate, language: language)
-            if date.contains(term.replacingOccurrences(of: "/", with: "-")) { return true }
-        }
-        return matches(DateDisplay.relativeString(from: authorDate, language: language))
-    }
 }
 
 struct CommitFileStat: Identifiable, Hashable, Sendable {

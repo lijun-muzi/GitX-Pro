@@ -32,7 +32,7 @@ struct HistoryView: View {
             let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
             let columns = HistoryColumns(viewport: historyWidth - 32 - scroller,
                                          lanes: model.maxLanesOverall, overrides: widths)
-            let wrapSearch = historyWidth < (lang.isEnglish ? 810 : 585)
+            let wrapSearch = historyWidth < (lang.isEnglish ? 825 : 650)
 
             VStack(spacing: 10) {
                 // Filter bar
@@ -75,7 +75,7 @@ struct HistoryView: View {
 
                     Spacer(minLength: 4)
                     if !wrapSearch {
-                        historySearch.frame(minWidth: 140, maxWidth: 290)
+                        historySearch.frame(minWidth: 200, maxWidth: model.historySearch.dates == nil ? 330 : 480)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -120,9 +120,9 @@ struct HistoryView: View {
         .task {
             await model.loadHistoryIfNeeded()
         }
-        .task(id: model.historyTerm) {
+        .task(id: model.historyFilter) {
             guard model.historySearchPending else { return }
-            if !model.historyTerm.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            if !model.historyFilter.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
             guard !Task.isCancelled, model.historySearchPending else { return }
             await model.loadHistory(reset: true)
         }
@@ -138,12 +138,9 @@ struct HistoryView: View {
     }
 
     private var historySearch: some View {
-        WorkspaceSearchField(
-            text: $model.historySearchQuery,
-            prompt: lang.t("搜索描述、分支、提交、作者或时间", "Search refs, messages, SHA, author or date"),
-            hint: lang.t("支持提交说明、分支、标签、哈希、作者、邮箱及时间（如 2026-12-23）",
-                         "Search messages, branches, tags, hash, name, email or date (e.g. 2026-12-23)"),
-            loading: model.isLoadingHistory && !model.historyTerm.isEmpty
+        HistorySearchField(
+            search: $model.historySearch,
+            loading: model.isLoadingHistory && !model.historyFilter.isEmpty
         )
     }
 
@@ -151,7 +148,7 @@ struct HistoryView: View {
         ScrollView([.horizontal, .vertical]) {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
-                    if !model.changes.isEmpty && model.historyTerm.isEmpty {
+                    if !model.changes.isEmpty && model.historyFilter.isEmpty {
                         uncommittedTopRow(columns)
                         Divider().padding(.leading, columns[.graph])
                     }
@@ -181,12 +178,12 @@ struct HistoryView: View {
             .frame(width: columns.total, alignment: .leading)
         }
         .defaultScrollAnchor(.topLeading, for: .alignment)
-        .id(model.loadedHistoryQuery)
+        .id(model.loadedHistoryFilter)
         .overlay {
             if model.graphRows.isEmpty {
                 if model.isLoadingHistory {
                     ProgressView(lang.t("正在加载提交历史...", "Loading commit history..."))
-                } else if !model.historyTerm.isEmpty || model.changes.isEmpty {
+                } else if !model.historyFilter.isEmpty || model.changes.isEmpty {
                     Text(lang.t("没有找到匹配的提交记录", "No matching commits found"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
