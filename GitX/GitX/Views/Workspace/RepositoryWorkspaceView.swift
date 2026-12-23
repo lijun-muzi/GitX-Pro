@@ -200,7 +200,7 @@ struct RepositoryWorkspaceView: View {
         let iconOnlySecondaryActions = density == .minimal
 
         return VStack(spacing: 10) {
-            // Keep the toolbar at its intrinsic width; wrap the current branch in the remaining space.
+            // Keep the project and branch on one line, even when the toolbar moves below them.
             RepositoryHeaderLayout(spacing: isCompact ? 8 : 12) {
                 HStack(spacing: isCompact ? 8 : 10) {
                     RepoAvatarBadge(name: repository.name, accentIndex: repository.accentIndex, size: isCompact ? 36 : 40, cornerRadius: 11, imagePath: store.iconPath(for: repository))
@@ -216,7 +216,7 @@ struct RepositoryWorkspaceView: View {
                         }
 
                     VStack(alignment: .leading, spacing: 2) {
-                        RepositoryTitleLayout {
+                        HStack(spacing: 6) {
                             HStack(spacing: 6) {
                                 Text(repository.name)
                                     .font(.system(size: isCompact ? 15 : 16, weight: .bold, design: .rounded))
@@ -301,9 +301,8 @@ struct RepositoryWorkspaceView: View {
                                     Text(verbatim: model.statusSummary.currentBranch)
                                         .foregroundStyle(Color.primary)
                                         .font(.system(size: 11.5, weight: .semibold))
-                                        .lineLimit(nil)
-                                        .multilineTextAlignment(.leading)
-                                        .fixedSize(horizontal: false, vertical: true)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
                                     Image(systemName: "chevron.down")
                                         .font(.system(size: 8.5, weight: .bold))
                                 }
@@ -317,7 +316,7 @@ struct RepositoryWorkspaceView: View {
                             .menuStyle(.button)
                             .menuIndicator(.hidden)
                             .buttonStyle(.plain)
-                            .help(model.statusSummary.currentBranch)
+                            .help(Text(verbatim: model.statusSummary.currentBranch))
                         }
                         .fixedSize(horizontal: false, vertical: true)
 
@@ -783,34 +782,7 @@ private struct WorkspaceIconPillButton: View {
     }
 }
 
-/// Keep the branch next to the project when there is space for a legible line.
-/// With a long project title or a narrow window give the branch its own row.
-private struct RepositoryTitleLayout: Layout {
-    private func measure(_ width: CGFloat?, _ subviews: Subviews) -> (size: CGSize, title: CGSize, branch: CGRect) {
-        let natural = subviews[0].sizeThatFits(.unspecified)
-        let ideal = subviews[1].sizeThatFits(.unspecified)
-        let available = width.flatMap { $0.isFinite ? $0 : nil } ?? (natural.width + 6 + ideal.width)
-        let inline = natural.width + 6 + min(ideal.width, 144) <= available
-        let title = subviews[0].sizeThatFits(.init(width: min(natural.width, available), height: nil))
-        let x = inline ? title.width + 6 : 0
-        let label = subviews[1].sizeThatFits(.init(width: max(0, available - x), height: nil))
-        let branch = CGRect(x: x, y: inline ? 0 : title.height + 3, width: label.width, height: label.height)
-        return (CGSize(width: available, height: max(title.height, branch.maxY)), title, branch)
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        measure(proposal.width, subviews).size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let layout = measure(bounds.width, subviews)
-        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(layout.title))
-        let branch = layout.branch.offsetBy(dx: bounds.minX, dy: bounds.minY)
-        subviews[1].place(at: branch.origin, proposal: ProposedViewSize(branch.size))
-    }
-}
-
-/// Avoid a tall, narrow column of text beside the fixed-size action groups.
+/// Move the actions below the identity when the toolbar would crowd the project and branch.
 private struct RepositoryHeaderLayout: Layout {
     let spacing: CGFloat
 
@@ -820,11 +792,9 @@ private struct RepositoryHeaderLayout: Layout {
         let remaining = available - actions.width - spacing
         if remaining >= 200 {
             let identity = subviews[0].sizeThatFits(.init(width: remaining, height: nil))
-            if identity.height <= 82 {
-                return (CGRect(origin: .zero, size: identity),
-                        CGRect(x: remaining + spacing, y: max(0, (identity.height - actions.height) / 2),
-                               width: actions.width, height: actions.height))
-            }
+            return (CGRect(origin: .zero, size: identity),
+                    CGRect(x: remaining + spacing, y: max(0, (identity.height - actions.height) / 2),
+                           width: actions.width, height: actions.height))
         }
         let identity = subviews[0].sizeThatFits(.init(width: available, height: nil))
         return (CGRect(origin: .zero, size: identity),
