@@ -169,6 +169,8 @@ struct GitFlowSheet: View {
         .onChange(of: kind) { error = nil }
     }
 
+    private var finishLabelWidth: CGFloat { lang.isEnglish ? 90 : 60 }
+
     @ViewBuilder private var finishForm: some View {
         if branches.isEmpty {
             VStack(spacing: 8) {
@@ -181,27 +183,20 @@ struct GitFlowSheet: View {
             .padding(.vertical, 22)
         } else {
             VStack(alignment: .leading, spacing: 11) {
-                Picker(lang.t("本地分支", "Local branch"), selection: $selection) {
-                    Text(lang.t("选择分支…", "Choose a branch…")).tag("")
-                    ForEach(branches, id: \.name) { branch in
-                        Text(verbatim: branch.name).tag(branch.name)
+                branchPicker
+                    .onChange(of: selection) {
+                        error = nil
+                        message = ""
+                        push = false
+                        annotate = true
                     }
-                }
-                .lineLimit(1)
-                .help(selection)
-                .onChange(of: selection) {
-                    error = nil
-                    message = ""
-                    push = false
-                    annotate = true
-                }
                 if let selected {
                     GlassHairlineDivider()
                     if let tag = selected.versionTag {
                         Toggle(lang.t("创建标签 \(tag)", "Create tag \(tag)"), isOn: $annotate)
                             .lineLimit(1).help(tag)
                         if annotate {
-                            field(lang.t("标签说明", "Message"), $message, placeholder: "Finish \(selection)", width: 72)
+                            field(lang.t("标签说明", "Message"), $message, placeholder: "Finish \(selection)", width: finishLabelWidth)
                         }
                     }
                     Toggle(lang.t("完成后删除本地源分支", "Delete local source branch after finishing"), isOn: $deleteBranch)
@@ -238,6 +233,42 @@ struct GitFlowSheet: View {
                 }
                 .padding(.horizontal, 4)
             }
+        }
+    }
+
+    private var branchPicker: some View {
+        let label = lang.t("本地分支", "Local branch")
+        let prompt = lang.t("选择分支…", "Choose a branch…")
+        let title = selected?.name ?? prompt
+        return GlassFieldRow(label: label, labelWidth: finishLabelWidth) {
+            Menu {
+                Picker(label, selection: $selection) {
+                    Text(prompt).tag("")
+                    ForEach(branches, id: \.name) { branch in
+                        Text(verbatim: branch.name).tag(branch.name)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 8) {
+                    Text(verbatim: title)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .glassInputField(minHeight: 31)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityValue(title)
+            .help(Text(verbatim: title))
         }
     }
 
