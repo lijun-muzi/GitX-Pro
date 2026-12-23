@@ -128,6 +128,82 @@ struct BranchWorkflowTests {
         }
     }
 
+    @Test func refFilterSearchesAllKindsWithoutClippingOrChangingActionTargets() {
+        let branches = [branch("main"), branch("feature/TEAM/支付"), branch("origin/team/支付", remote: true)]
+        let worktree = GitWorktree(path: "/tmp/checkout", headHash: "def", branch: "team/work",
+                                   isMain: false, isCurrent: false, isDetached: false, isBare: false,
+                                   isLocked: false, lockReason: nil, isPrunable: false, prunableReason: nil)
+        let tags = (1...40).map { GitTag(name: "v\($0)", targetHash: "abc", message: "", date: nil) }
+            + [GitTag(name: "Team/v1", targetHash: "def", message: "", date: nil)]
+        let stash = GitStash(index: 1, ref: "stash@{1}", message: "On team/test: pending", date: nil)
+        func filtered(_ query: String) -> RefDrawerResults {
+            RefDrawerResults(query: query, branches: branches, worktrees: [worktree], stashes: [stash], tags: tags)
+        }
+        let results = filtered(" team ")
+        #expect(results.local == [branches[1]])
+        #expect(results.remote == [branches[2]])
+        #expect(results.worktrees == [worktree])
+        #expect(results.stashes == [stash])
+        #expect(results.tags.map(\.name) == ["Team/v1"])
+        #expect(filtered("missing").isEmpty)
+        #expect(filtered("").tags.count == 41)
+        #expect(filtered("checkout").worktrees == [worktree])
+    }
+
+    @Test func historyMatchesDecorationsHashesMessagesPeopleAndDatesAcrossPages() async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            try await git.run(args: ["tag", "unique-tag"], in: path)
+            try await git.run(args: ["update-ref", "refs/remotes/origin/topic/支付", "HEAD"], in: path)
+            try await git.run(args: ["commit", "--allow-empty", "-m", "bug [v2]", "-m", "second line"], in: path)
+            try await git.run(args: ["commit", "--allow-empty", "-m", "latest"], in: path)
+            let log = try await GitService.commitLog(at: path)
+            func page(_ query: String, _ offset: Int = 0) async throws -> GitService.HistoryPage {
+                try await GitService.historyPage(at: path, allBranches: true, includeRemotes: true,
+                                                 topoOrder: true, searchQuery: query, limit: 1, offset: offset)
+            }
+            for term in ["initial", "origin/topic/支付", "UNIQUE-tag", String(log[2].hash.prefix(12))] {
+                let result = try await page(term)
+                #expect(result.commits == [log[2]])
+                #expect(result.nextOffset == nil)
+            }
+            for term in ["second LINE", "[v2]", log[1].hash] {
+                let result = try await page(term)
+                #expect(result.commits == [log[1]])
+            }
+            let date = DateDisplay.compactDateTimeString(from: log[0].authorDate)
+            for term in ["main", "Tester", "@EXAMPLE.com", date, date.replacingOccurrences(of: "-", with: "/")] {
+                let result = try await page(term)
+                #expect(result.commits.first == log[0])
+            }
+            let first = try await page("Tester")
+            let second = try await page("Tester", try #require(first.nextOffset))
+            let third = try await page("Tester", try #require(second.nextOffset))
+            #expect(first.commits + second.commits + third.commits == log)
+            #expect(third.nextOffset == nil)
+            #expect(log[2].descriptionHelp.contains("unique-tag"))
+            #expect(log[2].descriptionHelp.contains("origin/topic/支付"))
+            #expect(log[1].descriptionHelp.contains("second line"))
+            #expect(CommitGraphLayout.build(commits: [log[0], log[2]], filtered: true).allSatisfy { $0.lane == 0 })
+        }
+    }
+
+    @Test func resizingExtendsTableWithoutTakingWidthFromOtherColumns() {
+        let original = HistoryColumns(viewport: 820, lanes: 8, overrides: [:])
+        #expect(original.total == 820)
+        for column in HistoryColumns.Column.allCases {
+            let changed = HistoryColumns(viewport: 820, lanes: 8, overrides: [column.rawValue: original[column] + 80])
+            #expect(changed.total == 900)
+            #expect(changed[column] == original[column] + 80)
+        }
+        #expect(HistoryColumns(viewport: 460, lanes: 18, overrides: [:]).total > 460)
+        for width in 680...1024 {
+            let delta = WorkspaceLayoutMetrics.refDrawerWidth(for: CGFloat(width + 1))
+                - WorkspaceLayoutMetrics.refDrawerWidth(for: CGFloat(width))
+            #expect(delta >= 0 && delta <= 1)
+        }
+    }
+
     private func withRepository(_ body: (String) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("GitX Flow \(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

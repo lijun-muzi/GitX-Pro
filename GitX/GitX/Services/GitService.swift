@@ -788,12 +788,43 @@ enum GitService {
 
     // MARK: - History & Commit Details
 
+    struct HistoryPage: Sendable {
+        let commits: [GitCommit]
+        let nextOffset: Int?
+    }
+
+    // Offset counts Git records, not matches. Continue scanning beyond the first
+    // visible page without loading the entire repository or rescanning prior hits.
+    static func historyPage(
+        at path: String, allBranches: Bool, includeRemotes: Bool, topoOrder: Bool,
+        searchQuery: String, limit: Int = 200, offset: Int = 0
+    ) async throws -> HistoryPage {
+        let term = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let language = L10n.current
+        let batchSize = term.isEmpty ? limit + 1 : max(2048, limit + 1)
+        var cursor = offset
+        var matches: [GitCommit] = []
+        while true {
+            try Task.checkCancellation()
+            let batch = try await commitLog(at: path, allBranches: allBranches, includeRemotes: includeRemotes,
+                                            topoOrder: topoOrder, limit: batchSize, skip: cursor)
+            try Task.checkCancellation()
+            for commit in batch {
+                if commit.matchesHistory(term, language: language) {
+                    if matches.count == limit { return HistoryPage(commits: matches, nextOffset: cursor) }
+                    matches.append(commit)
+                }
+                cursor += 1
+            }
+            if batch.count < batchSize { return HistoryPage(commits: matches, nextOffset: nil) }
+        }
+    }
+
     static func commitLog(
         at path: String,
         allBranches: Bool = true,
         includeRemotes: Bool = true,
         topoOrder: Bool = true,
-        searchQuery: String = "",
         limit: Int = 200,
         skip: Int = 0
     ) async throws -> [GitCommit] {
@@ -812,17 +843,6 @@ enum GitService {
                 args.append("--remotes")
             }
             args.append("HEAD")
-        }
-
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            if trimmed.range(of: "^[0-9a-fA-F]{6,40}$", options: .regularExpression) != nil {
-                // Hash lookup
-                args.append("--grep=\(trimmed)")
-            } else {
-                args.append("-i")
-                args.append("--grep=\(trimmed)")
-            }
         }
 
         let result = try await GitRunner.shared.run(args: args, in: path, allowFailure: true)

@@ -23,78 +23,25 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header strip aligned cleanly beside macOS traffic lights
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(hex: 0xF06A4E), Color(hex: 0xF29F3D)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 8, height: 8)
-                    Text("GitX")
-                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(.primary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background {
-                    Capsule(style: .continuous)
-                        .fill(GitXTheme.cardSurface(scheme: scheme))
-                        .overlay {
-                            Capsule(style: .continuous)
-                                .strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
-                        }
-                        .shadow(color: Color.black.opacity(scheme == .dark ? 0.2 : 0.05), radius: 6, x: 0, y: 2)
-                }
-
+            HStack(spacing: 6) {
+                Text("Git-Pro")
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
                 if let update = store.updater.availableUpdate {
                     Button {
                         store.bringPrimaryWindowToFront()
                         store.updater.showUpdateSheet = true
                     } label: {
-                        HStack(spacing: 3.5) {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 10, weight: .bold))
-                            Text("v\(update.version.normalizedString)")
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(
-                            GitXTheme.accentGradient(for: 0),
-                            in: Capsule(style: .continuous)
-                        )
-                        .shadow(color: GitXTheme.accentColor(for: 0).opacity(0.32), radius: 4, x: 0, y: 2)
+                        Image(systemName: "arrow.up.circle.fill")
+                            .foregroundStyle(Color.accentColor)
                     }
                     .buttonStyle(.plain)
                     .help(lang.t("发现新版本 v\(update.version.normalizedString)，点击查看", "New version v\(update.version.normalizedString) available"))
                 }
-
-                TitlebarDragZoomArea()
-                    .frame(height: 28)
-                    .frame(maxWidth: .infinity)
-
-                GlassCircleIconButton(
-                    symbol: "sidebar.left",
-                    size: 28,
-                    iconSize: 12,
-                    help: lang.t("收起侧边栏 (⌘\\)", "Hide Sidebar (⌘\\)")
-                ) {
-                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                        session.isSidebarVisible = false
-                    }
-                }
+                Spacer(minLength: 0)
             }
-            .padding(.leading, 74)
-            .padding(.trailing, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 10)
+            .padding(.leading, 156)
+            .frame(height: 48)
             .background(TitlebarDragZoomArea())
 
             // Elevated Search Capsule with embedded ⌘K
@@ -419,16 +366,6 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .help(lang.t("刷新所有仓库状态 (⌘R)", "Refresh All Repositories (⌘R)"))
-
-                GlassCircleIconButton(
-                    symbol: "gearshape",
-                    size: 28,
-                    iconSize: 12,
-                    help: lang.t("设置 (⌘,)", "Settings (⌘,)")
-                ) {
-                    openWindow(id: "settings-window")
-                    NSApp.activate(ignoringOtherApps: true)
-                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)

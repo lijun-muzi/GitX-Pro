@@ -7,9 +7,8 @@ enum WorkspaceHeaderDensity: Equatable {
 }
 
 enum WorkspaceLayoutMetrics {
-    static let sidebarMinUserWidth: CGFloat = 244
+    static let sidebarMinUserWidth: CGFloat = 228
     static let sidebarMaxUserWidth: CGFloat = 360
-    static let sidebarCompactMinWidth: CGFloat = 216
 
     static let refDrawerRegularWidth: CGFloat = 216
     static let refDrawerMinWidth: CGFloat = 172
@@ -33,28 +32,15 @@ enum WorkspaceLayoutMetrics {
         let clampedPreferred = min(sidebarMaxUserWidth, max(sidebarMinUserWidth, preferredWidth))
         guard windowWidth > 0 else { return clampedPreferred }
 
-        let maxAllowed: CGFloat
-        if windowWidth >= 1220 {
-            maxAllowed = sidebarMaxUserWidth
-        } else if windowWidth >= 1020 {
-            maxAllowed = max(236, min(clampedPreferred, windowWidth * 0.24))
-        } else {
-            maxAllowed = max(sidebarCompactMinWidth, min(236, windowWidth * 0.245))
-        }
-
+        // Leave both panes usable without snapping to a different width at breakpoints.
+        let maxAllowed = max(sidebarMinUserWidth, windowWidth - 672)
         return min(clampedPreferred, maxAllowed).rounded(.down)
     }
 
-    /// Calculates the branch/stash drawer width based on the available workspace width.
     static func refDrawerWidth(for workspaceWidth: CGFloat) -> CGFloat {
         guard workspaceWidth > 0 else { return refDrawerRegularWidth }
-        if workspaceWidth >= 900 {
-            return refDrawerRegularWidth
-        }
-        if workspaceWidth >= 760 {
-            return 184
-        }
-        return refDrawerMinWidth
+        let fraction = min(1, max(0, (workspaceWidth - 700) / 200))
+        return (refDrawerMinWidth + fraction * (refDrawerRegularWidth - refDrawerMinWidth)).rounded()
     }
 
     static func clampedRefDrawerWidth(_ width: CGFloat, workspaceWidth: CGFloat) -> CGFloat {
@@ -78,5 +64,43 @@ enum WorkspaceLayoutMetrics {
     /// Returns true when the History view should use compact filter pills and narrower table columns.
     static func isHistoryCompact(for historyWidth: CGFloat) -> Bool {
         historyWidth > 0 && historyWidth < 680
+    }
+}
+
+struct HistoryColumns {
+    enum Column: String, CaseIterable {
+        case graph, description, commit, author, date
+
+        func clamped(_ width: CGFloat) -> CGFloat {
+            let bounds: ClosedRange<CGFloat>
+            switch self {
+            case .graph: bounds = 58...4096
+            case .description: bounds = 180...4096
+            case .commit: bounds = 64...340
+            case .author: bounds = 68...720
+            case .date: bounds = 68...280
+            }
+            return min(bounds.upperBound, max(bounds.lowerBound, width.rounded()))
+        }
+    }
+
+    private let widths: [Column: CGFloat]
+    subscript(column: Column) -> CGFloat { widths[column, default: column.clamped(0)] }
+    var total: CGFloat { widths.values.reduce(0, +) }
+
+    init(viewport: CGFloat, lanes: Int, overrides: [String: CGFloat]) {
+        let compact = viewport < 650
+        let graph = max(64, CGFloat(lanes) * 14 + 22)
+        let hash: CGFloat = compact ? 80 : 94
+        let author: CGFloat = compact ? 94 : 126
+        let date: CGFloat = compact ? 78 : 92
+        // Compute the flexible default before applying overrides so moving a
+        // divider extends the table instead of taking space from its neighbour.
+        let description = max(220, viewport - min(graph, 134) - hash - author - date)
+        let defaults: [Column: CGFloat] = [.graph: graph, .description: description, .commit: hash,
+                                          .author: author, .date: date]
+        widths = Dictionary(uniqueKeysWithValues: defaults.map { column, width in
+            (column, column.clamped(overrides[column.rawValue] ?? width))
+        })
     }
 }

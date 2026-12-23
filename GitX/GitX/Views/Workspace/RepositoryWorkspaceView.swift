@@ -177,7 +177,7 @@ struct RepositoryWorkspaceView: View {
         let width = WorkspaceLayoutMetrics.clampedRefDrawerWidth(base + drawerTranslation, workspaceWidth: workspaceWidth)
         return RepoRefDrawerView(model: model, width: width)
             .overlay(alignment: .trailing) {
-                DrawerResizeHandle(
+                HorizontalResizeHandle(
                     onDrag: { drawerTranslation = $0 },
                     onEnd: { delta in
                         preferredDrawerWidth = WorkspaceLayoutMetrics.clampedRefDrawerWidth(
@@ -187,15 +187,10 @@ struct RepositoryWorkspaceView: View {
                     },
                     onReset: { preferredDrawerWidth = 0 }
                 )
-                .frame(width: 14)
+                .frame(width: 10)
                 .frame(maxHeight: .infinity)
-                .background {
-                    Capsule()
-                        .fill(drawerTranslation == 0 ? Color.secondary.opacity(0.4) : Color.accentColor)
-                        .frame(width: 3, height: 40)
-                }
                 .help(lang.t("左右拖动调整分支栏宽度，双击恢复默认", "Drag to resize the branch sidebar. Double-click to reset."))
-                .offset(x: 8)
+                .offset(x: 5)
             }
             .zIndex(1)
     }
@@ -779,48 +774,6 @@ private struct WorkspaceIconPillButton: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-        }
-    }
-}
-
-private struct DrawerResizeHandle: NSViewRepresentable {
-    let onDrag: (CGFloat) -> Void
-    let onEnd: (CGFloat) -> Void
-    let onReset: () -> Void
-
-    func makeNSView(context: Context) -> HandleView { HandleView() }
-
-    func updateNSView(_ view: HandleView, context: Context) {
-        view.handle = self
-    }
-
-    final class HandleView: NSView {
-        var handle: DrawerResizeHandle?
-        private var startX: CGFloat?
-
-        override var mouseDownCanMoveWindow: Bool { false }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-        override func resetCursorRects() {
-            addCursorRect(bounds, cursor: .resizeLeftRight)
-        }
-
-        override func mouseDown(with event: NSEvent) {
-            if event.clickCount == 2 {
-                startX = nil
-                handle?.onReset()
-            } else {
-                startX = event.locationInWindow.x
-            }
-        }
-
-        override func mouseDragged(with event: NSEvent) {
-            if let startX { handle?.onDrag(event.locationInWindow.x - startX) }
-        }
-
-        override func mouseUp(with event: NSEvent) {
-            defer { startX = nil }
-            if let startX { handle?.onEnd(event.locationInWindow.x - startX) }
         }
     }
 }

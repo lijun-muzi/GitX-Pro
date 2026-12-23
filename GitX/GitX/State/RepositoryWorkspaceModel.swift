@@ -187,6 +187,13 @@ final class RepositoryWorkspaceModel {
     var historyIncludeRemotes: Bool = true
     var historyTopoOrder: Bool = true
     var historySearchQuery: String = ""
+    private(set) var loadedHistoryQuery = ""
+    private var nextHistoryOffset: Int?
+    @ObservationIgnored private var historyRequest: Task<GitService.HistoryPage, Error>?
+    @ObservationIgnored private var historyGeneration = 0
+
+    var historyTerm: String { historySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var historySearchPending: Bool { loadedHistoryQuery != historyTerm }
     var isSelectingUncommittedInHistory: Bool = false
     var selectedCommit: GitCommit?
     var selectedCommitFiles: [CommitFileStat] = []
@@ -1874,31 +1881,39 @@ final class RepositoryWorkspaceModel {
     // MARK: - History
 
     func loadHistoryIfNeeded() async {
-        if !historyLoadedOnce {
+        if !historyLoadedOnce && !isLoadingHistory {
             await loadHistory(reset: true)
         }
     }
 
     func loadHistory(reset: Bool = false, preserveSelection: Bool = false) async {
-        if isLoadingHistory { return }
+        if !reset && (isLoadingHistory || historySearchPending || nextHistoryOffset == nil) { return }
+        historyRequest?.cancel()
+        historyGeneration += 1
+        let generation = historyGeneration
         isLoadingHistory = true
-        defer { isLoadingHistory = false }
+        defer {
+            if generation == historyGeneration {
+                isLoadingHistory = false
+                historyRequest = nil
+            }
+        }
 
+        let query = historyTerm
         let previousCommitHash = reset ? selectedCommit?.hash : nil
-        let wasSelectingUncommitted = reset && isSelectingUncommittedInHistory
-
-        let skip = reset ? 0 : commits.count
-        let pageSize = 200
+        let wasSelectingUncommitted = query.isEmpty && reset && isSelectingUncommittedInHistory
+        let offset = reset ? 0 : nextHistoryOffset ?? 0
+        let path = repository.path
+        let all = historyAllBranches, remotes = historyIncludeRemotes, topo = historyTopoOrder
+        let request = Task {
+            try await GitService.historyPage(at: path, allBranches: all, includeRemotes: remotes,
+                                             topoOrder: topo, searchQuery: query, offset: offset)
+        }
+        historyRequest = request
         do {
-            let fetched = try await GitService.commitLog(
-                at: repository.path,
-                allBranches: historyAllBranches,
-                includeRemotes: historyIncludeRemotes,
-                topoOrder: historyTopoOrder,
-                searchQuery: historySearchQuery,
-                limit: pageSize,
-                skip: skip
-            )
+            let page = try await request.value
+            guard generation == historyGeneration, query == historyTerm else { return }
+            let fetched = page.commits
             let updatedCommits: [GitCommit]
             if reset {
                 updatedCommits = fetched
@@ -1910,8 +1925,8 @@ final class RepositoryWorkspaceModel {
             // Build graph layout and relative dates off the main thread.
             let lang = L10n.current
             let computed = await Task.detached(priority: .userInitiated) { () -> ([CommitGraphRow], Int, [String: String]) in
-                let rows = CommitGraphLayout.build(commits: updatedCommits)
-                let maxLanes = min(8, max(2, rows.map(\.maxLaneCount).max() ?? 2))
+                let rows = CommitGraphLayout.build(commits: updatedCommits, filtered: !query.isEmpty)
+                let maxLanes = max(2, rows.map(\.maxLaneCount).max() ?? 2)
                 let now = Date()
                 let formatter = RelativeDateTimeFormatter()
                 formatter.locale = lang.locale
@@ -1924,15 +1939,23 @@ final class RepositoryWorkspaceModel {
                 return (rows, maxLanes, dates)
             }.value
 
+            guard generation == historyGeneration, query == historyTerm else { return }
+            loadedHistoryQuery = query
+            nextHistoryOffset = page.nextOffset
             commits = updatedCommits
             graphRows = computed.0
             maxLanesOverall = computed.1
             commitRelativeDates = computed.2
             commitRelativeDatesLanguage = lang
-            hasMoreCommits = fetched.count == pageSize
+            hasMoreCommits = page.nextOffset != nil
             historyLoadedOnce = true
 
             if reset {
+                if commits.isEmpty {
+                    commitSelectTask?.cancel()
+                    commitFileDiffTask?.cancel()
+                    selectedCommitFilePath = nil
+                }
                 if preserveSelection {
                     if wasSelectingUncommitted && !changes.isEmpty {
                         selectUncommittedInHistory()
@@ -1964,6 +1987,7 @@ final class RepositoryWorkspaceModel {
                 }
             }
         } catch {
+            guard generation == historyGeneration, !request.isCancelled else { return }
             appStore?.showToast(L10n.t("加载历史失败：\(error.localizedDescription)", "Failed to load history: \(error.localizedDescription)"), isError: true)
         }
     }

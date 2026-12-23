@@ -17,113 +17,137 @@ struct RepoRefDrawerView: View {
     @State private var tagsExpanded = false
     @State private var worktreesExpanded = false
 
+    @State private var query = ""
+    @State private var collapsedResults = Set<String>()
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                // Local Branches
-                drawerSection(
-                    title: lang.t("本地分支", "Local Branches"),
-                    icon: "arrow.triangle.branch",
-                    count: model.localBranches.count,
-                    tint: Color(hex: 0x10B981),
-                    isExpanded: $localExpanded,
-                    addHelp: lang.t("新建分支", "New Branch")
-                ) {
-                    model.branchStartPoint = nil
-                    model.showCreateBranchSheet = true
-                } content: {
-                    branchTree(model.localBranches, expanded: $localFolders)
-                }
-
-                // Worktrees
-                drawerSection(
-                    title: lang.t("工作树", "Worktrees"),
-                    icon: "rectangle.stack",
-                    count: model.worktrees.count,
-                    tint: Color(hex: 0x0EA5E9),
-                    isExpanded: $worktreesExpanded,
-                    addHelp: lang.t("新建工作树", "New Worktree")
-                ) {
-                    model.worktreeStartPoint = nil
-                    model.worktreePresetBranch = nil
-                    model.showCreateWorktreeSheet = true
-                } content: {
-                    if model.worktrees.isEmpty {
-                        Text(lang.t("暂无工作树", "No worktrees"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                    } else {
-                        ForEach(model.worktrees) { worktree in
-                            worktreeRow(worktree)
-                        }
+        let results = RefDrawerResults(query: term, branches: model.branches, worktrees: model.worktrees,
+                                       stashes: model.stashes, tags: model.tags)
+        VStack(spacing: 0) {
+            WorkspaceSearchField(
+                text: $query,
+                prompt: lang.t("搜索分支、标签…", "Search branches, tags…"),
+                hint: lang.t("搜索本地和远程分支、工作树、贮藏、标签", "Search branches, remotes, worktrees, stashes and tags")
+            )
+            .padding([.horizontal, .top], 10)
+            .padding(.bottom, 4)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if !term.isEmpty && results.isEmpty {
+                        Text(lang.t("没有匹配的结果", "No matches"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
                     }
-                }
-
-                // Stashes
-                drawerSection(
-                    title: lang.t("已贮藏", "Stashes"),
-                    icon: "archivebox",
-                    count: model.stashes.count,
-                    tint: Color(hex: 0x8B5CF6),
-                    isExpanded: $stashesExpanded,
-                    addHelp: lang.t("保存贮藏", "Save Stash")
-                ) {
-                    model.showSaveStashSheet = true
-                } content: {
-                    if model.stashes.isEmpty {
-                        Text(lang.t("暂无贮藏", "No stashes"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                    } else {
-                        ForEach(model.stashes) { stash in
-                            stashRow(stash)
-                        }
-                    }
-                }
-
-                // Remote Branches
-                if !model.remoteBranches.isEmpty {
+                    // Local Branches
                     drawerSection(
-                        title: lang.t("远程分支", "Remote Branches"),
-                        icon: "cloud",
-                        count: model.remoteBranches.count,
-                        tint: Color(hex: 0x3B82F6),
-                        isExpanded: $remoteExpanded
+                        title: lang.t("本地分支", "Local Branches"),
+                        icon: "arrow.triangle.branch",
+                        count: results.local.count,
+                        tint: Color(hex: 0x10B981),
+                        isExpanded: $localExpanded,
+                        addHelp: lang.t("新建分支", "New Branch")
                     ) {
-                        branchTree(model.remoteBranches, expanded: $remoteFolders)
+                        model.branchStartPoint = nil
+                        model.showCreateBranchSheet = true
+                    } content: {
+                        branchTree(results.local, expanded: $localFolders)
                     }
-                }
 
-                // Tags
-                drawerSection(
-                    title: lang.t("标签", "Tags"),
-                    icon: "tag",
-                    count: model.tags.count,
-                    tint: Color(hex: 0xF59E0B),
-                    isExpanded: $tagsExpanded,
-                    addHelp: lang.t("新建标签", "New Tag")
-                ) {
-                    model.tagTargetHash = nil
-                    model.showCreateTagSheet = true
-                } content: {
-                    if model.tags.isEmpty {
-                        Text(lang.t("暂无标签", "No tags"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                    } else {
-                        ForEach(model.tags.prefix(30)) { tag in
-                            tagRow(tag)
+                    // Worktrees
+                    drawerSection(
+                        title: lang.t("工作树", "Worktrees"),
+                        icon: "rectangle.stack",
+                        count: results.worktrees.count,
+                        tint: Color(hex: 0x0EA5E9),
+                        isExpanded: $worktreesExpanded,
+                        addHelp: lang.t("新建工作树", "New Worktree")
+                    ) {
+                        model.worktreeStartPoint = nil
+                        model.worktreePresetBranch = nil
+                        model.showCreateWorktreeSheet = true
+                    } content: {
+                        if results.worktrees.isEmpty {
+                            Text(lang.t("暂无工作树", "No worktrees"))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                        } else {
+                            ForEach(results.worktrees) { worktree in
+                                worktreeRow(worktree)
+                            }
+                        }
+                    }
+
+                    // Stashes
+                    drawerSection(
+                        title: lang.t("已贮藏", "Stashes"),
+                        icon: "archivebox",
+                        count: results.stashes.count,
+                        tint: Color(hex: 0x8B5CF6),
+                        isExpanded: $stashesExpanded,
+                        addHelp: lang.t("保存贮藏", "Save Stash")
+                    ) {
+                        model.showSaveStashSheet = true
+                    } content: {
+                        if results.stashes.isEmpty {
+                            Text(lang.t("暂无贮藏", "No stashes"))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                        } else {
+                            ForEach(results.stashes) { stash in
+                                stashRow(stash)
+                            }
+                        }
+                    }
+
+                    // Remote Branches
+                    if !results.remote.isEmpty {
+                        drawerSection(
+                            title: lang.t("远程分支", "Remote Branches"),
+                            icon: "cloud",
+                            count: results.remote.count,
+                            tint: Color(hex: 0x3B82F6),
+                            isExpanded: $remoteExpanded
+                        ) {
+                            branchTree(results.remote, expanded: $remoteFolders)
+                        }
+                    }
+
+                    // Tags
+                    drawerSection(
+                        title: lang.t("标签", "Tags"),
+                        icon: "tag",
+                        count: results.tags.count,
+                        tint: Color(hex: 0xF59E0B),
+                        isExpanded: $tagsExpanded,
+                        addHelp: lang.t("新建标签", "New Tag")
+                    ) {
+                        model.tagTargetHash = nil
+                        model.showCreateTagSheet = true
+                    } content: {
+                        if results.tags.isEmpty {
+                            Text(lang.t("暂无标签", "No tags"))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                        } else {
+                            ForEach(results.tags) { tag in
+                                tagRow(tag)
+                            }
                         }
                     }
                 }
+                .padding(10)
             }
-            .padding(10)
+            .id(term)
+            .onChange(of: term) { collapsedResults.removeAll() }
         }
         .frame(width: width)
         .glassCard(cornerRadius: 16, padding: 0)
@@ -144,6 +168,7 @@ struct RepoRefDrawerView: View {
         }
     }
 
+    @ViewBuilder
     private func drawerSection<Content: View>(
         title: String,
         icon: String,
@@ -154,91 +179,106 @@ struct RepoRefDrawerView: View {
         onAdd: (() -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                Button {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                        isExpanded.wrappedValue.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 10)
-                        Image(systemName: icon)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(tint)
-                        Text(title)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Text("\(count)")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.tertiary)
-                        Spacer(minLength: 2)
-                    }
-                    .contentShape(Rectangle())
+        if term.isEmpty || count > 0 {
+            let expanded = term.isEmpty ? isExpanded : Binding(
+                get: { !collapsedResults.contains(icon) },
+                set: { open in
+                    if open { collapsedResults.remove(icon) } else { collapsedResults.insert(icon) }
                 }
-                .buttonStyle(.plain)
+            )
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Button {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                            expanded.wrappedValue.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 10)
+                            Image(systemName: icon)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(tint)
+                            Text(title)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text("\(count)")
+                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.tertiary)
+                            Spacer(minLength: 2)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
 
-                if let onAdd {
-                    GlassCircleIconButton(
-                        symbol: "plus",
-                        size: 22,
-                        iconSize: 10,
-                        help: addHelp ?? lang.t("新建", "New"),
-                        action: onAdd
-                    )
+                    if let onAdd {
+                        GlassCircleIconButton(
+                            symbol: "plus",
+                            size: 22,
+                            iconSize: 10,
+                            help: addHelp ?? lang.t("新建", "New"),
+                            action: onAdd
+                        )
+                    }
                 }
-            }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
 
-            if isExpanded.wrappedValue {
-                VStack(alignment: .leading, spacing: 1) {
-                    content()
+                if expanded.wrappedValue {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        content()
+                    }
                 }
             }
         }
     }
 
+    @ViewBuilder
     private func branchTree(_ branches: [GitBranch], expanded: Binding<Set<String>>) -> some View {
-        ForEach(BranchTreeRow.visibleRows(branches, expanded: expanded.wrappedValue)) { row in
-            let indent = CGFloat(row.depth) * 14
-            if let branch = row.branch {
-                branchRow(branch, title: row.title)
-                    .padding(.leading, indent)
-            } else {
-                let isOpen = expanded.wrappedValue.contains(row.path)
-                Button {
-                    if isOpen {
-                        expanded.wrappedValue.remove(row.path)
-                    } else {
-                        expanded.wrappedValue.insert(row.path)
-                    }
-                } label: {
-                    DrawerHoverRow(isActive: false) {
-                        HStack(spacing: 5) {
-                            Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 10)
-                            Image(systemName: isOpen ? "folder.fill" : "folder")
-                                .foregroundStyle(Color.accentColor)
-                            Text(row.title)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 0)
+        if !term.isEmpty {
+            ForEach(branches) { branch in
+                branchRow(branch, title: branch.name)
+            }
+        } else {
+            ForEach(BranchTreeRow.visibleRows(branches, expanded: expanded.wrappedValue)) { row in
+                let indent = CGFloat(row.depth) * 14
+                if let branch = row.branch {
+                    branchRow(branch, title: row.title)
+                        .padding(.leading, indent)
+                } else {
+                    let isOpen = expanded.wrappedValue.contains(row.path)
+                    Button {
+                        if isOpen {
+                            expanded.wrappedValue.remove(row.path)
+                        } else {
+                            expanded.wrappedValue.insert(row.path)
                         }
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 5.5)
-                        .contentShape(Rectangle())
+                    } label: {
+                        DrawerHoverRow(isActive: false) {
+                            HStack(spacing: 5) {
+                                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 10)
+                                Image(systemName: isOpen ? "folder.fill" : "folder")
+                                    .foregroundStyle(Color.accentColor)
+                                Text(row.title)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 0)
+                            }
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 5.5)
+                            .contentShape(Rectangle())
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .help(row.path)
+                    .padding(.leading, indent)
                 }
-                .buttonStyle(.plain)
-                .help(row.path)
-                .padding(.leading, indent)
             }
         }
     }
@@ -255,7 +295,8 @@ struct RepoRefDrawerView: View {
                 Text(title)
                     .font(.system(size: 12, weight: branch.isCurrent ? .bold : .regular))
                     .foregroundStyle(branch.isCurrent ? Color.primary : Color.primary.opacity(0.84))
-                    .lineLimit(1)
+                    .lineLimit(term.isEmpty ? 1 : nil)
+                    .fixedSize(horizontal: false, vertical: true)
                     .truncationMode(.middle)
                 Spacer(minLength: 2)
                 if let occupied {
@@ -353,7 +394,8 @@ struct RepoRefDrawerView: View {
                 Text(worktree.displayTitle)
                     .font(.system(size: 11.5, weight: worktree.isCurrent ? .bold : .regular))
                     .foregroundStyle(worktree.isPrunable ? Color(hex: 0xD97706) : (worktree.isCurrent ? Color.primary : Color.primary.opacity(0.84)))
-                    .lineLimit(1)
+                    .lineLimit(term.isEmpty ? 1 : nil)
+                    .fixedSize(horizontal: false, vertical: true)
                     .truncationMode(.middle)
                 Spacer(minLength: 2)
                 if worktree.isLocked {
@@ -373,7 +415,7 @@ struct RepoRefDrawerView: View {
             .padding(.vertical, 5.5)
         }
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .help(worktree.abbreviatedPath)
+        .help("\(worktree.displayTitle)\n\(worktree.abbreviatedPath)")
         .onTapGesture(count: 2) {
             if !worktree.isCurrent && !worktree.isPrunable && !worktree.isBare {
                 Task { _ = await store.openWorktree(worktree, from: model.repository, inNewWindow: false) }
@@ -485,13 +527,15 @@ struct RepoRefDrawerView: View {
                 Text(stash.message)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Color.primary.opacity(0.84))
-                    .lineLimit(1)
+                    .lineLimit(term.isEmpty ? 1 : nil)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 2)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5.5)
         }
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .help("\(stash.ref)\n\(stash.message)")
         .onTapGesture {
             model.branchesSubTab = .stashes
             model.selectedTab = .branches
@@ -515,13 +559,15 @@ struct RepoRefDrawerView: View {
                 Text(tag.name)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Color.primary.opacity(0.84))
-                    .lineLimit(1)
+                    .lineLimit(term.isEmpty ? 1 : nil)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 2)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5.5)
         }
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .help(tag.name)
         .contextMenu {
             Button(lang.t("推送标签", "Push Tag")) { Task { await model.pushTag(tag.name) } }
             Button(lang.t("复制标签名", "Copy Tag Name")) { model.copyToClipboard(tag.name, label: lang.t("已复制标签名", "Copied tag name")) }

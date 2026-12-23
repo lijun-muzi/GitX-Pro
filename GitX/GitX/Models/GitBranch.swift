@@ -80,3 +80,27 @@ struct BranchTreeRow: Identifiable {
         return result
     }
 }
+
+/// Filter original refs, retaining their full names and action targets.
+struct RefDrawerResults {
+    let local: [GitBranch]
+    let remote: [GitBranch]
+    let worktrees: [GitWorktree]
+    let stashes: [GitStash]
+    let tags: [GitTag]
+
+    var isEmpty: Bool {
+        local.isEmpty && remote.isEmpty && worktrees.isEmpty && stashes.isEmpty && tags.isEmpty
+    }
+
+    init(query: String, branches: [GitBranch], worktrees: [GitWorktree], stashes: [GitStash], tags: [GitTag]) {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        func matches(_ value: String) -> Bool { term.isEmpty || value.localizedCaseInsensitiveContains(term) }
+        let results = branches.filter { matches($0.name) }
+        local = results.filter { !$0.isRemote }
+        remote = results.filter(\.isRemote)
+        self.worktrees = worktrees.filter { matches($0.branch ?? "") || matches($0.path) || matches($0.headHash) }
+        self.stashes = stashes.filter { matches($0.ref) || matches($0.message) }
+        self.tags = tags.filter { matches($0.name) }
+    }
+}

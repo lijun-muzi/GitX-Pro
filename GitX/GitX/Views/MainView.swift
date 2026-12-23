@@ -4,11 +4,10 @@ import SwiftUI
 struct MainView: View {
     let session: WindowSession
     @Environment(AppStore.self) private var store
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.openWindow) private var openWindow
     @Environment(\.appLanguage) private var lang
     @State private var sidebarWidth: CGFloat = 272
-    @State private var dragStartWidth: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var bindableStore = store
@@ -34,42 +33,17 @@ struct MainView: View {
                         SidebarView()
                             .frame(width: effectiveSidebarWidth, height: totalHeight)
                             .clipped()
-                            .transition(.move(edge: .leading).combined(with: .opacity))
-
-                        // Crisp hairline divider with interactive resize handle
-                        Rectangle()
-                            .fill(Color.clear)
-                            .frame(width: 6)
-                            .overlay {
-                                Rectangle()
-                                    .fill(GitXTheme.cardBorder(scheme: scheme))
-                                    .frame(width: 1)
+                            .overlay(alignment: .trailing) {
+                                HorizontalResizeHandle(
+                                    onDrag: { resizeSidebar(from: effectiveSidebarWidth, by: $0, in: totalWidth) },
+                                    onEnd: { resizeSidebar(from: effectiveSidebarWidth, by: $0, in: totalWidth) },
+                                    onReset: { sidebarWidth = 272 }
+                                )
+                                .frame(width: 10)
+                                .background { Divider() }
+                                .help(lang.t("拖动调整仓库栏宽度，双击复原", "Drag to resize the sidebar. Double-click to reset."))
+                                .offset(x: 5)
                             }
-                            .contentShape(Rectangle())
-                            .onHover { hovering in
-                                if hovering {
-                                    NSCursor.resizeLeftRight.push()
-                                } else {
-                                    NSCursor.pop()
-                                }
-                            }
-                            .gesture(
-                                DragGesture(minimumDistance: 1)
-                                    .onChanged { value in
-                                        let base = dragStartWidth ?? effectiveSidebarWidth
-                                        if dragStartWidth == nil {
-                                            dragStartWidth = effectiveSidebarWidth
-                                        }
-                                        sidebarWidth = min(
-                                            WorkspaceLayoutMetrics.sidebarMaxUserWidth,
-                                            max(WorkspaceLayoutMetrics.sidebarMinUserWidth, base + value.translation.width)
-                                        )
-                                    }
-                                    .onEnded { _ in
-                                        dragStartWidth = nil
-                                    }
-                            )
-                            .padding(.horizontal, -3)
                             .zIndex(5)
                     }
 
@@ -95,49 +69,11 @@ struct MainView: View {
                                 }
                             }
                             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                            .padding(.top, (!session.isSidebarVisible && session.openTabRepoIds.isEmpty) ? 28 : 0)
-
-                            if !session.isSidebarVisible {
-                                VStack {
-                                    HStack(spacing: 8) {
-                                        GlassCircleIconButton(
-                                            symbol: "sidebar.left",
-                                            size: 30,
-                                            iconSize: 12.5,
-                                            useCardSurface: true,
-                                            help: lang.t("展开侧边栏 (⌘\\)", "Show Sidebar (⌘\\)")
-                                        ) {
-                                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                                                session.isSidebarVisible = true
-                                            }
-                                        }
-                                        .padding(.leading, 78)
-                                        .padding(.top, session.openTabRepoIds.isEmpty ? 9 : -39)
-
-                                        GlassCircleIconButton(
-                                            symbol: "gearshape",
-                                            size: 30,
-                                            iconSize: 12.5,
-                                            useCardSurface: true,
-                                            help: lang.t("设置 (⌘,)", "Settings (⌘,)")
-                                        ) {
-                                            openWindow(id: "settings-window")
-                                            NSApp.activate(ignoringOtherApps: true)
-                                        }
-                                        .padding(.top, session.openTabRepoIds.isEmpty ? 9 : -39)
-
-                                        if session.openTabRepoIds.isEmpty {
-                                            TitlebarDragZoomArea()
-                                                .frame(height: 34)
-                                                .frame(maxWidth: .infinity)
-                                                .padding(.top, 7)
-                                        } else {
-                                            Spacer()
-                                        }
-                                    }
-                                    Spacer()
+                            .padding(.top, session.openTabRepoIds.isEmpty ? 48 : 0)
+                            .overlay(alignment: .top) {
+                                if session.openTabRepoIds.isEmpty {
+                                    TitlebarDragZoomArea().frame(height: 48)
                                 }
-                                .zIndex(10)
                             }
 
                             // OfferLoop-style floating glass dock only on global overview / stats views
@@ -157,6 +93,29 @@ struct MainView: View {
                     .clipped()
                 }
                 .frame(width: totalWidth, height: totalHeight, alignment: .leading)
+                .overlay(alignment: .topLeading) {
+                    HStack(spacing: 8) {
+                        GlassCircleIconButton(
+                            symbol: "sidebar.left", size: 30, iconSize: 12.5, useCardSurface: true,
+                            help: session.isSidebarVisible
+                                ? lang.t("收起侧边栏 (⌘\\)", "Hide Sidebar (⌘\\)")
+                                : lang.t("展开侧边栏 (⌘\\)", "Show Sidebar (⌘\\)")
+                        ) {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                session.isSidebarVisible.toggle()
+                            }
+                        }
+                        GlassCircleIconButton(
+                            symbol: "gearshape", size: 30, iconSize: 12.5, useCardSurface: true,
+                            help: lang.t("设置 (⌘,)", "Settings (⌘,)")
+                        ) {
+                            openWindow(id: "settings-window")
+                            NSApp.activate(ignoringOtherApps: true)
+                        }
+                    }
+                    .frame(height: 48)
+                    .padding(.leading, 78)
+                }
             }
             .ignoresSafeArea(edges: .top)
 
@@ -232,6 +191,11 @@ struct MainView: View {
                 store.unregisterSecondarySession(session.id)
             }
         }
+    }
+
+    private func resizeSidebar(from base: CGFloat, by delta: CGFloat, in windowWidth: CGFloat) {
+        let width = WorkspaceLayoutMetrics.effectiveSidebarWidth(preferredWidth: base + delta, windowWidth: windowWidth)
+        if width != sidebarWidth { sidebarWidth = width }
     }
 
     private var activeAccentIndex: Int {

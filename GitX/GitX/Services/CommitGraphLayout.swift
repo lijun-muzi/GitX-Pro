@@ -21,7 +21,9 @@ struct CommitGraphRow: Identifiable, Hashable, Sendable {
 }
 
 enum CommitGraphLayout {
-    static func build(commits: [GitCommit]) -> [CommitGraphRow] {
+    static func build(commits: [GitCommit], filtered: Bool = false) -> [CommitGraphRow] {
+        // A missing parent in search results must not start a dangling lane.
+        let visible = filtered ? Set(commits.map(\.hash)) : nil
         // Active lane slots hold the commit hash expected next on that lane.
         var activeLanes: [String?] = []
         var laneColors: [Int] = []
@@ -79,7 +81,8 @@ enum CommitGraphLayout {
             }
 
             // Assign outgoing edges to parent commits.
-            if let firstParent = commit.parents.first {
+            let parents = visible.map { hashes in commit.parents.filter { hashes.contains($0) } } ?? commit.parents
+            if let firstParent = parents.first {
                 if let existingLane = activeLanes.firstIndex(of: firstParent) {
                     outgoing.append(GraphEdge(fromLane: commitLane, toLane: existingLane, colorIndex: commitColor))
                 } else {
@@ -88,7 +91,7 @@ enum CommitGraphLayout {
                     outgoing.append(GraphEdge(fromLane: commitLane, toLane: commitLane, colorIndex: commitColor))
                 }
 
-                for additionalParent in commit.parents.dropFirst() {
+                for additionalParent in parents.dropFirst() {
                     if let existingLane = activeLanes.firstIndex(of: additionalParent) {
                         outgoing.append(GraphEdge(fromLane: commitLane, toLane: existingLane, colorIndex: ensureColor(for: existingLane)))
                     } else {
