@@ -34,6 +34,148 @@ struct BranchWorkflowTests {
         #expect(720 - narrow - WorkspaceLayoutMetrics.refDrawerLeadingPadding >= 461)
     }
 
+    @Test func flowDetectsSavedBaseBranchesInsteadOfDefaults() async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let defaults = GitFlowConfiguration(production: "main")
+            try await git.run(args: ["branch", "develop"], in: path)
+            #expect(try await !GitService.gitFlowState(at: path, defaults: defaults).initialized)
+            try await git.run(args: ["config", "gitflow.prefix.feature", "team/"], in: path)
+            try await git.run(args: ["config", "gitflow.branch.master", "main"], in: path)
+            #expect(try await !GitService.gitFlowState(at: path, defaults: defaults).initialized)
+            try await git.run(args: ["config", "gitflow.branch.develop", "develop"], in: path)
+            let loaded = try await GitService.gitFlowState(at: path, defaults: .init())
+            #expect(loaded.initialized)
+            #expect(loaded.config.feature == "team/")
+            #expect(GitFlowBranch("feature/a", config: loaded.config) == nil)
+            #expect(GitFlowBranch("team/支付", config: loaded.config)?.targets == ["develop"])
+        }
+    }
+
+    @Test(arguments: GitFlowKind.allCases)
+    func flowStartsAndFinishesSelectedLocalBranch(kind: GitFlowKind) async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let config = GitFlowConfiguration(production: "main", development: "dev", feature: "topic/", release: "rel/", hotfix: "fix/", versionTag: "v")
+            try await GitService.initializeGitFlow(at: path, config: config)
+            try await git.run(args: ["switch", "dev"], in: path)
+            try await git.run(args: ["commit", "--allow-empty", "-m", "dev only"], in: path)
+            let name = kind.prefix(in: config) + "team/1.0"
+            try await GitService.startGitFlow(at: path, config: config, kind: kind, name: name)
+            let base = kind == .hotfix ? "main" : "dev"
+            #expect(try await git.run(args: ["rev-list", "--count", "HEAD...\(base)"], in: path).stdout == "0\n")
+            try await git.run(args: ["commit", "--allow-empty", "-m", "feature work"], in: path)
+            let source = try await git.run(args: ["rev-parse", "HEAD"], in: path).stdout
+            try await git.run(args: ["switch", "main"], in: path)
+            try await GitService.finishGitFlow(at: path, config: config, name: name, tagMessage: "Ship it", deleteBranch: true, pushTo: nil)
+            #expect(try await git.run(args: ["branch", "--show-current"], in: path).stdout == "dev\n")
+            #expect(try await git.run(args: ["rev-parse", "dev^2"], in: path).stdout == source)
+            #expect(try await git.run(args: ["branch", "--list", name], in: path).stdout.isEmpty)
+            if kind == .feature {
+                #expect(try await git.run(args: ["tag"], in: path).stdout.isEmpty)
+                #expect(try await git.run(args: ["rev-list", "--count", "main"], in: path).stdout == "1\n")
+            } else {
+                #expect(try await git.run(args: ["rev-parse", "main^2"], in: path).stdout == source)
+                #expect(try await git.run(args: ["rev-list", "--count", "main...vteam/1.0"], in: path).stdout == "0\n")
+                #expect(try await git.run(args: ["tag", "--format=%(subject)"], in: path).stdout == "Ship it\n")
+            }
+        }
+    }
+
+    @Test func flowPushesOnlyChosenRefsToLocalBareRemote() async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let config = GitFlowConfiguration(production: "main")
+            try await GitService.initializeGitFlow(at: path, config: config)
+            try await git.run(args: ["init", "--bare", ".git/test.git"], in: path)
+            try await git.run(args: ["remote", "add", "test", ".git/test.git"], in: path)
+            try await git.run(args: ["tag", "-a", "unrelated", "-m", "unrelated"], in: path)
+            try await git.run(args: ["config", "push.followTags", "true"], in: path)
+            try await GitService.startGitFlow(at: path, config: config, kind: .release, name: "release/2")
+            try await git.run(args: ["commit", "--allow-empty", "-m", "release"], in: path)
+            try await GitService.finishGitFlow(at: path, config: config, name: "release/2", tagMessage: "", deleteBranch: false, pushTo: "test")
+            let refs = try await git.run(args: ["--git-dir=.git/test.git", "for-each-ref", "--format=%(refname)"], in: path)
+            #expect(refs.stdout == "refs/heads/develop\nrefs/heads/main\nrefs/tags/2\n")
+            #expect(try await git.run(args: ["branch", "--list", "release/2"], in: path).stdout.contains("release/2"))
+        }
+    }
+
+    @Test func flowGuardsDirtyWorktreeOccupiedBranchAndTagCollision() async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let config = GitFlowConfiguration(production: "main")
+            try await GitService.initializeGitFlow(at: path, config: config)
+            let name = "hotfix/2"
+            try await GitService.startGitFlow(at: path, config: config, kind: .hotfix, name: name)
+            try await git.run(args: ["commit", "--allow-empty", "-m", "fix"], in: path)
+            func finish(_ message: String? = nil) async throws {
+                try await GitService.finishGitFlow(at: path, config: config, name: name, tagMessage: message, deleteBranch: true, pushTo: nil)
+            }
+            let dirty = URL(fileURLWithPath: path).appendingPathComponent("change.txt")
+            try "keep".write(to: dirty, atomically: true, encoding: .utf8)
+            await #expect(throws: GitFlowError.self) { try await finish() }
+            #expect(try String(contentsOf: dirty, encoding: .utf8) == "keep")
+            try FileManager.default.removeItem(at: dirty)
+            try await git.run(args: ["tag", "2"], in: path)
+            await #expect(throws: GitFlowError.self) { try await finish("tag") }
+            try await git.run(args: ["worktree", "add", ".git/occupied", "develop"], in: path)
+            await #expect(throws: GitFlowError.self) { try await finish() }
+            #expect(try await git.run(args: ["branch", "--show-current"], in: path).stdout == "hotfix/2\n")
+            #expect(try await git.run(args: ["rev-list", "--count", "main"], in: path).stdout == "1\n")
+            try await git.run(args: ["worktree", "remove", ".git/occupied"], in: path)
+            try await finish()
+            #expect(try await git.run(args: ["rev-list", "--count", "2"], in: path).stdout == "2\n")
+        }
+    }
+
+    @Test func flowConflictStopsBeforeTagPushAndDelete() async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let config = GitFlowConfiguration(production: "main")
+            try await GitService.initializeGitFlow(at: path, config: config)
+            try await git.run(args: ["init", "--bare", ".git/verify.git"], in: path)
+            try await git.run(args: ["remote", "add", "test", ".git/verify.git"], in: path)
+            func commit(_ text: String) async throws {
+                try text.write(to: URL(fileURLWithPath: path).appendingPathComponent("value"), atomically: true, encoding: .utf8)
+                try await git.run(args: ["add", "value"], in: path)
+                try await git.run(args: ["commit", "-m", text], in: path)
+            }
+            try await git.run(args: ["switch", "develop"], in: path)
+            try await commit("development")
+            try await GitService.startGitFlow(at: path, config: config, kind: .hotfix, name: "hotfix/1")
+            try await commit("production fix")
+            await #expect(throws: GitFlowError.self) {
+                try await GitService.finishGitFlow(at: path, config: config, name: "hotfix/1", tagMessage: "", deleteBranch: true, pushTo: "test")
+            }
+            #expect(GitService.operationInProgress(at: path) != nil)
+            #expect(try await git.run(args: ["branch", "--show-current"], in: path).stdout == "develop\n")
+            #expect(try await git.run(args: ["branch", "--list", "hotfix/1"], in: path).stdout.contains("hotfix/1"))
+            #expect(try await git.run(args: ["tag"], in: path).stdout.isEmpty)
+            #expect(try await git.run(args: ["--git-dir=.git/verify.git", "for-each-ref"], in: path).stdout.isEmpty)
+        }
+    }
+
+    @Test func flowKeepsSourceAfterRejectedPushAndRejectsStaleConfiguration() async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let config = GitFlowConfiguration(production: "main")
+            try await GitService.initializeGitFlow(at: path, config: config)
+            try await git.run(args: ["remote", "add", "missing", ".git/no-remote.git"], in: path)
+            let name = "feature/login"
+            try await GitService.startGitFlow(at: path, config: config, kind: .feature, name: name)
+            try await git.run(args: ["commit", "--allow-empty", "-m", "change"], in: path)
+            await #expect(throws: GitFlowError.self) {
+                try await GitService.finishGitFlow(at: path, config: config, name: name, tagMessage: nil, deleteBranch: true, pushTo: "missing")
+            }
+            #expect(try await git.run(args: ["rev-parse", "develop^2", name], in: path).stdout.split(separator: "\n").count == 2)
+            try await git.run(args: ["config", "gitflow.branch.develop", "different"], in: path)
+            await #expect(throws: GitFlowError.self) {
+                try await GitService.finishGitFlow(at: path, config: config, name: name, tagMessage: nil, deleteBranch: true, pushTo: nil)
+            }
+            #expect(try await git.run(args: ["branch", "--list", name], in: path).stdout.contains(name))
+        }
+    }
+
     @Test func flowCreatesMissingBranchesAndPreservesExistingTipsAndWorktree() async throws {
         try await withRepository { path in
             let git = GitRunner.shared

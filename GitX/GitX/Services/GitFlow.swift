@@ -1,5 +1,42 @@
 import Foundation
 
+enum GitFlowKind: CaseIterable, Sendable {
+    case feature, release, hotfix
+
+    func prefix(in config: GitFlowConfiguration) -> String {
+        switch self {
+        case .feature: config.feature
+        case .release: config.release
+        case .hotfix: config.hotfix
+        }
+    }
+
+    func base(in config: GitFlowConfiguration) -> String {
+        self == .hotfix ? config.production : config.development
+    }
+}
+
+/// The preview and the Git commands must use the same targets, including custom prefixes.
+struct GitFlowBranch: Equatable, Sendable {
+    let name: String
+    let kind: GitFlowKind
+    let targets: [String]
+    let versionTag: String?
+
+    init?(_ name: String, config: GitFlowConfiguration) {
+        guard name != config.production, name != config.development else { return nil }
+        let matches = GitFlowKind.allCases.filter {
+            let prefix = $0.prefix(in: config)
+            return !prefix.isEmpty && name.hasPrefix(prefix) && name != prefix
+        }
+        guard let kind = matches.max(by: { $0.prefix(in: config).count < $1.prefix(in: config).count }) else { return nil }
+        self.name = name
+        self.kind = kind
+        targets = kind == .feature ? [config.development] : [config.production, config.development]
+        versionTag = kind == .feature ? nil : config.versionTag + name.dropFirst(kind.prefix(in: config).count)
+    }
+}
+
 struct GitFlowConfiguration: Equatable, Sendable {
     var production = "master"
     var development = "develop"
@@ -28,30 +65,39 @@ struct GitFlowConfiguration: Equatable, Sendable {
     ]
 }
 
-private struct GitFlowError: LocalizedError {
+struct GitFlowError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }
 
 extension GitService {
-    static func gitFlowConfiguration(at path: String, defaults: GitFlowConfiguration) async throws -> GitFlowConfiguration {
+    static func gitFlowState(at path: String, defaults: GitFlowConfiguration) async throws -> (config: GitFlowConfiguration, initialized: Bool) {
         let args = ["config", "--local", "--null", "--get-regexp", "^gitflow\\.(branch|prefix)\\."]
         let result = try await GitRunner.shared.run(args: args, in: path, allowFailure: true)
-        if result.exitCode == 1 { return defaults } // No matching keys.
+        if result.exitCode == 1 { return (defaults, false) }
         guard result.succeeded else {
             throw GitError.commandFailed(args: args, exitCode: result.exitCode, stderr: result.stderr)
         }
         var config = defaults
+        var keys = Set<String>()
         for record in result.stdout.split(separator: "\0") {
             let pair = record.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
             if pair.count == 2, let field = GitFlowConfiguration.fields.first(where: { $0.0 == pair[0] }) {
                 config[keyPath: field.1] = String(pair[1])
+                keys.insert(field.0)
             }
         }
-        return config
+        // Defaults and a lone prefix are not proof of initialization.
+        let initialized = keys.contains("gitflow.branch.master") && keys.contains("gitflow.branch.develop")
+            && !config.production.isEmpty && !config.development.isEmpty && config.production != config.development
+        return (config, initialized)
     }
 
-    static func initializeGitFlow(at path: String, config: GitFlowConfiguration) async throws {
+    static func gitFlowConfiguration(at path: String, defaults: GitFlowConfiguration) async throws -> GitFlowConfiguration {
+        try await gitFlowState(at: path, defaults: defaults).config
+    }
+
+    static func validateGitFlow(at path: String, config: GitFlowConfiguration) async throws {
         let git = GitRunner.shared
         guard config.production != config.development else {
             throw GitFlowError(message: L10n.t("生产分支和开发分支不能相同。", "Production and development branches must differ."))
@@ -71,6 +117,11 @@ extension GitService {
             throw GitFlowError(message: L10n.t("版本标签前缀无效。", "Invalid version tag prefix."))
         }
 
+    }
+
+    static func initializeGitFlow(at path: String, config: GitFlowConfiguration) async throws {
+        try await validateGitFlow(at: path, config: config)
+        let git = GitRunner.shared
         // Resolve exact refs, never an ambiguous short name or a tag. No checkout or fetch.
         func commit(_ ref: String) async throws -> String? {
             let result = try await git.run(args: ["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"], in: path, allowFailure: true)
