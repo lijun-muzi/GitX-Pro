@@ -300,27 +300,27 @@ struct BranchWorkflowTests {
             try await git.run(args: ["commit", "--allow-empty", "-m", "bug [v2]", "-m", "second line"], in: path)
             try await git.run(args: ["commit", "--allow-empty", "-m", "latest"], in: path)
             let log = try await GitService.commitLog(at: path)
-            func page(_ query: String, _ offset: Int = 0) async throws -> GitService.HistoryPage {
+            func page(_ query: HistorySearch, _ offset: Int = 0) async throws -> GitService.HistoryPage {
                 try await GitService.historyPage(at: path, allBranches: true, includeRemotes: true,
-                                                 topoOrder: true, search: HistorySearch(text: query), limit: 1, offset: offset)
+                                                 topoOrder: true, search: query, limit: 1, offset: offset)
             }
-            for term in ["initial", "origin/topic/支付", "UNIQUE-tag", String(log[2].hash.prefix(12))] {
-                let result = try await page(term)
+            for query in [HistorySearch(message: "initial"), .init(ref: "origin/topic/支付"),
+                          .init(ref: "UNIQUE-tag"), .init(hash: String(log[2].hash.prefix(12)))] {
+                let result = try await page(query)
                 #expect(result.commits == [log[2]])
                 #expect(result.nextOffset == nil)
             }
-            for term in ["second LINE", "[v2]", log[1].hash] {
-                let result = try await page(term)
+            for query in [HistorySearch(message: "second LINE"), .init(message: "[v2]"), .init(hash: log[1].hash)] {
+                let result = try await page(query)
                 #expect(result.commits == [log[1]])
             }
-            let date = DateDisplay.compactDateTimeString(from: log[0].authorDate)
-            for term in ["main", "Tester", "@EXAMPLE.com", date, date.replacingOccurrences(of: "-", with: "/")] {
-                let result = try await page(term)
+            for query in [HistorySearch(ref: "main"), .init(author: "Tester"), .init(author: "@EXAMPLE.com")] {
+                let result = try await page(query)
                 #expect(result.commits.first == log[0])
             }
-            let first = try await page("Tester")
-            let second = try await page("Tester", try #require(first.nextOffset))
-            let third = try await page("Tester", try #require(second.nextOffset))
+            let first = try await page(.init(author: "Tester"))
+            let second = try await page(.init(author: "Tester"), try #require(first.nextOffset))
+            let third = try await page(.init(author: "Tester"), try #require(second.nextOffset))
             #expect(first.commits + second.commits + third.commits == log)
             #expect(third.nextOffset == nil)
             #expect(log[2].descriptionHelp.contains("unique-tag"))
@@ -330,41 +330,41 @@ struct BranchWorkflowTests {
         }
     }
 
-    @Test func scopesAreIndependentAndMatchAnySelectedField() {
+    @Test func historyUsesIndependentFieldsAndRequiresAllConditions() {
         let commit = GitCommit(hash: "1abc239be9", shortHash: "1abc239", parents: [],
-                               authorName: "Taylor", authorEmail: "dev@example.org",
+                               authorName: "李俊", authorEmail: "dev@example.org",
                                authorDate: Date(timeIntervalSince1970: 1_700_000_000),
-                               subject: "checkout fix", body: "adjust currency",
+                               subject: "支付计划改动", body: "adjust currency",
                                refs: [GitRef(kind: .remoteBranch, name: "origin/topic/支付")])
-        let date = DateDisplay.compactDateTimeString(from: commit.authorDate, language: .en)
-        let samples: [(HistorySearch.Field, String)] = [
-            (.description, "支付"), (.description, "CHECKOUT"), (.description, "currency"),
-            (.author, "Taylor"), (.author, "@example"), (.commit, "1ABC239"), (.time, date)
-        ]
-        for (expected, text) in samples {
-            let all = HistorySearch(text: text)
-            #expect(all.matches(commit, language: .en))
-            for field in HistorySearch.Field.allCases {
-                var search = all
-                search.toggle(field)
-                #expect(search.matches(commit, language: .en) == (expected == field))
-            }
+        for term in ["李俊", "dev@example.org", "1abc239", "origin/topic", DateDisplay.historyString(from: commit.authorDate)] {
+            #expect(!HistorySearch(message: term).matches(commit))
         }
-        var search = HistorySearch(text: "Taylor")
-        search.toggle(.description)
-        search.toggle(.author)
-        #expect(search.matches(commit, language: .en))
-        search.text = "支付"
-        #expect(search.matches(commit, language: .en))
-        search.text = "1abc239"
-        #expect(!search.matches(commit, language: .en))
-        search.toggle(.author)
-        search.toggle(.description)
-        #expect(search.fields.isEmpty)
-        #expect(search.matches(commit, language: .en))
-        search.toggle(.time)
-        search.text = " \n"
-        #expect(search.normalized == HistorySearch())
+        #expect(HistorySearch(message: "CURRENCY").matches(commit))
+        #expect(HistorySearch(author: "@EXAMPLE").matches(commit))
+        #expect(!HistorySearch(author: "支付").matches(commit))
+        #expect(!HistorySearch(hash: "李俊").matches(commit))
+        #expect(!HistorySearch(ref: "计划").matches(commit))
+        var query = HistorySearch(message: " 支付计划改动 ", author: " 李俊 ", hash: " 1ABC239 ", ref: " topic ",
+                                  dates: .recent(1, today: commit.authorDate))
+        #expect(query.normalized.matches(commit))
+        query.author = "李四"
+        #expect(!query.normalized.matches(commit))
+        query.author = ""
+        query.hash = "xxxx"
+        #expect(!query.normalized.matches(commit))
+        query.hash = ""
+        query.ref = "missing"
+        #expect(!query.normalized.matches(commit))
+        #expect(HistorySearch(message: " ", author: "\n", hash: " ", ref: "\t").normalized.isEmpty)
+    }
+
+    @Test func historyAlwaysShowsLocalCalendarTimeToTheSecond() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let date = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 16, minute: 0, second: 0)))
+        #expect(DateDisplay.historyString(from: date) == "2026-12-28 16:00:00")
+        #expect(DateDisplay.historyString(from: date.addingTimeInterval(7)) == "2026-12-28 16:00:07")
+        #expect(HistoryColumns(viewport: 480, lanes: 3, overrides: ["date": 68])[.date] >= 144)
     }
 
     @Test func dateRangeIncludesBothDaysAndRespectsDaylightSavingTime() throws {
@@ -405,18 +405,26 @@ struct BranchWorkflowTests {
             var query = HistorySearch(dates: days)
             let byDate = try await page(query)
             #expect(byDate.commits.map(\.subject) == ["last", "unrelated", "needle first"])
-            query.text = " needle "
-            query.toggle(.description)
+            query.message = " needle "
             let byMessage = try await page(query)
             #expect(byMessage.commits.map(\.subject) == ["needle first"])
-            query.toggle(.author)
+            query.author = "Needle"
+            let none = try await page(query)
+            #expect(none.commits.isEmpty)
+            query.author = "Tester"
+            query.message = ""
             let a = try await page(query, limit: 1)
             let b = try await page(query, limit: 1, offset: try #require(a.nextOffset))
-            #expect((a.commits + b.commits).map(\.subject) == ["last", "needle first"])
+            #expect((a.commits + b.commits).map(\.subject) == ["unrelated", "needle first"])
             #expect(b.nextOffset == nil)
+            query.message = "needle"
+            query.hash = b.commits[0].shortHash
+            let match = try await page(query)
+            #expect(match.commits == b.commits)
+            query.hash = ""
             query.dates = nil
             let outside = try await page(query)
-            #expect(outside.commits.count == 4)
+            #expect(outside.commits.count == 3)
         }
     }
 

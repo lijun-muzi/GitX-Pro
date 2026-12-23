@@ -22,54 +22,32 @@ struct HistoryDateRange: Hashable, Sendable {
 }
 
 struct HistorySearch: Hashable, Sendable {
-    enum Field: CaseIterable, Sendable {
-        case description, commit, author, time
-    }
-
-    var text = ""
-    // An empty selection represents "All", so the first click selects just one field.
-    private(set) var fields: Set<Field> = []
+    var message = ""
+    var author = ""
+    var hash = ""
+    var ref = ""
     var dates: HistoryDateRange?
 
-    init(text: String = "", dates: HistoryDateRange? = nil) {
-        self.text = text
-        self.dates = dates
-    }
-
-    mutating func toggle(_ field: Field) {
-        if !fields.insert(field).inserted { fields.remove(field) }
-        if fields.count == Field.allCases.count { fields.removeAll() }
-    }
-
-    mutating func selectAll() { fields.removeAll() }
-
-    var isEmpty: Bool { text.isEmpty && dates == nil }
-
-    /// Scope changes alone have no effect until a keyword is entered.
     var normalized: Self {
-        var filter = self
-        filter.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if filter.text.isEmpty { filter.selectAll() }
-        return filter
+        Self(message: message.trimmingCharacters(in: .whitespacesAndNewlines),
+             author: author.trimmingCharacters(in: .whitespacesAndNewlines),
+             hash: hash.trimmingCharacters(in: .whitespacesAndNewlines),
+             ref: ref.trimmingCharacters(in: .whitespacesAndNewlines),
+             dates: dates)
     }
 
-    func matches(_ commit: GitCommit, language: AppLanguage) -> Bool {
-        if let dates, !dates.contains(commit.authorDate) { return false }
-        guard !text.isEmpty else { return true }
-        func includes(_ field: Field) -> Bool { fields.isEmpty || fields.contains(field) }
-        func contains(_ value: String) -> Bool { value.localizedCaseInsensitiveContains(text) }
+    var isEmpty: Bool {
+        message.isEmpty && author.isEmpty && hash.isEmpty && ref.isEmpty && dates == nil
+    }
 
-        if includes(.commit), contains(commit.hash) { return true }
-        if includes(.description), contains(commit.subject) || contains(commit.body)
-            || commit.refs.contains(where: { contains($0.name) }) {
-            return true
-        }
-        if includes(.author), contains(commit.authorName) || contains(commit.authorEmail) { return true }
-        guard includes(.time) else { return false }
-        if text.allSatisfy({ $0.isNumber || "-: /".contains($0) }) {
-            let date = DateDisplay.compactDateTimeString(from: commit.authorDate, language: language)
-            if date.contains(text.replacingOccurrences(of: "/", with: "-")) { return true }
-        }
-        return contains(DateDisplay.relativeString(from: commit.authorDate, language: language))
+    /// All nonempty fields must match the same commit. Dates use the displayed author time.
+    func matches(_ commit: GitCommit) -> Bool {
+        if let dates, !dates.contains(commit.authorDate) { return false }
+        if !hash.isEmpty && !commit.hash.localizedCaseInsensitiveContains(hash) { return false }
+        if !author.isEmpty && !commit.authorName.localizedCaseInsensitiveContains(author)
+            && !commit.authorEmail.localizedCaseInsensitiveContains(author) { return false }
+        if !ref.isEmpty && !commit.refs.contains(where: { $0.name.localizedCaseInsensitiveContains(ref) }) { return false }
+        return message.isEmpty || commit.subject.localizedCaseInsensitiveContains(message)
+            || commit.body.localizedCaseInsensitiveContains(message)
     }
 }

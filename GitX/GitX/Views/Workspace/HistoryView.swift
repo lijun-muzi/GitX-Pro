@@ -78,7 +78,7 @@ struct HistoryView: View {
 
                     Spacer(minLength: 4)
                     if !wrapSearch {
-                        historySearch.frame(minWidth: 200, maxWidth: model.historySearch.dates == nil ? 330 : 480)
+                        historySearch.frame(minWidth: 200, maxWidth: 330)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -128,15 +128,6 @@ struct HistoryView: View {
             if !model.historyFilter.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
             guard !Task.isCancelled, model.historySearchPending else { return }
             await model.loadHistory(reset: true)
-        }
-        .task(id: model.repository.id) {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-                guard !Task.isCancelled else { break }
-                if NSApp?.isActive != false && !model.commits.isEmpty {
-                    model.rebuildLocalizedRelativeDates(for: lang)
-                }
-            }
         }
     }
 
@@ -365,10 +356,9 @@ struct HistoryView: View {
                 .padding(.horizontal, 9)
                 .frame(width: columns[.author], alignment: .leading)
 
-            Text(columns[.date] >= 132 ? DateDisplay.compactDateTimeString(from: row.commit.authorDate, language: lang) : model.relativeDate(for: row.commit))
-                .help(DateDisplay.compactDateTimeString(from: row.commit.authorDate, language: lang))
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+            Text(DateDisplay.historyString(from: row.commit.authorDate))
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .padding(.horizontal, 9)
                 .frame(width: columns[.date], alignment: .trailing)
@@ -554,18 +544,31 @@ struct HistoryView: View {
                         Text(commit.subject)
                             .font(.system(size: 13.5, weight: .bold))
                             .lineLimit(2)
-                        HStack(spacing: 8) {
+                        let attribution = HStack(spacing: 8) {
                             Text(commit.shortHash)
                                 .font(.system(size: 10.5, design: .monospaced))
+                                .fixedSize()
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(GitXTheme.subtleFill(scheme: scheme), in: Capsule())
                             Text(commit.authorName)
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            Text(DateDisplay.compactDateTimeString(from: commit.authorDate, language: lang))
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .help(commit.authorName)
+                        }
+                        let timestamp = Text(DateDisplay.historyString(from: commit.authorDate))
+                            .font(.system(size: 10.5).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                attribution
+                                timestamp
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                attribution
+                                timestamp
+                            }
                         }
                         if !commit.body.isEmpty {
                             Text(commit.body)

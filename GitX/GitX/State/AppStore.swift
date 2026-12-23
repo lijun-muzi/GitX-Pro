@@ -616,9 +616,6 @@ final class AppStore {
         settings.language = language
         L10n.current = language
         saveSettings()
-        for model in workspaceCache.values {
-            model.rebuildLocalizedRelativeDates(for: language)
-        }
     }
 
     func setChangesViewMode(_ mode: ChangesViewMode) {

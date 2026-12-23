@@ -78,7 +78,7 @@ struct HistoryColumns {
             case .description: bounds = 180...4096
             case .commit: bounds = 64...340
             case .author: bounds = 68...720
-            case .date: bounds = 68...280
+            case .date: bounds = 144...280
             }
             return min(bounds.upperBound, max(bounds.lowerBound, width.rounded()))
         }
@@ -93,7 +93,7 @@ struct HistoryColumns {
         let graph = max(64, CGFloat(lanes) * 14 + 22)
         let hash: CGFloat = compact ? 80 : 94
         let author: CGFloat = compact ? 94 : 126
-        let date: CGFloat = compact ? 78 : 92
+        let date: CGFloat = 148
         // Compute the flexible default before applying overrides so moving a
         // divider extends the table instead of taking space from its neighbour.
         let description = max(220, viewport - min(graph, 134) - hash - author - date)

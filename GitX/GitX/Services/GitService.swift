@@ -800,7 +800,6 @@ enum GitService {
         search: HistorySearch, limit: Int = 200, offset: Int = 0
     ) async throws -> HistoryPage {
         let filter = search.normalized
-        let language = L10n.current
         let batchSize = filter.isEmpty ? limit + 1 : max(2048, limit + 1)
         var cursor = offset
         var matches: [GitCommit] = []
@@ -811,7 +810,7 @@ enum GitService {
             try Task.checkCancellation()
             for commit in batch {
                 try Task.checkCancellation()
-                if filter.matches(commit, language: language) {
+                if filter.matches(commit) {
                     if matches.count == limit { return HistoryPage(commits: matches, nextOffset: cursor) }
                     matches.append(commit)
                 }

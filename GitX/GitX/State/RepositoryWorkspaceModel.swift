@@ -181,8 +181,6 @@ final class RepositoryWorkspaceModel {
     var commits: [GitCommit] = []
     var graphRows: [CommitGraphRow] = []
     var maxLanesOverall: Int = 2
-    private var commitRelativeDates: [String: String] = [:]
-    private var commitRelativeDatesLanguage: AppLanguage = L10n.current
     var historyAllBranches: Bool = true
     var historyIncludeRemotes: Bool = true
     var historyTopoOrder: Bool = true
@@ -317,10 +315,6 @@ final class RepositoryWorkspaceModel {
         defer { isAutoSyncing = false }
 
         await performExternalSync(includeGitMetadata: true)
-
-        if selectedTab == .history && !commits.isEmpty {
-            rebuildLocalizedRelativeDates(for: L10n.current)
-        }
 
         if !pendingWatcherKinds.isEmpty && !isBusy {
             let remaining = pendingWatcherKinds
@@ -668,28 +662,6 @@ final class RepositoryWorkspaceModel {
 
     private func persistChangeListState() {
         appStore?.saveChangeListState(changeListState, for: repository.id)
-    }
-
-    func relativeDate(for commit: GitCommit) -> String {
-        let lang = L10n.current
-        if commitRelativeDatesLanguage == lang, let cached = commitRelativeDates[commit.hash] {
-            return cached
-        }
-        return DateDisplay.relativeString(from: commit.authorDate, language: lang)
-    }
-
-    func rebuildLocalizedRelativeDates(for language: AppLanguage) {
-        let now = Date()
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = language.locale
-        formatter.unitsStyle = .short
-        var dates: [String: String] = [:]
-        dates.reserveCapacity(commits.count)
-        for commit in commits {
-            dates[commit.hash] = formatter.localizedString(for: commit.authorDate, relativeTo: now)
-        }
-        commitRelativeDates = dates
-        commitRelativeDatesLanguage = language
     }
 
     var localBranches: [GitBranch] { branches.filter { !$0.isRemote } }
@@ -1926,21 +1898,10 @@ final class RepositoryWorkspaceModel {
                 updatedCommits = commits + fetched.filter { !existing.contains($0.hash) }
             }
 
-            // Build graph layout and relative dates off the main thread.
-            let lang = L10n.current
-            let computed = await Task.detached(priority: .userInitiated) { () -> ([CommitGraphRow], Int, [String: String]) in
+            let computed = await Task.detached(priority: .userInitiated) { () -> ([CommitGraphRow], Int) in
                 let rows = CommitGraphLayout.build(commits: updatedCommits, filtered: !query.isEmpty)
                 let maxLanes = max(2, rows.map(\.maxLaneCount).max() ?? 2)
-                let now = Date()
-                let formatter = RelativeDateTimeFormatter()
-                formatter.locale = lang.locale
-                formatter.unitsStyle = .short
-                var dates: [String: String] = [:]
-                dates.reserveCapacity(updatedCommits.count)
-                for commit in updatedCommits {
-                    dates[commit.hash] = formatter.localizedString(for: commit.authorDate, relativeTo: now)
-                }
-                return (rows, maxLanes, dates)
+                return (rows, maxLanes)
             }.value
 
             guard generation == historyGeneration, query == historyFilter else { return }
@@ -1949,8 +1910,6 @@ final class RepositoryWorkspaceModel {
             commits = updatedCommits
             graphRows = computed.0
             maxLanesOverall = computed.1
-            commitRelativeDates = computed.2
-            commitRelativeDatesLanguage = lang
             hasMoreCommits = page.nextOffset != nil
             historyLoadedOnce = true
 

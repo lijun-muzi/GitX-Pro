@@ -1074,6 +1074,18 @@ struct ToastOverlay: View {
 // MARK: - Relative Time Formatter
 
 enum DateDisplay {
+    private static let historyTimestamp: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter
+    }()
+
+    static func historyString(from date: Date) -> String {
+        historyTimestamp.string(from: date)
+    }
+
     private static let relativeZh: RelativeDateTimeFormatter = {
         let fmt = RelativeDateTimeFormatter()
         fmt.locale = Locale(identifier: "zh_CN")
