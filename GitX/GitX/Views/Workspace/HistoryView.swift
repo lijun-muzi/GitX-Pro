@@ -11,6 +11,9 @@ struct HistoryView: View {
     private let rowHeight: CGFloat = 34
     private static let columnKey = "history.columnWidths"
     @State private var widths = UserDefaults.standard.dictionary(forKey: columnKey) as? [String: CGFloat] ?? [:]
+    @State private var graphPan: CGFloat = 0
+    @State private var scrollY: CGFloat = 0
+    @State private var tablePosition = ScrollPosition()
 
     private enum BranchScopeOption: String, CaseIterable, Identifiable {
         case all = "所有分支"
@@ -28,8 +31,10 @@ struct HistoryView: View {
         GeometryReader { historyGeo in
             let historyWidth = max(1, historyGeo.size.width)
             let isCompact = WorkspaceLayoutMetrics.isHistoryCompact(for: historyWidth)
-            // Keep the trailing resize target clear of both overlay and legacy scrollbars.
-            let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+            // Overlay scrollbars take no layout space. Subtracting their width
+            // would leave the last graph lane beyond the end of the scroll range.
+            let scroller = NSScroller.preferredScrollerStyle == .overlay ? 0
+                : NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
             let columns = HistoryColumns(viewport: historyWidth - 32 - scroller,
                                          lanes: model.maxLanesOverall, overrides: widths)
             let wrapSearch = historyWidth < (lang.isEnglish ? 825 : 650)
@@ -139,15 +144,16 @@ struct HistoryView: View {
     }
 
     private func historyTable(_ columns: HistoryColumns) -> some View {
-        SlimScrollView([.horizontal, .vertical]) {
+        let pan = min(graphPan, columns.graphOverflow)
+        return SlimScrollView([.horizontal, .vertical]) {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
                     if !model.changes.isEmpty && model.historyFilter.isEmpty {
-                        uncommittedTopRow(columns)
+                        uncommittedTopRow(columns, pan: pan)
                         Divider().padding(.leading, columns[.graph])
                     }
                     ForEach(model.graphRows) { row in
-                        commitRow(row, columns: columns)
+                        commitRow(row, columns: columns, pan: pan)
                     }
                     if model.hasMoreCommits && !model.graphRows.isEmpty {
                         Button {
@@ -170,9 +176,25 @@ struct HistoryView: View {
                 }
             }
             .frame(width: columns.total, alignment: .leading)
+            // Pan the graph first, keeping headers and text together. Once its
+            // last lane is visible, the remaining scroll moves the whole table.
+            .offset(x: pan)
+            .frame(width: columns.scrollWidth, alignment: .leading)
+        }
+        .scrollPosition($tablePosition)
+        .onScrollGeometryChange(for: CGPoint.self) { geometry in
+            columns.graphOverflow > 0 ? geometry.contentOffset : .zero
+        } action: { _, value in
+            graphPan = columns.graphPan(for: value.x)
+            scrollY = value.y
         }
         .defaultScrollAnchor(.topLeading, for: .alignment)
         .id(model.loadedHistoryFilter)
+        .onChange(of: model.loadedHistoryFilter) {
+            tablePosition = ScrollPosition()
+            graphPan = 0
+            scrollY = 0
+        }
         .overlay {
             if model.graphRows.isEmpty {
                 if model.isLoadingHistory {
@@ -250,8 +272,7 @@ struct HistoryView: View {
                      "Drag to resize \(columnTitle(column)). Double-click to reset."))
     }
 
-    private func commitRow(_ row: CommitGraphRow, columns: HistoryColumns) -> some View {
-        let laneSpacing = min(32, (columns[.graph] - 32) / CGFloat(max(1, model.maxLanesOverall - 1)))
+    private func commitRow(_ row: CommitGraphRow, columns: HistoryColumns, pan: CGFloat) -> some View {
         let isSelected = model.selectedCommit?.hash == row.commit.hash
 
         return HistoryCommitRowHoverWrapper(
@@ -263,12 +284,13 @@ struct HistoryView: View {
             Canvas { context, size in
                 let midY = size.height / 2
                 func xFor(_ lane: Int) -> CGFloat {
-                    10 + CGFloat(lane) * laneSpacing
+                    columns.laneX(lane, pan: pan)
                 }
 
                 // Pass-through vertical lines
                 for edge in row.passThroughEdges {
                     let x = xFor(edge.fromLane)
+                    guard x >= -1 && x <= size.width + 1 else { continue }
                     var path = Path()
                     path.move(to: CGPoint(x: x, y: 0))
                     path.addLine(to: CGPoint(x: x, y: size.height))
@@ -320,8 +342,28 @@ struct HistoryView: View {
                     context.stroke(Path(ellipseIn: dotRect), with: .color(scheme == .dark ? Color(hex: 0x181B24) : .white), lineWidth: 1.5)
                 }
             }
-            .frame(width: columns[.graph] - 12, height: rowHeight)
-            .padding(.leading, 12)
+            .frame(width: columns.canvasWidth, height: rowHeight)
+            .clipped()
+            .padding(.horizontal, HistoryColumns.graphPadding)
+            .overlay {
+                let x = columns.laneX(row.lane, pan: pan)
+                if x < 0 || x > columns.canvasWidth {
+                    Button {
+                        let target = CGPoint(x: columns.centeredPan(for: row.lane), y: scrollY)
+                        tablePosition.scrollTo(point: target)
+                    } label: {
+                        Image(systemName: x < 0 ? "chevron.left" : "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(GitXTheme.graphLaneColor(row.colorIndex))
+                            .frame(width: 14, height: rowHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(lang.t("定位此提交的图表节点", "Reveal this commit in the graph"))
+                    .accessibilityLabel(lang.t("定位图表节点", "Reveal graph node"))
+                    .frame(maxWidth: .infinity, alignment: x < 0 ? .leading : .trailing)
+                }
+            }
 
             // Refs + Subject
             HStack(spacing: 5) {
@@ -445,7 +487,7 @@ struct HistoryView: View {
         .background(ref.kind == .head ? color : color.opacity(0.14), in: Capsule())
     }
 
-    private func uncommittedTopRow(_ columns: HistoryColumns) -> some View {
+    private func uncommittedTopRow(_ columns: HistoryColumns, pan: CGFloat) -> some View {
         let isSelected = model.isSelectingUncommittedInHistory
         let stagedCount = model.stagedFiles.count
         let unstagedCount = model.unstagedFiles.count
@@ -453,7 +495,7 @@ struct HistoryView: View {
         return HStack(spacing: 0) {
             Canvas { context, size in
                 let midY = size.height / 2
-                let cx: CGFloat = 10
+                let cx = columns.laneX(0, pan: pan)
                 var line = Path()
                 line.move(to: CGPoint(x: cx, y: midY))
                 line.addLine(to: CGPoint(x: cx, y: size.height))
@@ -464,8 +506,9 @@ struct HistoryView: View {
                 context.fill(Path(ellipseIn: dotRect), with: .color(scheme == .dark ? Color(hex: 0x161A24) : .white))
                 context.stroke(Path(ellipseIn: dotRect), with: .color(Color(hex: 0xF06A4E)), style: StrokeStyle(lineWidth: 1.8, dash: [2.5, 1.8]))
             }
-            .frame(width: columns[.graph] - 12, height: rowHeight + 2)
-            .padding(.leading, 12)
+            .frame(width: columns.canvasWidth, height: rowHeight + 2)
+            .clipped()
+            .padding(.horizontal, HistoryColumns.graphPadding)
 
             HStack(spacing: 6) {
                 StatusBadgePill(text: lang.t("工作区", "Workspace"), icon: "pencil.line", tint: Color(hex: 0xF06A4E), filled: true)

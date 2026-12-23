@@ -88,19 +88,50 @@ struct HistoryColumns {
     subscript(column: Column) -> CGFloat { widths[column, default: column.clamped(0)] }
     var total: CGFloat { widths.values.reduce(0, +) }
 
+    // Leave room for the leading inset and both ends of the drawing. A decorated
+    // node is 11.1 pt across including its outline, even in a very narrow column.
+    static let graphPadding: CGFloat = 12
+    private static let nodeInset: CGFloat = 6
+    private static let graphInsets = 2 * (graphPadding + nodeInset)
+    private static let minimumSpacing: CGFloat = 14
+    let laneSpacing: CGFloat
+    let graphOverflow: CGFloat
+    let scrollWidth: CGFloat
+    var canvasWidth: CGFloat { self[.graph] - 2 * Self.graphPadding }
+
+    func graphPan(for offset: CGFloat) -> CGFloat {
+        min(graphOverflow, max(0, offset))
+    }
+
+    func laneX(_ lane: Int, pan: CGFloat) -> CGFloat {
+        Self.nodeInset + CGFloat(lane) * laneSpacing - pan
+    }
+
+    func centeredPan(for lane: Int) -> CGFloat {
+        graphPan(for: laneX(lane, pan: 0) - canvasWidth / 2)
+    }
+
     init(viewport: CGFloat, lanes: Int, overrides: [String: CGFloat]) {
         let compact = viewport < 650
-        let graph = max(64, CGFloat(lanes) * 14 + 22)
+        let gaps = CGFloat(max(1, lanes - 1))
+        let drawingWidth = Self.graphInsets + gaps * Self.minimumSpacing
+        // Keep the commit message in view even for hundreds of parallel branches.
+        let graph = max(64, min(drawingWidth, max(134, viewport / 3).rounded()))
         let hash: CGFloat = compact ? 80 : 94
         let author: CGFloat = compact ? 94 : 126
         let date: CGFloat = 148
         // Compute the flexible default before applying overrides so moving a
         // divider extends the table instead of taking space from its neighbour.
-        let description = max(220, viewport - min(graph, 134) - hash - author - date)
+        let reserved = min(graph, Column.graph.clamped(overrides[Column.graph.rawValue] ?? graph))
+        let description = max(220, viewport - reserved - hash - author - date)
         let defaults: [Column: CGFloat] = [.graph: graph, .description: description, .commit: hash,
                                           .author: author, .date: date]
         widths = Dictionary(uniqueKeysWithValues: defaults.map { column, width in
             (column, column.clamped(overrides[column.rawValue] ?? width))
         })
+        let graphWidth = widths[.graph, default: graph]
+        laneSpacing = min(32, max(Self.minimumSpacing, (graphWidth - Self.graphInsets) / gaps))
+        graphOverflow = max(0, drawingWidth - graphWidth)
+        scrollWidth = max(viewport, widths.values.reduce(0, +)) + graphOverflow
     }
 }

@@ -428,6 +428,32 @@ struct BranchWorkflowTests {
         }
     }
 
+    @Test func denseHistoryPreservesSpacingAndMakesEveryLaneReachable() {
+        for lanes in [2, 8, 104, 400] {
+            for width: CGFloat in [58, 230, 4096] {
+                let columns = HistoryColumns(viewport: 900, lanes: lanes, overrides: ["graph": width])
+                #expect(columns[.graph] == width)
+                #expect(columns.laneSpacing >= 14)
+                #expect(columns.graphPan(for: -10) == 0)
+                let end = columns.graphPan(for: columns.scrollWidth - 900)
+                #expect(end == columns.graphOverflow)
+                #expect(columns.laneX(lanes - 1, pan: end) <= columns.canvasWidth - 5.99)
+                for lane in 0..<lanes {
+                    let pan = columns.centeredPan(for: lane)
+                    #expect(columns.laneX(lane, pan: pan) >= 5.99)
+                    #expect(columns.laneX(lane, pan: pan) <= columns.canvasWidth - 5.99)
+                }
+            }
+        }
+        let dense = HistoryColumns(viewport: 900, lanes: 104, overrides: [:])
+        #expect(dense[.graph] <= 300)
+        #expect(dense[.description] >= 220)
+        #expect(dense.graphOverflow > 0)
+        let sparse = HistoryColumns(viewport: 900, lanes: 3, overrides: [:])
+        #expect(sparse.graphOverflow == 0)
+        #expect(sparse.scrollWidth == 900)
+    }
+
     @Test func resizingExtendsTableWithoutTakingWidthFromOtherColumns() {
         let original = HistoryColumns(viewport: 820, lanes: 8, overrides: [:])
         #expect(original.total == 820)
