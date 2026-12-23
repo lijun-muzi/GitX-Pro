@@ -152,8 +152,13 @@ GitX 告别拥挤陈旧的传统多栏界面与灰旧系统弹窗，采用全新
 ### 安装与更新
 
 1. 从 [GitX-Pro Releases](https://github.com/lijun-muzi/GitX-Pro/releases) 下载适合本机的 ZIP 文件。退出旧版 GitX 后解压，将 `GitX-Pro.app` 放到 `/Applications`。应用沿用原有仓库列表和设置。
-2. 选择 **GitX-Pro → 检查更新…** 会自动下载并安装最新正式版，然后重启。启动时的检查只提醒。普通提交、草稿和预发布版不会触发安装。
-3. 发布新版本时，在 Xcode 项目中递增版本号和构建号，提交并推送。运行 `./scripts/build-pro.sh` 打包本机架构的本地签名版。在上述仓库为对应提交创建同版本的正式 Release（例如 `v0.1.6`），附上脚本生成的 ZIP，设为 Latest。
+2. 选择 **GitX-Pro → 检查更新…** 会下载并安装最新正式版，然后重启。启动时只提醒。草稿和预发布版不会触发安装。
+
+### 自动发布
+
+每次推送到 `main`，[Publish GitX-Pro](https://github.com/lijun-muzi/GitX-Pro/actions/workflows/release.yml) 都会按顺序运行。工作流将最新正式版的补丁号加一（如 `v0.1.5` → `v0.1.6`），用 [打包脚本](scripts/build-pro.sh) 构建并验证 Apple Silicon 安装包，再为这次推送的提交创建标签和 Latest Release。版本号与构建号直接写入安装包，无需修改 Xcode 项目或额外提交。
+
+构建失败后可以在 Actions 里重跑。已经发布过的提交会跳过，已有标签不会被覆盖。发布使用 GitHub 自动提供的 `GITHUB_TOKEN`，客户端读取私有版本仍需本机登录 `gh`。
 
 ### 方式二：从源码编译运行
 

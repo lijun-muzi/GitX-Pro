@@ -1,0 +1,63 @@
+name: Publish GitX-Pro
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Allocate the version only after the previous release is published.
+concurrency:
+  group: gitx-pro-main-release
+  queue: max
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'lijun-muzi/GitX-Pro' && github.ref == 'refs/heads/main' && !github.event.deleted
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Determine next patch version
+        id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          ./scripts/next-release.sh "$previous" >> "$GITHUB_OUTPUT"
+
+      - name: Build, sign and verify Apple Silicon ZIP
+        if: steps.next.outputs.version != ''
+        id: package
+        env:
+          RELEASE_VERSION: ${{ steps.next.outputs.version }}
+          RELEASE_BUILD: ${{ steps.next.outputs.build }}
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]]
+          ./scripts/build-pro.sh
+
+      - name: Publish verified release
+        if: steps.next.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.next.outputs.version }}
+          PREVIOUS: ${{ steps.next.outputs.previous }}
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" == "$PREVIOUS" ]]
+          git log --format='- %s (%h)' "$PREVIOUS..$GITHUB_SHA" > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" "$ARCHIVE" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "GitX-Pro $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          digest="sha256:$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e \
+            --arg tag "$TAG" --arg name "$(basename "$ARCHIVE")" --arg digest "$digest" \
+            '.tag_name == $tag and any(.assets[]; .name == $name and .digest == $digest and .state == "uploaded")'

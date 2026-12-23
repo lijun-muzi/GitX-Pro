@@ -152,8 +152,13 @@ GitX replaces cluttered legacy panels and gray system popups with a refined **fr
 ### Install and update
 
 1. Download the ZIP for your Mac from [GitX-Pro Releases](https://github.com/lijun-muzi/GitX-Pro/releases). Quit GitX, unpack the ZIP and move `GitX-Pro.app` to `/Applications`. Existing repositories and settings carry over.
-2. **GitX-Pro → Check for Updates…** installs the latest stable release and restarts automatically. Launch checks only notify. Ordinary commits, drafts and pre-releases do not trigger installation.
-3. To publish, bump the version and build numbers in the Xcode project, commit and push. Run `./scripts/build-pro.sh` for an ad hoc signed build for this Mac’s architecture. Create a matching stable Release (for example `v0.1.6`) on that commit, attach the generated ZIP and mark it Latest.
+2. **GitX-Pro → Check for Updates…** installs the latest stable release and restarts automatically. Launch checks only notify. Drafts and pre-releases do not trigger installation.
+
+### Automated releases
+
+Each push to `main` queues [Publish GitX-Pro](https://github.com/lijun-muzi/GitX-Pro/actions/workflows/release.yml). The workflow increments the latest stable patch version (e.g. `v0.1.5` → `v0.1.6`), [builds and verifies](scripts/build-pro.sh) the Apple Silicon ZIP, then tags the pushed commit and publishes it as Latest. Version and build numbers go directly into the app bundle without a separate commit or Xcode project edit.
+
+Retry failed builds in Actions. Already released commits are skipped and existing tags are never overwritten. Publishing uses the built-in `GITHUB_TOKEN`. The client still uses your local `gh` login for private downloads.
 
 ### Option 2: Build from Source
 

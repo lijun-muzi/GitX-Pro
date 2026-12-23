@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 project=GitX/GitX.xcodeproj/project.pbxproj
 setting() { awk -v key="$1" '$1==key {gsub(/[";]/,"",$3); print $3; exit}' "$project"; }
-version=$(setting MARKETING_VERSION)
-build=$(setting CURRENT_PROJECT_VERSION)
+version=${RELEASE_VERSION:-$(setting MARKETING_VERSION)}
+build=${RELEASE_BUILD:-$(setting CURRENT_PROJECT_VERSION)}
 identifier=$(setting PRODUCT_BUNDLE_IDENTIFIER)
 arch=$(uname -m)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && -n "$identifier" ]]
@@ -36,4 +36,15 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 archive="$out/GitX-Pro-v$version-$arch.zip"
 ditto -c -k --keepParent --norsrc "$app" "$archive"
+ditto -x -k "$archive" "$out/verify"
+verified="$out/verify/GitX-Pro.app"
+codesign --verify --deep --strict "$verified"
+plist="$verified/Contents/Info.plist"
+[[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == "com.github.lijun-muzi.GitX-Pro" ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "$version" ]]
+[[ "$(plutil -extract CFBundleVersion raw "$plist")" == "$build" ]]
+lipo "$verified/Contents/MacOS/GitX-Pro" -verify_arch "$arch"
 shasum -a 256 "$archive"
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
+fi
