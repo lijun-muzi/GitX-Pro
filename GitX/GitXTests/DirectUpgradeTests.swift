@@ -4,24 +4,24 @@ import Testing
 
 struct DirectUpgradeTests {
     @Test func onlyEarlierCopiesFromTheSameInstallationBlockStartup() {
-        let current = URL(fileURLWithPath: "/Applications/GitX.app")
+        let current = URL(fileURLWithPath: "/Applications/GitX-Pro.app")
         let backup = current.deletingLastPathComponent()
-            .appendingPathComponent(".GitX-update-backup-\(UUID().uuidString).app")
+            .appendingPathComponent(".GitX-Pro-update-backup-\(UUID().uuidString).app")
         #expect(UpgradePredecessor.matches(current: current, candidate: current, launchedEarlier: true))
         #expect(UpgradePredecessor.matches(current: current, candidate: backup, launchedEarlier: true))
         #expect(!UpgradePredecessor.matches(current: current, candidate: current, launchedEarlier: false))
-        for path in ["/tmp/GitX.app", "/Applications/.GitX-update-backup-invalid.app",
-                     "/tmp/\(backup.lastPathComponent)", "/tmp/DerivedData/Debug/GitX.app"] {
+        for path in ["/tmp/GitX-Pro.app", "/Applications/.GitX-Pro-update-backup-invalid.app",
+                     "/tmp/\(backup.lastPathComponent)", "/tmp/DerivedData/Debug/GitX-Pro.app"] {
             #expect(!UpgradePredecessor.matches(current: current, candidate: URL(fileURLWithPath: path), launchedEarlier: true))
         }
     }
 
     @Test func matchesLegacyReadOnlyInstallRedirects() {
-        for path in ["/Volumes/GitX/GitX.app", "/private/tmp/AppTranslocation/UUID/d/GitX.app"] {
+        for path in ["/Volumes/GitX/GitX-Pro.app", "/private/tmp/AppTranslocation/UUID/d/GitX-Pro.app"] {
             let source = URL(fileURLWithPath: path)
-            #expect(UpgradePredecessor.matches(current: URL(fileURLWithPath: "/Applications/GitX.app"),
+            #expect(UpgradePredecessor.matches(current: URL(fileURLWithPath: "/Applications/GitX-Pro.app"),
                                                candidate: source, launchedEarlier: true))
-            #expect(!UpgradePredecessor.matches(current: URL(fileURLWithPath: "/tmp/GitX.app"),
+            #expect(!UpgradePredecessor.matches(current: URL(fileURLWithPath: "/tmp/GitX-Pro.app"),
                                                 candidate: source, launchedEarlier: true))
         }
     }

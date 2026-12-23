@@ -1,4 +1,4 @@
-# GitX
+# GitX-Pro
 
 <p align="center">
   <strong>A lightweight, modern native macOS Git client built with SwiftUI &amp; AppKit.</strong><br/>
@@ -21,11 +21,9 @@
 
 ---
 
-## New in [v0.1.4](CHANGELOG.md#014---2026-12-23)
+## GitX-Pro v0.1.5
 
-Release notes now display formatted headings, lists, and links. GitX closes the update dialog before restarting and pauses installation if the app cannot quit.
-
-**Upgrading from v0.1.2 or v0.1.3?** You can upgrade directly. To avoid the old updater’s restart issue, save your work, quit GitX, and drag the new GitX.app from the DMG into Applications. If an older window stays open after an in-app update, follow the prompts in the new window to close it.
+This private fork of [GitX](https://github.com/zcnovice/GitX) adds collapsible branch folders, a resizable sidebar, Git Flow initialization and toolbar tooltips. Double-click the sidebar divider to reset its width.
 
 ## New in [v0.1.3](CHANGELOG.md#013---2026-12-23)
 
@@ -113,7 +111,7 @@ GitX replaces cluttered legacy panels and gray system popups with a refined **fr
   - Virtualized `NSTableView` diff viewer built for large files, plus fast truncation previews for oversized untracked files.
   - Amend, Cherry-pick, Revert, Reset, Merge, Pull (with optional rebase), Push (with tags / force-with-lease), Fetch (prune), and one-click **Fetch All** (`⇧⌘F`).
 - **Smart Real-Time Refresh (`FSEvents`)**: Native macOS `FSEvents` watcher that separates worktree edits from `.git` metadata updates, ignores transient `.lock` / `objects/` churn, automatically syncs external CLI/IDE commits, and preserves your active commit selection.
-- **Zero-Dependency Auto-Updates**: Checks GitHub Releases automatically on launch (configurable in Settings) or on demand from the app menu, displaying release notes in a frosted-glass update sheet, verifying downloaded `.dmg` packages via **SHA-256**, cleaning quarantine attributes, and performing atomic in-place app replacement & relaunch (with safe manual fallback outside writable install targets).
+- **Private updates** use GitHub CLI to check GitX-Pro releases and verify the checksum, bundle identifier, version and code signature before replacing the app and restarting.
 - **Contribution Analytics & Insights**: Dedicated Global and per-repository dashboards powered by a single-`Canvas` 53-week Contribution Heatmap, current & longest streaks, 12-week commit trends, contributor breakdowns, and hot-file churn rankings.
 - **Built-in AI Commit Assistant**: Optional LLM integration supporting **Ollama (local)**, **OpenAI**, **DeepSeek**, and any custom OpenAI-compatible API endpoint to generate clean Conventional Commits messages straight from your checked changelist files or staged diff.
 - **100% Native System `git` Compatibility**: Runs non-sandboxed and delegates Git operations to your system `git` CLI — seamlessly honoring existing SSH keys/agents, GPG signing, `~/.gitconfig`, Git Hooks, and Git LFS.
@@ -149,25 +147,19 @@ GitX replaces cluttered legacy panels and gray system popups with a refined **fr
 
 - **macOS 15.5** or later
 - System `git` installed (pre-installed with Xcode Command Line Tools)
-- **Xcode 16+** (only required when building from source)
+- In-app updates require GitHub CLI. Run `gh auth login` with an account that can read this private repository.
 
-### Option 1: Install from GitHub Releases (Recommended)
+### Install and update
 
-1. Download the latest `GitX-v*.dmg` from the [Releases](https://github.com/zcnovice/GitX/releases) page.
-2. Open the `.dmg` and drag **GitX.app** into your `/Applications` folder.
-3. Because open-source builds may be distributed without Apple Developer ID notarization, if macOS displays *"cannot be verified"* or *"is damaged"* on first launch, remove the quarantine attribute and relaunch:
-
-```bash
-xattr -cr /Applications/GitX.app
-```
-
-4. Once installed in `/Applications`, future releases can be checked, verified (SHA-256), and installed directly from inside GitX (**GitX → Check for Updates...** or **Settings → Software Updates**).
+1. Download the ZIP for your Mac from [GitX-Pro Releases](https://github.com/lijun-muzi/GitX-Pro/releases). Quit GitX, unpack the ZIP and move `GitX-Pro.app` to `/Applications`. Existing repositories and settings carry over.
+2. **GitX-Pro → Check for Updates…** installs the latest stable release and restarts automatically. Launch checks only notify. Ordinary commits, drafts and pre-releases do not trigger installation.
+3. To publish, bump the version and build numbers in the Xcode project, commit and push. Run `./scripts/build-pro.sh` for an ad hoc signed build for this Mac’s architecture. Create a matching stable Release (for example `v0.1.6`) on that commit, attach the generated ZIP and mark it Latest.
 
 ### Option 2: Build from Source
 
 ```bash
-git clone https://github.com/zcnovice/GitX.git
-cd GitX
+gh repo clone lijun-muzi/GitX-Pro
+cd GitX-Pro
 open GitX/GitX.xcodeproj
 ```
 

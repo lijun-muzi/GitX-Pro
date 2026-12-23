@@ -11,13 +11,13 @@ enum UpgradePredecessor {
         let other = candidate.standardizedFileURL
         if target.path == other.path { return true }
         // The legacy updater redirects read-only installs to /Applications.
-        if target.path == "/Applications/GitX.app",
+        if target.path == "/Applications/GitX-Pro.app",
            other.path.hasPrefix("/Volumes/") || other.path.contains("/AppTranslocation/") {
             return true
         }
         // Launch Services may follow the old bundle when the installer renames it.
         let name = other.deletingPathExtension().lastPathComponent
-        let prefix = ".GitX-update-backup-"
+        let prefix = ".GitX-Pro-update-backup-"
         guard target.deletingLastPathComponent().path == other.deletingLastPathComponent().path,
               other.pathExtension == "app", name.hasPrefix(prefix) else { return false }
         return UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
@@ -90,7 +90,7 @@ struct UpgradeStartupView: View {
         return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 GlassSheetBadgeIcon(symbol: "arrow.triangle.2.circlepath", accentIndex: 1)
-                Text(lang.t("另一个 GitX 仍在运行", "Another GitX is still running"))
+                Text(lang.t("另一个 GitX-Pro 仍在运行", "Another GitX-Pro is still running"))
                     .font(.title3.bold())
                 Spacer()
                 Text("PID \(pid)").foregroundStyle(.secondary).monospacedDigit()
@@ -134,7 +134,7 @@ struct UpgradeStartupView: View {
         }
         .glassCard(cornerRadius: 18, padding: 24)
         .frame(width: 520)
-        .alert(lang.t("强制退出 GitX（PID \(pid)）？", "Force quit GitX (PID \(pid))?"),
+        .alert(lang.t("强制退出 GitX（PID \(pid)）？", "Force quit GitX-Pro (PID \(pid))?"),
                isPresented: $confirmForceQuit) {
             Button(lang.t("取消", "Cancel"), role: .cancel) {}
             Button(lang.t("强制退出", "Force Quit"), role: .destructive) {

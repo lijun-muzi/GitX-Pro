@@ -9,8 +9,10 @@ struct ContentView: View {
     }
 }
 
+#if DEBUG
 #Preview {
     let previewStore = AppStore()
     return ContentView()
         .environment(previewStore)
 }
+#endif

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-23
+
+### GitX-Pro
+
+- 本地与远程分支按目录展示，支持折叠、拖动调整栏宽和双击恢复。
+- 工具栏增加 Git Flow 初始化和图标悬停说明。
+- 手动检查更新时通过 GitHub CLI 获取私有仓库的最新正式版，校验后自动安装并重启。
+
 ## [0.1.4] - 2026-12-23
 
 ### Changed

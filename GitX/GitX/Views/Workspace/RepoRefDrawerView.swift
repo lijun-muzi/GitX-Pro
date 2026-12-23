@@ -11,6 +11,8 @@ struct RepoRefDrawerView: View {
 
     @State private var localExpanded = true
     @State private var remoteExpanded = false
+    @State private var localFolders: Set<String> = []
+    @State private var remoteFolders: Set<String> = []
     @State private var stashesExpanded = true
     @State private var tagsExpanded = false
     @State private var worktreesExpanded = false
@@ -30,9 +32,7 @@ struct RepoRefDrawerView: View {
                     model.branchStartPoint = nil
                     model.showCreateBranchSheet = true
                 } content: {
-                    ForEach(model.localBranches) { branch in
-                        branchRow(branch)
-                    }
+                    branchTree(model.localBranches, expanded: $localFolders)
                 }
 
                 // Worktrees
@@ -94,9 +94,7 @@ struct RepoRefDrawerView: View {
                         tint: Color(hex: 0x3B82F6),
                         isExpanded: $remoteExpanded
                     ) {
-                        ForEach(model.remoteBranches) { branch in
-                            branchRow(branch)
-                        }
+                        branchTree(model.remoteBranches, expanded: $remoteFolders)
                     }
                 }
 
@@ -133,6 +131,9 @@ struct RepoRefDrawerView: View {
             if model.worktrees.count > 1 {
                 worktreesExpanded = true
             }
+        }
+        .onChange(of: model.localBranches.first(where: \.isCurrent)?.name, initial: true) { _, name in
+            if let name { localFolders.formUnion(BranchTreeRow.ancestors(of: name)) }
         }
         .onChange(of: model.worktrees.count) { _, newCount in
             if newCount > 1 && !worktreesExpanded {
@@ -201,7 +202,48 @@ struct RepoRefDrawerView: View {
         }
     }
 
-    private func branchRow(_ branch: GitBranch) -> some View {
+    private func branchTree(_ branches: [GitBranch], expanded: Binding<Set<String>>) -> some View {
+        ForEach(BranchTreeRow.visibleRows(branches, expanded: expanded.wrappedValue)) { row in
+            let indent = CGFloat(row.depth) * 14
+            if let branch = row.branch {
+                branchRow(branch, title: row.title)
+                    .padding(.leading, indent)
+            } else {
+                let isOpen = expanded.wrappedValue.contains(row.path)
+                Button {
+                    if isOpen {
+                        expanded.wrappedValue.remove(row.path)
+                    } else {
+                        expanded.wrappedValue.insert(row.path)
+                    }
+                } label: {
+                    DrawerHoverRow(isActive: false) {
+                        HStack(spacing: 5) {
+                            Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 10)
+                            Image(systemName: isOpen ? "folder.fill" : "folder")
+                                .foregroundStyle(Color.accentColor)
+                            Text(row.title)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 0)
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 5.5)
+                        .contentShape(Rectangle())
+                    }
+                }
+                .buttonStyle(.plain)
+                .help(row.path)
+                .padding(.leading, indent)
+            }
+        }
+    }
+
+    private func branchRow(_ branch: GitBranch, title: String) -> some View {
         let occupied = (!branch.isRemote && !branch.isCurrent) ? model.worktreeByBranch[branch.name] : nil
 
         return DrawerHoverRow(isActive: branch.isCurrent) {
@@ -210,7 +252,7 @@ struct RepoRefDrawerView: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(branch.isCurrent ? Color(hex: 0x10B981) : (branch.isRemote ? Color(hex: 0x3B82F6) : Color.secondary))
                     .frame(width: 13)
-                Text(branch.name)
+                Text(title)
                     .font(.system(size: 12, weight: branch.isCurrent ? .bold : .regular))
                     .foregroundStyle(branch.isCurrent ? Color.primary : Color.primary.opacity(0.84))
                     .lineLimit(1)
@@ -237,6 +279,7 @@ struct RepoRefDrawerView: View {
             .padding(.vertical, 5.5)
         }
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .help(branch.name)
         .onTapGesture(count: 2) {
             if let occupied {
                 Task { _ = await store.openWorktree(occupied, from: model.repository, inNewWindow: false) }

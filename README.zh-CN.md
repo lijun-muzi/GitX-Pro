@@ -1,4 +1,4 @@
-# GitX
+# GitX-Pro
 
 <p align="center">
   <strong>基于 SwiftUI &amp; AppKit 原生打造的轻量、现代化 macOS Git 客户端。</strong><br/>
@@ -21,11 +21,9 @@
 
 ---
 
-## [v0.1.4](CHANGELOG.md#014---2026-12-23) 更新亮点
+## GitX-Pro v0.1.5
 
-更新弹窗现在会排版显示标题、列表和链接。GitX 会在重启前关闭更新弹窗，如果应用未能退出，安装会暂停并提示重试。
-
-**从 v0.1.2 或 v0.1.3 可以直接升级。** 为避开旧版更新器的重启问题，建议先保存工作并退出 GitX，再将安装包中的 GitX.app 拖入「应用程序」。如果使用应用内更新后旧窗口仍未关闭，请按照新版窗口的提示退出旧实例。
+基于 [GitX](https://github.com/zcnovice/GitX) 的私有增强版。分支栏按目录分组，拖动右侧分隔线可以调整宽度，双击恢复默认。仓库工具栏新增 Git Flow 初始化和图标悬停提示。
 
 ## [v0.1.3](CHANGELOG.md#013---2026-12-23) 新功能
 
@@ -113,7 +111,7 @@ GitX 告别拥挤陈旧的传统多栏界面与灰旧系统弹窗，采用全新
   - 基于 AppKit `NSTableView` 虚拟化的 Diff 渲染器，大文件滚动流畅；超大未跟踪文件自动快速截断预览。
   - 支持 Amend、Cherry-pick、Revert、Reset、Merge、Pull（可选 Rebase）、Push（可选推送标签 / Force-with-lease）、Fetch（自动 prune）以及一键 **Fetch All**（`⇧⌘F`）。
 - **智能实时刷新（`FSEvents`）**：基于 macOS 原生 `FSEvents` 区分工作区文件变更与 `.git` 元数据变动，自动过滤 `.lock`、`objects/` 等瞬态噪声；在终端或 IDE 完成外部提交后自动同步并保留当前选中的提交记录。
-- **零依赖应用内自动更新**：直连 GitHub Releases 检查最新版本（支持启动自动检查、菜单栏/设置页手动检查与跳过指定版本），在毛玻璃更新弹窗中展示更新日志与下载进度，自动完成 **SHA-256 完整性校验**、隔离属性清理与原子替换重启（非可写安装路径时自动安全降级为打开 `.dmg`）。
+- **私有仓库更新** 通过本机 GitHub CLI 查询 GitX-Pro 正式版本，校验 SHA-256、应用标识、版本和签名后自动替换并重启。
 - **数据统计与提交热力图**：全局总览与单仓库统计看板，内置单 `Canvas` 绘制的 53 周贡献热力图、当前/最长连续提交天数、近 12 周提交趋势、贡献者分布及高频变更热点文件排行。
 - **内置 AI 提交信息助手**：可选接入 **Ollama（本地）**、**OpenAI**、**DeepSeek** 或任意兼容 OpenAI 格式的自定义接口，根据当前已勾选变更列表文件或已暂存 Diff 一键生成规范的 Conventional Commits 提交信息。
 - **100% 兼容系统原生 `git`**：采用非沙盒架构直接调用系统 `git` CLI，无缝沿用你本机的 SSH 密钥/代理、GPG 签名、`~/.gitconfig`、Git Hooks 与 Git LFS 配置。
@@ -149,25 +147,19 @@ GitX 告别拥挤陈旧的传统多栏界面与灰旧系统弹窗，采用全新
 
 - **macOS 15.5** 及以上版本
 - 系统已安装 `git`（随 Xcode Command Line Tools 自动提供）
-- **Xcode 16+**（仅在从源码编译时需要）
+- 应用内更新需要安装 GitHub CLI，在终端执行 `gh auth login`，并使用有权访问该私有仓库的账号。
 
-### 方式一：下载安装包（推荐）
+### 安装与更新
 
-1. 前往 [GitHub Releases](https://github.com/zcnovice/GitX/releases) 下载最新版本的 `GitX-v*.dmg`。
-2. 打开 `.dmg`，将 **GitX.app** 拖入 `/Applications`（应用程序）目录。
-3. 由于开源安装包可能未经过苹果开发者账号公证（Notarization），首次打开若系统提示“无法验证开发者”或“应用已损坏”，在终端执行以下命令解除隔离属性即可正常打开：
-
-```bash
-xattr -cr /Applications/GitX.app
-```
-
-4. 安装到 `/Applications` 后，后续新版本可直接在应用内通过 **GitX → 检查更新...** 或 **设置 → 软件更新** 一键检查、校验（SHA-256）并自动更新重启。
+1. 从 [GitX-Pro Releases](https://github.com/lijun-muzi/GitX-Pro/releases) 下载适合本机的 ZIP 文件。退出旧版 GitX 后解压，将 `GitX-Pro.app` 放到 `/Applications`。应用沿用原有仓库列表和设置。
+2. 选择 **GitX-Pro → 检查更新…** 会自动下载并安装最新正式版，然后重启。启动时的检查只提醒。普通提交、草稿和预发布版不会触发安装。
+3. 发布新版本时，在 Xcode 项目中递增版本号和构建号，提交并推送。运行 `./scripts/build-pro.sh` 打包本机架构的本地签名版。在上述仓库为对应提交创建同版本的正式 Release（例如 `v0.1.6`），附上脚本生成的 ZIP，设为 Latest。
 
 ### 方式二：从源码编译运行
 
 ```bash
-git clone https://github.com/zcnovice/GitX.git
-cd GitX
+gh repo clone lijun-muzi/GitX-Pro
+cd GitX-Pro
 open GitX/GitX.xcodeproj
 ```
 

@@ -10,7 +10,7 @@ struct UpdateRestartTests {
         let release = AppReleaseInfo(
             tagName: "v1.0.0", version: try #require(AppVersion("1.0.0")),
             title: "GitX", notes: "", releasePageURL: url, publishedAt: nil,
-            assetName: "GitX.dmg", downloadURL: url, assetSize: 0, expectedSHA256: nil, isDMG: true
+            assetName: "GitX.dmg", assetSize: 0, expectedSHA256: String(repeating: "0", count: 64), isDMG: true
         )
         updater.phase = .readyToInstall(
             release: release, stagedAppURL: nil, downloadedFileURL: url, targetAppURL: nil, manualReason: nil
@@ -32,8 +32,8 @@ struct UpdateRestartTests {
         let root = fm.temporaryDirectory.appendingPathComponent("GitX test's \(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
         let staging = root.appendingPathComponent("stage")
-        let new = staging.appendingPathComponent("GitX.app")
-        let old = root.appendingPathComponent("GitX.app")
+        let new = staging.appendingPathComponent("GitX-Pro.app")
+        let old = root.appendingPathComponent("GitX-Pro.app")
         for app in [old, new] {
             try fm.createDirectory(at: app, withIntermediateDirectories: true)
             try Data((app == old ? "old" : "new").utf8).write(to: app.appendingPathComponent("version"))

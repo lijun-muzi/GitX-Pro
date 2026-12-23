@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct RepositoryWorkspaceView: View {
@@ -5,6 +6,9 @@ struct RepositoryWorkspaceView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
+    @State private var showGitFlow = false
+    @AppStorage("workspace.refDrawerWidth") private var preferredDrawerWidth = 0.0
+    @State private var drawerTranslation: CGFloat = 0
     @State private var confirmForcePush = false
     @State private var confirmAbortDialog: GlassConfirmDialogData? = nil
 
@@ -14,7 +18,6 @@ struct RepositoryWorkspaceView: View {
         GeometryReader { workspaceGeo in
             let workspaceWidth = max(1, workspaceGeo.size.width)
             let headerDensity = WorkspaceLayoutMetrics.headerDensity(for: workspaceWidth)
-            let refDrawerWidth = WorkspaceLayoutMetrics.refDrawerWidth(for: workspaceWidth)
 
             VStack(spacing: 0) {
                 workspaceHeader(density: headerDensity)
@@ -71,27 +74,22 @@ struct RepositoryWorkspaceView: View {
                 } else {
                     Group {
                         switch model.selectedTab {
-                        case .changes:
+                        case .changes, .history:
                             HStack(spacing: 0) {
                                 if store.showRepoRefDrawer {
-                                    RepoRefDrawerView(model: model, width: refDrawerWidth)
-                                        .padding(.leading, 16)
+                                    resizableDrawer(workspaceWidth: workspaceWidth)
+                                        .padding(.leading, WorkspaceLayoutMetrics.refDrawerLeadingPadding)
                                         .padding(.bottom, 14)
                                         .transition(.move(edge: .leading).combined(with: .opacity))
                                 }
-                                ChangesView(model: model)
-                                    .frame(minWidth: 0, maxWidth: .infinity)
-                            }
-                        case .history:
-                            HStack(spacing: 0) {
-                                if store.showRepoRefDrawer {
-                                    RepoRefDrawerView(model: model, width: refDrawerWidth)
-                                        .padding(.leading, 16)
-                                        .padding(.bottom, 14)
-                                        .transition(.move(edge: .leading).combined(with: .opacity))
+                                Group {
+                                    if model.selectedTab == .changes {
+                                        ChangesView(model: model)
+                                    } else {
+                                        HistoryView(model: model)
+                                    }
                                 }
-                                HistoryView(model: model)
-                                    .frame(minWidth: 0, maxWidth: .infinity)
+                                .frame(minWidth: 0, maxWidth: .infinity)
                             }
                         case .branches:
                             BranchesStashesView(model: model)
@@ -113,6 +111,9 @@ struct RepositoryWorkspaceView: View {
                 }
             }
             .frame(width: workspaceWidth, height: max(1, workspaceGeo.size.height), alignment: .topLeading)
+        }
+        .sheet(isPresented: $showGitFlow) {
+            GitFlowSheet(model: model)
         }
         .sheet(isPresented: $model.showCreateBranchSheet) {
             CreateBranchSheet(model: model)
@@ -167,6 +168,36 @@ struct RepositoryWorkspaceView: View {
         .task {
             await model.loadInitialIfNeeded()
         }
+    }
+
+    private func resizableDrawer(workspaceWidth: CGFloat) -> some View {
+        let preferred = preferredDrawerWidth > 0
+            ? preferredDrawerWidth : WorkspaceLayoutMetrics.refDrawerWidth(for: workspaceWidth)
+        let base = WorkspaceLayoutMetrics.clampedRefDrawerWidth(preferred, workspaceWidth: workspaceWidth)
+        let width = WorkspaceLayoutMetrics.clampedRefDrawerWidth(base + drawerTranslation, workspaceWidth: workspaceWidth)
+        return RepoRefDrawerView(model: model, width: width)
+            .overlay(alignment: .trailing) {
+                DrawerResizeHandle(
+                    onDrag: { drawerTranslation = $0 },
+                    onEnd: { delta in
+                        preferredDrawerWidth = WorkspaceLayoutMetrics.clampedRefDrawerWidth(
+                            base + delta, workspaceWidth: workspaceWidth
+                        )
+                        drawerTranslation = 0
+                    },
+                    onReset: { preferredDrawerWidth = 0 }
+                )
+                .frame(width: 14)
+                .frame(maxHeight: .infinity)
+                .background {
+                    Capsule()
+                        .fill(drawerTranslation == 0 ? Color.secondary.opacity(0.4) : Color.accentColor)
+                        .frame(width: 3, height: 40)
+                }
+                .help(lang.t("左右拖动调整分支栏宽度，双击恢复默认", "Drag to resize the branch sidebar. Double-click to reset."))
+                .offset(x: 8)
+            }
+            .zIndex(1)
     }
 
     private func workspaceHeader(density: WorkspaceHeaderDensity) -> some View {
@@ -370,6 +401,16 @@ struct RepositoryWorkspaceView: View {
                             model.branchStartPoint = nil
                             model.showCreateBranchSheet = true
                         }
+
+                        WorkspaceToolbarPillButton(
+                            title: "Git Flow",
+                            icon: "point.3.connected.trianglepath.dotted",
+                            compact: isCompact,
+                            iconOnly: iconOnlySecondaryActions,
+                            disabled: model.isBusy || model.statusSummary.isMissing
+                        ) {
+                            showGitFlow = true
+                        }
                     }
                     .padding(3)
                     .background(toolbarGroupBackground)
@@ -382,13 +423,13 @@ struct RepositoryWorkspaceView: View {
                         WorkspaceIconPillButton(symbol: "terminal", compact: isCompact, help: lang.t("在终端中打开", "Open in Terminal")) {
                             store.openInTerminal(repository)
                         }
-                        WorkspaceIconPillButton(symbol: "globe", compact: isCompact, help: lang.t("在浏览器打开远端", "Open Remote in Browser")) {
+                        WorkspaceIconPillButton(symbol: "globe", compact: isCompact, help: lang.t("在浏览器中打开远程仓库", "Open Remote in Browser")) {
                             store.openRemoteInBrowser(repository)
                         }
                         WorkspaceIconPillButton(symbol: "gearshape", compact: isCompact, help: lang.t("仓库设置", "Repository Settings")) {
                             model.showRepoSettingsSheet = true
                         }
-                        WorkspaceIconPillButton(symbol: "arrow.clockwise", compact: isCompact, help: lang.t("刷新", "Refresh")) {
+                        WorkspaceIconPillButton(symbol: "arrow.clockwise", compact: isCompact, help: lang.t("刷新仓库状态", "Refresh Repository Status")) {
                             Task { await model.refreshAll() }
                         }
                     }
@@ -398,6 +439,7 @@ struct RepositoryWorkspaceView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(1)
             }
+            .zIndex(1)
 
             // Row 2: Segmented Tabs + Ref Drawer Toggle + Live Status Summary Capsule
             HStack(spacing: isCompact ? 7 : 10) {
@@ -722,7 +764,63 @@ private struct WorkspaceIconPillButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .accessibilityLabel(help)
         .onHover { isHovered = $0 }
+        .overlay(alignment: .topTrailing) {
+            if isHovered {
+                Text(help)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .fixedSize()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+                    .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+                    .offset(y: compact ? 34 : 36)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+private struct DrawerResizeHandle: NSViewRepresentable {
+    let onDrag: (CGFloat) -> Void
+    let onEnd: (CGFloat) -> Void
+    let onReset: () -> Void
+
+    func makeNSView(context: Context) -> HandleView { HandleView() }
+
+    func updateNSView(_ view: HandleView, context: Context) {
+        view.handle = self
+    }
+
+    final class HandleView: NSView {
+        var handle: DrawerResizeHandle?
+        private var startX: CGFloat?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .resizeLeftRight)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                startX = nil
+                handle?.onReset()
+            } else {
+                startX = event.locationInWindow.x
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            if let startX { handle?.onDrag(event.locationInWindow.x - startX) }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            defer { startX = nil }
+            if let startX { handle?.onEnd(event.locationInWindow.x - startX) }
+        }
     }
 }

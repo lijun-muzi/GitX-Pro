@@ -57,12 +57,19 @@ enum WorkspaceLayoutMetrics {
         return refDrawerMinWidth
     }
 
+    static func clampedRefDrawerWidth(_ width: CGFloat, workspaceWidth: CGFloat) -> CGFloat {
+        let mainPane = max(changesLeftMinWidth + changesRightMinWidth + 1,
+                           historyDetailLeftMinWidth + historyDetailRightMinWidth + 32)
+        let limit = workspaceWidth - refDrawerLeadingPadding - mainPane
+        return max(refDrawerMinWidth, min(width, limit))
+    }
+
     /// Selects workspace header toolbar density based on available workspace width.
     static func headerDensity(for workspaceWidth: CGFloat) -> WorkspaceHeaderDensity {
-        if workspaceWidth >= 860 {
+        if workspaceWidth >= 960 {
             return .regular
         }
-        if workspaceWidth >= 720 {
+        if workspaceWidth >= 770 {
             return .compact
         }
         return .minimal

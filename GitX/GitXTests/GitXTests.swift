@@ -1209,26 +1209,26 @@ struct AppUpdateServiceTests {
             "tag_name": "v0.1.2",
             "name": "GitX v0.1.2",
             "body": "- feat: auto updater\\n- fix: minor polish",
-            "html_url": "https://github.com/zcnovice/GitX/releases/tag/v0.1.2",
+            "html_url": "https://github.com/lijun-muzi/GitX-Pro/releases/tag/v0.1.2",
             "published_at": "2026-12-22T08:00:00Z",
             "draft": false,
             "prerelease": false,
             "assets": [
                 {
-                    "name": "GitX-v0.1.2.dmg.blockmap",
-                    "browser_download_url": "https://github.com/zcnovice/GitX/releases/download/v0.1.2/GitX-v0.1.2.dmg.blockmap",
+                    "name": "GitX-Pro-v0.1.2.dmg.blockmap",
+                    "browser_download_url": "https://github.com/lijun-muzi/GitX-Pro/releases/download/v0.1.2/GitX-Pro-v0.1.2.dmg.blockmap",
                     "size": 1024,
                     "content_type": "application/octet-stream"
                 },
                 {
-                    "name": "GitX-v0.1.2.zip",
-                    "browser_download_url": "https://github.com/zcnovice/GitX/releases/download/v0.1.2/GitX-v0.1.2.zip",
+                    "name": "GitX-Pro-v0.1.2.zip",
+                    "browser_download_url": "https://github.com/lijun-muzi/GitX-Pro/releases/download/v0.1.2/GitX-Pro-v0.1.2.zip",
                     "size": 5200000,
                     "content_type": "application/zip"
                 },
                 {
-                    "name": "GitX-v0.1.2.dmg",
-                    "browser_download_url": "https://github.com/zcnovice/GitX/releases/download/v0.1.2/GitX-v0.1.2.dmg",
+                    "name": "GitX-Pro-v0.1.2.dmg",
+                    "browser_download_url": "https://github.com/lijun-muzi/GitX-Pro/releases/download/v0.1.2/GitX-Pro-v0.1.2.dmg",
                     "size": 5431234,
                     "content_type": "application/x-apple-diskimage",
                     "digest": "sha256:\(validSHA)"
@@ -1240,7 +1240,7 @@ struct AppUpdateServiceTests {
         let release = try AppUpdateService.parseRelease(data: Data(json.utf8))
         #expect(release.tagName == "v0.1.2")
         #expect(release.version == AppVersion("0.1.2"))
-        #expect(release.assetName == "GitX-v0.1.2.dmg")
+        #expect(release.assetName == "GitX-Pro-v0.1.2.dmg")
         #expect(release.isDMG == true)
         #expect(release.assetSize == 5_431_234)
         #expect(release.expectedSHA256 == validSHA)
@@ -1274,12 +1274,12 @@ struct AppUpdateServiceTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         // Writable normal .app directory -> autoReplace
-        let normalApp = tempDir.appendingPathComponent("GitX.app", isDirectory: true)
+        let normalApp = tempDir.appendingPathComponent("GitX-Pro.app", isDirectory: true)
         let normalDecision = AppUpdateService.evaluateInstallTarget(currentBundleURL: normalApp)
         #expect(normalDecision == .autoReplace(targetAppURL: normalApp))
 
         // DerivedData build -> manualOpenDMG
-        let derivedApp = URL(fileURLWithPath: "/Users/dev/Library/Developer/Xcode/DerivedData/GitX-abc/Build/Products/Debug/GitX.app")
+        let derivedApp = URL(fileURLWithPath: "/Users/dev/Library/Developer/Xcode/DerivedData/GitX-abc/Build/Products/Debug/GitX-Pro.app")
         let derivedDecision = AppUpdateService.evaluateInstallTarget(currentBundleURL: derivedApp)
         if case .manualOpenDMG = derivedDecision {
             #expect(true)
@@ -1288,10 +1288,10 @@ struct AppUpdateServiceTests {
         }
 
         // Read-only /Volumes DMG mount -> falls back cleanly (autoReplace to /Applications if writable, otherwise manualOpenDMG)
-        let volumeApp = URL(fileURLWithPath: "/Volumes/GitX/GitX.app")
+        let volumeApp = URL(fileURLWithPath: "/Volumes/GitX/GitX-Pro.app")
         let volumeDecision = AppUpdateService.evaluateInstallTarget(currentBundleURL: volumeApp)
         if FileManager.default.isWritableFile(atPath: "/Applications") {
-            #expect(volumeDecision == .autoReplace(targetAppURL: URL(fileURLWithPath: "/Applications/GitX.app")))
+            #expect(volumeDecision == .autoReplace(targetAppURL: URL(fileURLWithPath: "/Applications/GitX-Pro.app")))
         } else if case .manualOpenDMG = volumeDecision {
             #expect(true)
         } else {

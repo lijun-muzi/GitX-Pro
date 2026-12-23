@@ -80,9 +80,9 @@ struct UpdateSheet: View {
     private var headerSubtitle: String {
         switch updater.phase {
         case .checking:
-            return lang.t("正在连接 GitHub Releases...", "Connecting to GitHub Releases...")
+            return lang.t("发现新版本后会自动安装并重启 GitX-Pro", "New releases install automatically and restart GitX-Pro.")
         case .upToDate(let current):
-            return lang.t("当前版本 GitX v\(current) 为最新正式版", "GitX v\(current) is the latest release")
+            return lang.t("当前版本 GitX-Pro v\(current) 为最新正式版", "GitX-Pro v\(current) is the latest release")
         case .available(let release):
             var parts = ["v\(updater.currentVersionString) → v\(release.version.normalizedString)"]
             if release.assetSize > 0 {
@@ -97,13 +97,13 @@ struct UpdateSheet: View {
         case .verifying:
             return lang.t("校验 SHA-256 哈希以确保文件完整", "Checking SHA-256 checksum for integrity")
         case .staging:
-            return lang.t("正在挂载镜像并清理隔离属性...", "Mounting package and preparing GitX.app...")
+            return lang.t("正在验证 GitX-Pro 安装包...", "Validating GitX-Pro.app...")
         case .readyToInstall(_, _, _, let targetAppURL, _):
             return targetAppURL != nil
-                ? lang.t("重启后将自动完成替换并启动新版", "GitX will replace itself and relaunch automatically")
+                ? lang.t("重启后将自动完成替换并启动新版", "GitX-Pro will replace itself and relaunch automatically")
                 : lang.t("请打开安装包手动拖入 Applications", "Open the installer to finish updating manually")
         case .installing:
-            return lang.t("请稍候，GitX 将在数秒内重新打开", "Please wait, GitX will reopen in a few seconds")
+            return lang.t("请稍候，GitX-Pro 将在数秒内重新打开", "Please wait, GitX-Pro will reopen in a few seconds")
         case .failed:
             return lang.t("您可以重试或直接前往浏览器下载", "You can retry or download from your browser")
         case .idle:
@@ -143,7 +143,7 @@ struct UpdateSheet: View {
             centeredStatusCard {
                 ProgressView()
                     .controlSize(.regular)
-                Text(lang.t("正在查询 zcnovice/GitX 最新发布...", "Checking latest release of zcnovice/GitX..."))
+                Text(lang.t("正在查询 \(AppUpdateService.repository) 最新发布...", "Checking latest release of \(AppUpdateService.repository)..."))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
             }
@@ -177,13 +177,7 @@ struct UpdateSheet: View {
                         filled: true
                     )
                     Spacer()
-                    if release.expectedSHA256 != nil {
-                        StatusBadgePill(
-                            text: "SHA-256",
-                            icon: "checkmark.shield",
-                            tint: Color(hex: 0x10B981)
-                        )
-                    }
+                    StatusBadgePill(text: "SHA-256", icon: "checkmark.shield", tint: Color(hex: 0x10B981))
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -257,7 +251,7 @@ struct UpdateSheet: View {
             centeredStatusCard {
                 ProgressView()
                     .controlSize(.regular)
-                Text(lang.t("正在解压并准备新版 GitX.app...", "Extracting and staging new GitX.app..."))
+                Text(lang.t("正在解压并准备新版 GitX-Pro.app...", "Extracting and staging new GitX-Pro.app..."))
                     .font(.system(size: 13, weight: .medium))
             }
 
@@ -270,7 +264,7 @@ struct UpdateSheet: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(targetAppURL != nil
-                             ? lang.t("GitX v\(release.version.normalizedString) 已准备就绪", "GitX v\(release.version.normalizedString) is ready to install")
+                             ? lang.t("GitX-Pro v\(release.version.normalizedString) 已准备就绪", "GitX-Pro v\(release.version.normalizedString) is ready to install")
                              : lang.t("安装包已下载完成", "Installer downloaded"))
                             .font(.system(size: 13.5, weight: .semibold))
                         Text(downloadedFileURL.lastPathComponent)
@@ -301,7 +295,7 @@ struct UpdateSheet: View {
             centeredStatusCard {
                 ProgressView()
                     .controlSize(.regular)
-                Text(lang.t("正在替换应用并重启 GitX...", "Replacing app bundle and relaunching GitX..."))
+                Text(lang.t("正在替换应用并重启 GitX-Pro...", "Replacing app bundle and relaunching GitX-Pro..."))
                     .font(.system(size: 13, weight: .medium))
             }
 

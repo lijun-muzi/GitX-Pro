@@ -167,9 +167,8 @@ struct AppReleaseInfo: Equatable, Sendable {
     let releasePageURL: URL
     let publishedAt: Date?
     let assetName: String
-    let downloadURL: URL
     let assetSize: Int64
-    let expectedSHA256: String?
+    let expectedSHA256: String
     let isDMG: Bool
 }
 
@@ -180,27 +179,24 @@ enum InstallTargetDecision: Equatable, Sendable {
 
 enum AppUpdateError: LocalizedError, Sendable {
     case noPublishedRelease
-    case rateLimited
-    case httpError(statusCode: Int, message: String)
+    case githubUnavailable
     case invalidVersion(String)
     case noCompatibleAsset
     case checksumMismatch(expected: String, actual: String)
     case stagingFailed(String)
     case installFailed(String)
-    case cancelled
 
     var errorDescription: String? {
         switch self {
         case .noPublishedRelease:
             return L10n.t("暂未在 GitHub Releases 找到已发布的版本。", "No published release found on GitHub Releases.")
-        case .rateLimited:
-            return L10n.t("GitHub API 请求频率已达上限，请稍后再试或直接前往浏览器下载。", "GitHub API rate limit reached. Please try again later or download in your browser.")
-        case let .httpError(code, msg):
-            return L10n.t("检查更新失败 (HTTP \(code))：\(msg)", "Update check failed (HTTP \(code)): \(msg)")
+        case .githubUnavailable:
+            return L10n.t("无法访问私有仓库。请检查网络，并确认已安装 gh、已通过 gh auth login 登录且有仓库读取权限。",
+                          "Cannot access the private repository. Check your connection, gh installation, gh auth login and repository access.")
         case let .invalidVersion(tag):
             return L10n.t("无法解析发布版本号：\(tag)", "Unable to parse release version: \(tag)")
         case .noCompatibleAsset:
-            return L10n.t("最新版本中未找到可用的 macOS 安装包（.dmg / .zip）。", "No compatible macOS installer (.dmg / .zip) was found in the latest release.")
+            return L10n.t("未找到匹配本机架构且包含 SHA-256 的 GitX-Pro 安装包。", "No compatible macOS installer (.dmg / .zip) was found in the latest release.")
         case let .checksumMismatch(expected, actual):
             return L10n.t(
                 "安装包 SHA-256 校验失败，可能已损坏或被篡改。\n预期：\(expected.prefix(12))…\n实际：\(actual.prefix(12))…",
@@ -210,8 +206,6 @@ enum AppUpdateError: LocalizedError, Sendable {
             return L10n.t("解压或准备安装包失败：\(reason)", "Failed to prepare installer: \(reason)")
         case let .installFailed(reason):
             return L10n.t("自动安装失败：\(reason)", "Automatic installation failed: \(reason)")
-        case .cancelled:
-            return L10n.t("更新已取消", "Update cancelled")
         }
     }
 }
@@ -219,11 +213,9 @@ enum AppUpdateError: LocalizedError, Sendable {
 // MARK: - AppUpdateService
 
 enum AppUpdateService {
-    static let repoOwner = "zcnovice"
-    static let repoName = "GitX"
-    static let expectedBundleIdentifier = "zcnovice.GitX"
-    static let latestReleaseEndpoint = URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest")!
-    static let releasesPageURL = URL(string: "https://github.com/\(repoOwner)/\(repoName)/releases")!
+    static let repository = "lijun-muzi/GitX-Pro"
+    static let expectedBundleIdentifier = "com.github.lijun-muzi.GitX-Pro"
+    static let releasesPageURL = URL(string: "https://github.com/\(repository)/releases")!
 
     static func currentAppVersion(bundle: Bundle = .main) -> String {
         if let short = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
@@ -255,13 +247,13 @@ enum AppUpdateService {
         let ignoredExtensions = [".blockmap", ".sig", ".sha256", ".txt", ".json", ".yml", ".yaml", ".md"]
         let candidates = assets.filter { asset in
             let lower = asset.name.lowercased()
-            return !ignoredExtensions.contains { lower.hasSuffix($0) }
+            return lower.hasPrefix("gitx-pro-") && asset.size > 0
+                && asset.name.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil
+                && !ignoredExtensions.contains { lower.hasSuffix($0) }
         }
 
         let dmgAssets = candidates.filter { $0.name.lowercased().hasSuffix(".dmg") }
-        if !dmgAssets.isEmpty {
-            return pickPreferredArchitectureAsset(from: dmgAssets)
-        }
+        if let dmg = pickPreferredArchitectureAsset(from: dmgAssets) { return dmg }
 
         let zipAssets = candidates.filter {
             let lower = $0.name.lowercased()
@@ -274,8 +266,7 @@ enum AppUpdateService {
         return nil
     }
 
-    private static func pickPreferredArchitectureAsset(from assets: [GitHubAssetDTO]) -> GitHubAssetDTO {
-        if assets.count == 1 { return assets[0] }
+    private static func pickPreferredArchitectureAsset(from assets: [GitHubAssetDTO]) -> GitHubAssetDTO? {
 
         #if arch(arm64)
         let preferredTokens = ["arm64", "aarch64", "apple-silicon"]
@@ -299,15 +290,20 @@ enum AppUpdateService {
             return universal
         }
 
-        return assets[0]
+        return nil
     }
 
     static func parseRelease(data: Data) throws -> AppReleaseInfo {
         let dto = try JSONDecoder().decode(GitHubReleaseDTO.self, from: data)
-        guard let version = AppVersion(dto.tagName) else {
+        guard dto.draft != true, dto.prerelease != true else { throw AppUpdateError.noPublishedRelease }
+        guard let version = AppVersion(dto.tagName), version.prereleaseIdentifiers.isEmpty,
+              dto.tagName.range(of: #"^v?[0-9]+(\.[0-9]+){1,2}$"#, options: .regularExpression) != nil else {
             throw AppUpdateError.invalidVersion(dto.tagName)
         }
-        guard let asset = selectBestAsset(from: dto.assets) else {
+        guard dto.htmlURL.absoluteString == "\(releasesPageURL.absoluteString)/tag/\(dto.tagName)",
+              let asset = selectBestAsset(from: dto.assets),
+              asset.browserDownloadURL.absoluteString == "\(releasesPageURL.absoluteString)/download/\(dto.tagName)/\(asset.name)",
+              let digest = parseSHA256Digest(asset.digest) else {
             throw AppUpdateError.noCompatibleAsset
         }
 
@@ -323,9 +319,8 @@ enum AppUpdateService {
             releasePageURL: dto.htmlURL,
             publishedAt: publishedAt,
             assetName: asset.name,
-            downloadURL: asset.browserDownloadURL,
             assetSize: asset.size,
-            expectedSHA256: parseSHA256Digest(asset.digest),
+            expectedSHA256: digest,
             isDMG: asset.name.lowercased().hasSuffix(".dmg")
         )
     }
@@ -382,7 +377,7 @@ enum AppUpdateService {
         if path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/") {
             let applicationsDir = "/Applications"
             if fileManager.isWritableFile(atPath: applicationsDir) {
-                return .autoReplace(targetAppURL: URL(fileURLWithPath: "/Applications/GitX.app"))
+                return .autoReplace(targetAppURL: URL(fileURLWithPath: "/Applications/GitX-Pro.app"))
             }
             return .manualOpenDMG(
                 reason: L10n.t(
@@ -405,83 +400,47 @@ enum AppUpdateService {
         )
     }
 
-    // MARK: - Networking
+    // MARK: - Private GitHub Releases
 
-    static func fetchLatestRelease(
-        currentVersion: String,
-        etag: String?,
-        cachedData: Data?
-    ) async throws -> (release: AppReleaseInfo, etag: String?, rawData: Data) {
-        var request = URLRequest(url: latestReleaseEndpoint)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 20
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-        request.setValue("GitX/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        if let etag, !etag.isEmpty, cachedData != nil {
-            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+    // gh owns authentication. Never put a token in the bundle, logs or download URLs.
+    private static func github(_ args: [String]) async throws -> GitCommandResult {
+        let paths = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
+        guard let gh = paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw AppUpdateError.githubUnavailable
         }
+        try Task.checkCancellation()
+        let result = try await GitRunner.shared.run(
+            args: args, in: NSHomeDirectory(), allowFailure: true, executableOverride: gh,
+            extraEnvironment: ["GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GH_HOST": "github.com"]
+        )
+        try Task.checkCancellation()
+        guard result.succeeded else { throw AppUpdateError.githubUnavailable }
+        return result
+    }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw AppUpdateError.httpError(statusCode: 0, message: L10n.t("无效响应", "Invalid response"))
-        }
-
-        if http.statusCode == 304, let cachedData {
-            let release = try parseRelease(data: cachedData)
-            return (release, etag, cachedData)
-        }
-
-        if http.statusCode == 404 {
-            throw AppUpdateError.noPublishedRelease
-        }
-
-        if http.statusCode == 403 || http.statusCode == 429 {
-            let remaining = http.value(forHTTPHeaderField: "X-RateLimit-Remaining")
-            if http.statusCode == 429 || remaining == "0" {
-                throw AppUpdateError.rateLimited
-            }
-        }
-
-        guard (200...299).contains(http.statusCode) else {
-            let snippet = String(data: data, encoding: .utf8)?.prefix(200) ?? ""
-            throw AppUpdateError.httpError(statusCode: http.statusCode, message: String(snippet))
-        }
-
-        let newETag = http.value(forHTTPHeaderField: "ETag")
-        let release = try parseRelease(data: data)
-        return (release, newETag, data)
+    static func fetchLatestRelease() async throws -> AppReleaseInfo {
+        let result = try await github(["api", "--hostname", "github.com", "repos/\(repository)/releases/latest"])
+        return try parseRelease(data: Data(result.stdout.utf8))
     }
 
     static func downloadAsset(
-        from url: URL,
-        to destinationURL: URL,
-        onProgress: @escaping @Sendable (Int64, Int64) -> Void,
-        onTaskCreated: @escaping @Sendable (URLSessionDownloadTask) -> Void
+        _ release: AppReleaseInfo, to destinationURL: URL,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> URL {
-        let delegate = UpdateDownloadSessionDelegate(
-            destinationURL: destinationURL,
-            onProgress: onProgress
-        )
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 600
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                delegate.installContinuation(continuation, session: session)
-                var request = URLRequest(url: url)
-                request.setValue("GitX/\(currentAppVersion())", forHTTPHeaderField: "User-Agent")
-                let task = session.downloadTask(with: request)
-                delegate.attach(task: task)
-                onTaskCreated(task)
-                task.resume()
+        let monitor = Task {
+            while !Task.isCancelled {
+                if let size = try? destinationURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                    onProgress(Int64(size), release.assetSize)
+                }
+                try? await Task.sleep(for: .milliseconds(200))
             }
-        } onCancel: {
-            delegate.cancel()
         }
+        defer { monitor.cancel() }
+        _ = try await github([
+            "release", "download", release.tagName, "--repo", "github.com/\(repository)",
+            "--pattern", release.assetName, "--output", destinationURL.path
+        ])
+        return destinationURL
     }
 
     // MARK: - Pre-quit Staging
@@ -489,11 +448,12 @@ enum AppUpdateService {
     static func stageDownloadedUpdate(
         fileURL: URL,
         isDMG: Bool,
+        expectedVersion: AppVersion,
         stagingDir: URL
     ) async throws -> URL {
         try await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
-            let stagedAppURL = stagingDir.appendingPathComponent("GitX.app", isDirectory: true)
+            let stagedAppURL = stagingDir.appendingPathComponent("GitX-Pro.app", isDirectory: true)
             if fm.fileExists(atPath: stagedAppURL.path) {
                 try fm.removeItem(at: stagedAppURL)
             }
@@ -523,8 +483,13 @@ enum AppUpdateService {
                 try copyWithDitto(from: sourceAppURL, to: stagedAppURL)
             }
 
-            // Best-effort quarantine removal on staged bundle
-            _ = try? runProcess(executable: "/usr/bin/xattr", arguments: ["-cr", stagedAppURL.path])
+            let info = stagedAppURL.appendingPathComponent("Contents/Info.plist")
+            guard let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: info), format: nil) as? [String: Any],
+                  let version = plist["CFBundleShortVersionString"] as? String,
+                  AppVersion(version) == expectedVersion,
+                  try runProcess(executable: "/usr/bin/codesign", arguments: ["--verify", "--deep", "--strict", stagedAppURL.path]).status == 0 else {
+                throw AppUpdateError.stagingFailed(L10n.t("版本号或应用签名不匹配", "Version or app signature mismatch"))
+            }
 
             return stagedAppURL
         }.value
@@ -557,7 +522,7 @@ enum AppUpdateService {
         )
         let apps = contents.filter { $0.pathExtension.lowercased() == "app" }
 
-        if let exact = apps.first(where: { $0.lastPathComponent == "GitX.app" }) {
+        if let exact = apps.first(where: { $0.lastPathComponent == "GitX-Pro.app" }) {
             guard matchesExpectedBundleID(appURL: exact) else {
                 throw AppUpdateError.stagingFailed(L10n.t("安装包 Bundle ID 不匹配", "Installer Bundle ID mismatch"))
             }
@@ -568,7 +533,7 @@ enum AppUpdateService {
             return matching
         }
 
-        throw AppUpdateError.stagingFailed(L10n.t("安装包内未找到有效的 GitX.app", "Valid GitX.app not found in installer"))
+        throw AppUpdateError.stagingFailed(L10n.t("安装包内未找到有效的 GitX-Pro.app", "Valid GitX-Pro.app not found in installer"))
     }
 
     private static func matchesExpectedBundleID(appURL: URL) -> Bool {
@@ -597,7 +562,7 @@ enum AppUpdateService {
         pid: Int32
     ) -> String {
         let targetParent = targetAppURL.deletingLastPathComponent()
-        let backupAppURL = targetParent.appendingPathComponent(".GitX-update-backup-\(UUID().uuidString).app", isDirectory: true)
+        let backupAppURL = targetParent.appendingPathComponent(".GitX-Pro-update-backup-\(UUID().uuidString).app", isDirectory: true)
 
         let sameVolume = areOnSameVolume(stagedAppURL, targetParent)
         let qStaged = shellQuote(stagedAppURL.path)
@@ -642,7 +607,6 @@ enum AppUpdateService {
 
         # Install staged app
         if \(installCommand); then
-            /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
             if [ "$HAD_BACKUP" -eq 1 ]; then
                 rm -rf "$BACKUP_APP" 2>/dev/null || true
             fi
@@ -732,150 +696,6 @@ enum AppUpdateService {
     }
 }
 
-// MARK: - Streaming Download Delegate
-
-private final class UpdateDownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let destinationURL: URL
-    private let onProgress: @Sendable (Int64, Int64) -> Void
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<URL, Error>?
-    private var session: URLSession?
-    private var task: URLSessionDownloadTask?
-    private var didFinish = false
-    private var lastReportedTime: CFAbsoluteTime = 0
-    private var savedURL: URL?
-    private var saveError: Error?
-
-    init(
-        destinationURL: URL,
-        onProgress: @escaping @Sendable (Int64, Int64) -> Void
-    ) {
-        self.destinationURL = destinationURL
-        self.onProgress = onProgress
-    }
-
-    func installContinuation(_ continuation: CheckedContinuation<URL, Error>, session: URLSession) {
-        lock.lock()
-        self.continuation = continuation
-        self.session = session
-        lock.unlock()
-    }
-
-    func attach(task: URLSessionDownloadTask) {
-        lock.lock()
-        self.task = task
-        lock.unlock()
-    }
-
-    func cancel() {
-        lock.lock()
-        let activeTask = task
-        lock.unlock()
-        activeTask?.cancel()
-    }
-
-    private func complete(with result: Result<URL, Error>) {
-        lock.lock()
-        guard !didFinish else {
-            lock.unlock()
-            return
-        }
-        didFinish = true
-        let cont = continuation
-        let sess = session
-        continuation = nil
-        session = nil
-        task = nil
-        lock.unlock()
-
-        sess?.finishTasksAndInvalidate()
-        cont?.resume(with: result)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        let now = CFAbsoluteTimeGetCurrent()
-        lock.lock()
-        let shouldReport = (now - lastReportedTime) >= 0.08 || (totalBytesExpectedToWrite > 0 && totalBytesWritten >= totalBytesExpectedToWrite)
-        if shouldReport {
-            lastReportedTime = now
-        }
-        lock.unlock()
-
-        if shouldReport {
-            onProgress(totalBytesWritten, totalBytesExpectedToWrite)
-        }
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didFinishDownloadingTo location: URL
-    ) {
-        // Must synchronously move the file before returning, as URLSession deletes `location` afterward.
-        do {
-            let fm = FileManager.default
-            let parent = destinationURL.deletingLastPathComponent()
-            if !fm.fileExists(atPath: parent.path) {
-                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-            }
-            if fm.fileExists(atPath: destinationURL.path) {
-                try fm.removeItem(at: destinationURL)
-            }
-            try fm.moveItem(at: location, to: destinationURL)
-            lock.lock()
-            savedURL = destinationURL
-            lock.unlock()
-        } catch {
-            lock.lock()
-            saveError = error
-            lock.unlock()
-        }
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didCompleteWithError error: Error?
-    ) {
-        if let http = task.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            complete(with: .failure(AppUpdateError.httpError(
-                statusCode: http.statusCode,
-                message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
-            )))
-            return
-        }
-
-        if let error = error as? URLError, error.code == .cancelled {
-            complete(with: .failure(AppUpdateError.cancelled))
-            return
-        }
-
-        if let error {
-            complete(with: .failure(error))
-            return
-        }
-
-        lock.lock()
-        let localError = saveError
-        let localURL = savedURL
-        lock.unlock()
-
-        if let localError {
-            complete(with: .failure(localError))
-        } else if let localURL {
-            complete(with: .success(localURL))
-        } else {
-            complete(with: .failure(AppUpdateError.stagingFailed(L10n.t("下载文件缺失", "Downloaded file missing"))))
-        }
-    }
-}
-
 // MARK: - AppUpdater Observable State
 
 enum UpdatePhase: Equatable, Sendable {
@@ -905,8 +725,7 @@ final class AppUpdater {
     var lastCheckedAt: Date?
     var showUpdateSheet: Bool = false
 
-    private let etagKey = "GitX.Updater.ETag"
-    private let cachedReleaseKey = "GitX.Updater.CachedRelease"
+    private var checkID: UUID?
     private var activeTask: Task<Void, Never>?
     private var activeStagingDir: URL?
     private var pendingRestart: (() -> Void)?
@@ -937,33 +756,24 @@ final class AppUpdater {
             break
         }
 
-        if manual {
-            phase = .checking
-        }
-
-        let currentString = AppUpdateService.currentAppVersion()
-        let currentVersion = AppVersion(currentString) ?? AppVersion("0.0.0")!
-        let storedETag = UserDefaults.standard.string(forKey: etagKey)
-        let storedData = UserDefaults.standard.data(forKey: cachedReleaseKey)
-
+        // A manual request takes precedence over the launch-time check.
+        guard manual || checkID == nil else { return }
+        let id = UUID()
+        checkID = id
+        defer { if checkID == id { checkID = nil } }
+        if manual { phase = .checking }
+        let currentVersion = AppVersion(currentVersionString) ?? AppVersion("0.0.0")!
         do {
-            let result = try await AppUpdateService.fetchLatestRelease(
-                currentVersion: currentString,
-                etag: storedETag,
-                cachedData: storedData
-            )
+            let release = try await AppUpdateService.fetchLatestRelease()
+            guard checkID == id else { return }
             lastCheckedAt = Date()
-            if let newETag = result.etag {
-                UserDefaults.standard.set(newETag, forKey: etagKey)
-            }
-            UserDefaults.standard.set(result.rawData, forKey: cachedReleaseKey)
-
-            let release = result.release
             if release.version > currentVersion {
                 availableUpdate = release
                 phase = .available(release)
                 let isSkipped = (skippedVersion == release.version.normalizedString)
-                if manual || !isSkipped {
+                if manual && showUpdateSheet {
+                    startDownloadAndStage(for: release)
+                } else if !manual && !isSkipped {
                     showUpdateSheet = true
                 }
             } else {
@@ -975,8 +785,9 @@ final class AppUpdater {
                 }
             }
         } catch {
-            if manual {
-                phase = .failed(message: error.localizedDescription, release: availableUpdate)
+            if manual && checkID == id {
+                availableUpdate = nil
+                phase = .failed(message: error.localizedDescription, release: nil)
             }
         }
     }
@@ -1002,12 +813,12 @@ final class AppUpdater {
             guard let self else { return }
             do {
                 let downloadedURL = try await AppUpdateService.downloadAsset(
-                    from: release.downloadURL,
+                    release,
                     to: destinationURL,
                     onProgress: { [weak self] written, expected in
                         Task { @MainActor [weak self] in
                             guard let self else { return }
-                            if case .downloading = self.phase {
+                            if self.activeStagingDir == stagingDir, case .downloading = self.phase {
                                 let effectiveTotal = expected > 0 ? expected : release.assetSize
                                 self.phase = .downloading(
                                     release: release,
@@ -1016,20 +827,17 @@ final class AppUpdater {
                                 )
                             }
                         }
-                    },
-                    onTaskCreated: { _ in }
+                    }
                 )
 
                 try Task.checkCancellation()
 
-                if let expectedHash = release.expectedSHA256 {
-                    self.phase = .verifying(release: release)
-                    let actualHash = try await Task.detached(priority: .userInitiated) {
-                        try AppUpdateService.computeSHA256(of: downloadedURL)
-                    }.value
-                    if actualHash != expectedHash {
-                        throw AppUpdateError.checksumMismatch(expected: expectedHash, actual: actualHash)
-                    }
+                self.phase = .verifying(release: release)
+                let actualHash = try await Task.detached(priority: .userInitiated) {
+                    try AppUpdateService.computeSHA256(of: downloadedURL)
+                }.value
+                guard actualHash == release.expectedSHA256 else {
+                    throw AppUpdateError.checksumMismatch(expected: release.expectedSHA256, actual: actualHash)
                 }
 
                 try Task.checkCancellation()
@@ -1041,6 +849,7 @@ final class AppUpdater {
                     let stagedAppURL = try await AppUpdateService.stageDownloadedUpdate(
                         fileURL: downloadedURL,
                         isDMG: release.isDMG,
+                        expectedVersion: release.version,
                         stagingDir: stagingDir
                     )
                     try Task.checkCancellation()
@@ -1051,6 +860,7 @@ final class AppUpdater {
                         targetAppURL: targetAppURL,
                         manualReason: nil
                     )
+                    if self.showUpdateSheet { self.installPreparedUpdate() }
 
                 case let .manualOpenDMG(reason):
                     self.phase = .readyToInstall(
@@ -1061,13 +871,8 @@ final class AppUpdater {
                         manualReason: reason
                     )
                 }
-            } catch is CancellationError {
-                self.cleanupStagingDir()
-                self.phase = .available(release)
-            } catch AppUpdateError.cancelled {
-                self.cleanupStagingDir()
-                self.phase = .available(release)
             } catch {
+                guard self.activeStagingDir == stagingDir else { return }
                 self.cleanupStagingDir()
                 self.phase = .failed(message: error.localizedDescription, release: release)
             }
@@ -1107,8 +912,8 @@ final class AppUpdater {
                         release: release, stagedAppURL: stagedAppURL, downloadedFileURL: downloadedFileURL,
                         targetAppURL: targetAppURL,
                         manualReason: L10n.t(
-                            "GitX 未能退出，更新已暂停。请关闭其他弹窗后重试。",
-                            "GitX could not quit. Close other dialogs and retry the update."
+                            "GitX-Pro 未能退出，更新已暂停。请关闭其他弹窗后重试。",
+                            "GitX-Pro could not quit. Close other dialogs and retry the update."
                         )
                     )
                     self.showUpdateSheet = true

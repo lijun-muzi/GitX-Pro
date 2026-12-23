@@ -333,7 +333,8 @@ struct SettingsView: View {
                 } else {
                     Button {
                         Task {
-                            await store.checkForUpdates(manual: true, openSheet: false)
+                            store.bringPrimaryWindowToFront()
+                            await store.checkForUpdates(manual: true, openSheet: true)
                         }
                     } label: {
                         HStack(spacing: 6) {
@@ -360,7 +361,7 @@ struct SettingsView: View {
                     Text(lang.t("启动时自动检查更新", "Check for Updates on Launch"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.primary)
-                    Text(lang.t("通过 GitHub Releases API 静默检查新版本", "Silently check GitHub Releases for new versions"))
+                    Text(lang.t("登录 gh 后可检查私有仓库。启动时只提醒，手动检查会自动安装并重启。", "Requires gh login. Launch checks notify only. Manual checks install and restart."))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -446,7 +447,7 @@ struct SettingsView: View {
             )
             .lineLimit(1)
         case .idle:
-            Text(lang.t("来源：github.com/zcnovice/GitX/releases", "Source: github.com/zcnovice/GitX/releases"))
+            Text(lang.t("来源：github.com/\(AppUpdateService.repository)/releases", "Source: github.com/\(AppUpdateService.repository)/releases"))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
         }
