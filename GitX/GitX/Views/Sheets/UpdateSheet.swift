@@ -185,7 +185,7 @@ struct UpdateSheet: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.secondary)
 
-                    ScrollView {
+                    SlimScrollView {
                         ReleaseNotesView(notes: release.notes, version: release.version.normalizedString)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(15)

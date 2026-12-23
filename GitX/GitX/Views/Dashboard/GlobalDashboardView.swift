@@ -13,7 +13,7 @@ struct GlobalDashboardView: View {
     var body: some View {
         @Bindable var bindableStore = store
 
-        ScrollView {
+        SlimScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 // Hero Banner
                 GradientHeroBanner(accentIndex: 2) {

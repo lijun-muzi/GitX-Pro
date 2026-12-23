@@ -124,7 +124,7 @@ struct SidebarView: View {
                 .padding(.bottom, 6)
 
             // Scrollable groups & repositories
-            ScrollView {
+            SlimScrollView {
                 LazyVStack(alignment: .leading, spacing: 3) {
                     // Pinned repositories
                     let pinned = filteredRepos(store.topLevelRepositories.filter(\.isPinned))

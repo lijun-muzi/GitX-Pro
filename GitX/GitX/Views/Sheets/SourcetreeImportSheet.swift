@@ -78,7 +78,7 @@ struct SourcetreeImportSheet: View {
                         )
                     }
 
-                    ScrollView {
+                    SlimScrollView {
                         LazyVStack(spacing: 4) {
                             ForEach(displayedItems) { item in
                                 let standardized = URL(fileURLWithPath: item.path).standardizedFileURL.path

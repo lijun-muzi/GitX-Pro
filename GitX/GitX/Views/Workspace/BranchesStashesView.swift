@@ -127,7 +127,7 @@ struct BranchesStashesView: View {
     }
 
     private var branchesContent: some View {
-        ScrollView {
+        SlimScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(lang.t("本地分支 (\(model.localBranches.count))", "Local Branches (\(model.localBranches.count))"))
@@ -286,7 +286,7 @@ struct BranchesStashesView: View {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ScrollView {
+                    SlimScrollView {
                         VStack(spacing: 8) {
                             ForEach(model.stashes) { stash in
                                 let isSelected = model.selectedStash?.ref == stash.ref
@@ -336,7 +336,7 @@ struct BranchesStashesView: View {
                     }
                 }
             }
-            .glassCard(cornerRadius: 16, padding: 12)
+            .workspacePanel(padding: 12)
             .frame(minWidth: WorkspaceLayoutMetrics.branchesLeftMinWidth, idealWidth: 310, maxWidth: 420)
 
             DiffView(
@@ -350,7 +350,7 @@ struct BranchesStashesView: View {
     }
 
     private var tagsContent: some View {
-        ScrollView {
+        SlimScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 if model.tags.isEmpty {
                     Text(lang.t("暂无标签", "No tags yet"))
@@ -407,7 +407,7 @@ struct BranchesStashesView: View {
     }
 
     private var worktreesContent: some View {
-        ScrollView {
+        SlimScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 if sortedWorktrees.isEmpty {
                     Text(lang.t("未检测到工作树记录", "No worktrees found"))
@@ -692,7 +692,7 @@ struct BranchesStashesView: View {
     }
 
     private var remotesContent: some View {
-        ScrollView {
+        SlimScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if model.remotes.isEmpty {
                     Text(lang.t("尚未配置远程仓库", "No remotes configured"))

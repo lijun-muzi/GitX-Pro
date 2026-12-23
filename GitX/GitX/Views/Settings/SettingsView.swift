@@ -75,7 +75,7 @@ struct SettingsView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 6)
 
-                ScrollView {
+                SlimScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         switch selectedTab {
                         case .general:

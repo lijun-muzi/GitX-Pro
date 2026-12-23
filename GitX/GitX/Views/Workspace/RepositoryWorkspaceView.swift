@@ -200,8 +200,8 @@ struct RepositoryWorkspaceView: View {
         let iconOnlySecondaryActions = density == .minimal
 
         return VStack(spacing: 10) {
-            // Row 1: Repo identity (flexible, truncates) + Unified Frosted Toolbar Groups (responsive)
-            HStack(spacing: isCompact ? 8 : 12) {
+            // Keep the toolbar at its intrinsic width; wrap the current branch in the remaining space.
+            RepositoryHeaderLayout(spacing: isCompact ? 8 : 12) {
                 HStack(spacing: isCompact ? 8 : 10) {
                     RepoAvatarBadge(name: repository.name, accentIndex: repository.accentIndex, size: isCompact ? 36 : 40, cornerRadius: 11, imagePath: store.iconPath(for: repository))
                         .contextMenu {
@@ -216,50 +216,52 @@ struct RepositoryWorkspaceView: View {
                         }
 
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(repository.name)
-                                .font(.system(size: isCompact ? 15 : 16, weight: .bold, design: .rounded))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                        RepositoryTitleLayout {
+                            HStack(spacing: 6) {
+                                Text(repository.name)
+                                    .font(.system(size: isCompact ? 15 : 16, weight: .bold, design: .rounded))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
 
-                            if model.isLinkedWorktree {
-                                Menu {
-                                    if let mainWt = model.mainWorktree {
+                                if model.isLinkedWorktree {
+                                    Menu {
+                                        if let mainWt = model.mainWorktree {
+                                            Button {
+                                                Task { _ = await store.openWorktree(mainWt, from: repository, inNewWindow: false) }
+                                            } label: {
+                                                Label(lang.t("回到主工作树", "Go to Main Worktree"), systemImage: "house")
+                                            }
+                                        }
                                         Button {
-                                            Task { _ = await store.openWorktree(mainWt, from: repository, inNewWindow: false) }
+                                            model.branchesSubTab = .worktrees
+                                            model.selectedTab = .branches
                                         } label: {
-                                            Label(lang.t("回到主工作树", "Go to Main Worktree"), systemImage: "house")
+                                            Label(lang.t("管理所有工作树", "Manage Worktrees"), systemImage: "rectangle.stack")
                                         }
-                                    }
-                                    Button {
-                                        model.branchesSubTab = .worktrees
-                                        model.selectedTab = .branches
                                     } label: {
-                                        Label(lang.t("管理所有工作树", "Manage Worktrees"), systemImage: "rectangle.stack")
-                                    }
-                                } label: {
-                                    HStack(spacing: 3.5) {
-                                        Image(systemName: "rectangle.stack")
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                        if !iconOnlySecondaryActions {
-                                            Text("Worktree")
-                                                .font(.system(size: 10.5, weight: .semibold))
-                                                .lineLimit(1)
+                                        HStack(spacing: 3.5) {
+                                            Image(systemName: "rectangle.stack")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                            if !iconOnlySecondaryActions {
+                                                Text("Worktree")
+                                                    .font(.system(size: 10.5, weight: .semibold))
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        .foregroundStyle(Color(hex: 0x0EA5E9))
+                                        .padding(.horizontal, iconOnlySecondaryActions ? 6 : 7.5)
+                                        .padding(.vertical, 3.5)
+                                        .background(Color(hex: 0x0EA5E9).opacity(0.14), in: Capsule())
+                                        .overlay {
+                                            Capsule()
+                                                .strokeBorder(Color(hex: 0x0EA5E9).opacity(0.28), lineWidth: 1)
                                         }
                                     }
-                                    .foregroundStyle(Color(hex: 0x0EA5E9))
-                                    .padding(.horizontal, iconOnlySecondaryActions ? 6 : 7.5)
-                                    .padding(.vertical, 3.5)
-                                    .background(Color(hex: 0x0EA5E9).opacity(0.14), in: Capsule())
-                                    .overlay {
-                                        Capsule()
-                                            .strokeBorder(Color(hex: 0x0EA5E9).opacity(0.28), lineWidth: 1)
-                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .menuIndicator(.hidden)
+                                    .fixedSize()
+                                    .help(lang.t("当前为关联工作树，点击查看主工作树或管理全部工作树", "Linked worktree — click to jump to main or manage all worktrees"))
                                 }
-                                .menuStyle(.borderlessButton)
-                                .menuIndicator(.hidden)
-                                .fixedSize()
-                                .help(lang.t("当前为关联工作树，点击查看主工作树或管理全部工作树", "Linked worktree — click to jump to main or manage all worktrees"))
                             }
 
                             // Branch quick switcher menu
@@ -293,28 +295,31 @@ struct RepositoryWorkspaceView: View {
                                     Label(lang.t("新建分支...", "New Branch..."), systemImage: "plus")
                                 }
                             } label: {
-                                HStack(spacing: 4) {
+                                HStack(alignment: .firstTextBaseline, spacing: 4) {
                                     Image(systemName: "arrow.triangle.branch")
                                         .font(.system(size: 10, weight: .semibold))
-                                    Text(model.statusSummary.currentBranch)
+                                    Text(verbatim: model.statusSummary.currentBranch)
+                                        .foregroundStyle(Color.primary)
                                         .font(.system(size: 11.5, weight: .semibold))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
+                                        .lineLimit(nil)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
                                     Image(systemName: "chevron.down")
                                         .font(.system(size: 8.5, weight: .bold))
                                 }
                                 .foregroundStyle(GitXTheme.accentColor(for: repository.accentIndex))
-                                .padding(.horizontal, isCompact ? 7.5 : 9)
-                                .padding(.vertical, 4)
-                                .background(GitXTheme.accentColor(for: repository.accentIndex).opacity(0.13), in: Capsule())
-                                .overlay {
-                                    Capsule()
-                                        .strokeBorder(GitXTheme.accentColor(for: repository.accentIndex).opacity(0.24), lineWidth: 1)
-                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(GitXTheme.accentColor(for: repository.accentIndex).opacity(0.10),
+                                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
                             }
-                            .menuStyle(.borderlessButton)
-                            .frame(maxWidth: iconOnlySecondaryActions ? 115 : 165, alignment: .leading)
+                            .menuStyle(.button)
+                            .menuIndicator(.hidden)
+                            .buttonStyle(.plain)
+                            .help(model.statusSummary.currentBranch)
                         }
+                        .fixedSize(horizontal: false, vertical: true)
 
                         Text(repository.abbreviatedPath)
                             .font(.system(size: 10.5))
@@ -431,9 +436,9 @@ struct RepositoryWorkspaceView: View {
                     .padding(3)
                     .background(toolbarGroupBackground)
                 }
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(1)
+                .fixedSize()
             }
+            .fixedSize(horizontal: false, vertical: true)
             .zIndex(1)
 
             // Row 2: Segmented Tabs + Ref Drawer Toggle + Live Status Summary Capsule
@@ -774,6 +779,68 @@ private struct WorkspaceIconPillButton: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
+        }
+    }
+}
+
+/// Keep the branch next to the project when there is space for a legible line.
+/// With a long project title or a narrow window give the branch its own row.
+private struct RepositoryTitleLayout: Layout {
+    private func measure(_ width: CGFloat?, _ subviews: Subviews) -> (size: CGSize, title: CGSize, branch: CGRect) {
+        let natural = subviews[0].sizeThatFits(.unspecified)
+        let ideal = subviews[1].sizeThatFits(.unspecified)
+        let available = width.flatMap { $0.isFinite ? $0 : nil } ?? (natural.width + 6 + ideal.width)
+        let inline = natural.width + 6 + min(ideal.width, 144) <= available
+        let title = subviews[0].sizeThatFits(.init(width: min(natural.width, available), height: nil))
+        let x = inline ? title.width + 6 : 0
+        let label = subviews[1].sizeThatFits(.init(width: max(0, available - x), height: nil))
+        let branch = CGRect(x: x, y: inline ? 0 : title.height + 3, width: label.width, height: label.height)
+        return (CGSize(width: available, height: max(title.height, branch.maxY)), title, branch)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        measure(proposal.width, subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = measure(bounds.width, subviews)
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(layout.title))
+        let branch = layout.branch.offsetBy(dx: bounds.minX, dy: bounds.minY)
+        subviews[1].place(at: branch.origin, proposal: ProposedViewSize(branch.size))
+    }
+}
+
+/// Avoid a tall, narrow column of text beside the fixed-size action groups.
+private struct RepositoryHeaderLayout: Layout {
+    let spacing: CGFloat
+
+    private func frames(width: CGFloat?, subviews: Subviews) -> (identity: CGRect, actions: CGRect) {
+        let actions = subviews[1].sizeThatFits(.unspecified)
+        let available = width.flatMap { $0.isFinite ? $0 : nil } ?? (actions.width + spacing + 340)
+        let remaining = available - actions.width - spacing
+        if remaining >= 200 {
+            let identity = subviews[0].sizeThatFits(.init(width: remaining, height: nil))
+            if identity.height <= 82 {
+                return (CGRect(origin: .zero, size: identity),
+                        CGRect(x: remaining + spacing, y: max(0, (identity.height - actions.height) / 2),
+                               width: actions.width, height: actions.height))
+            }
+        }
+        let identity = subviews[0].sizeThatFits(.init(width: available, height: nil))
+        return (CGRect(origin: .zero, size: identity),
+                CGRect(x: 0, y: identity.height + 6, width: actions.width, height: actions.height))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let parts = frames(width: proposal.width, subviews: subviews)
+        return parts.identity.union(parts.actions).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let parts = frames(width: bounds.width, subviews: subviews)
+        for (index, rect) in [parts.identity, parts.actions].enumerated() {
+            let origin = rect.offsetBy(dx: bounds.minX, dy: bounds.minY).origin
+            subviews[index].place(at: origin, proposal: ProposedViewSize(rect.size))
         }
     }
 }

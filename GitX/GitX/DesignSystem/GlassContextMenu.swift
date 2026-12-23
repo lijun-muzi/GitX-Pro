@@ -783,7 +783,7 @@ private struct GlassContextMenuSubmenuSection: View {
             if isExpanded {
                 Group {
                     if submenu.items.count > 7 {
-                        ScrollView(.vertical, showsIndicators: true) {
+                        SlimScrollView {
                             submenuItemsList
                         }
                         .frame(maxHeight: 220)

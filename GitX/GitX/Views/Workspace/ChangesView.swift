@@ -96,7 +96,7 @@ struct ChangesView: View {
 
                 // File sections (virtualized LazyVStack) + right-clickable blank area below
                 GeometryReader { scrollGeo in
-                    ScrollView {
+                    SlimScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             LazyVStack(alignment: .leading, spacing: 12) {
                                 if isChangeListMode {

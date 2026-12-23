@@ -170,6 +170,20 @@ struct AmbientCanvasBackground: View {
 
 // MARK: - GlassCard Modifier & Container
 
+private struct WorkspacePanelModifier: ViewModifier {
+    let padding: CGFloat
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let outline = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        content
+            .padding(padding)
+            .background(GitXTheme.cardSurface(scheme: scheme))
+            .clipShape(outline)
+            .overlay { outline.strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1).allowsHitTesting(false) }
+    }
+}
+
 struct GlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 18
     var padding: CGFloat = 16
@@ -202,6 +216,12 @@ struct GlassCardModifier: ViewModifier {
 }
 
 extension View {
+    /// Split views crop outer shadows to rectangular pane bounds. Keep the surface,
+    /// scrolling content and border inside the same continuous curve.
+    func workspacePanel(padding: CGFloat = 0) -> some View {
+        modifier(WorkspacePanelModifier(padding: padding))
+    }
+
     func glassCard(cornerRadius: CGFloat = 18, padding: CGFloat = 16) -> some View {
         modifier(GlassCardModifier(cornerRadius: cornerRadius, padding: padding))
     }

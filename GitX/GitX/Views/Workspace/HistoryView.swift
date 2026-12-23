@@ -34,6 +34,9 @@ struct HistoryView: View {
                                          lanes: model.maxLanesOverall, overrides: widths)
             let wrapSearch = historyWidth < (lang.isEnglish ? 825 : 650)
 
+            // Reserve room for the detail pane even with a multiline branch and wrapped search.
+            let paneHeight = max(0, (historyGeo.size.height - (wrapSearch ? 90 : 52)) / 2)
+
             VStack(spacing: 10) {
                 // Filter bar
                 HStack(spacing: isCompact ? 6 : 10) {
@@ -85,16 +88,16 @@ struct HistoryView: View {
 
                 VSplitView {
                     historyTable(columns)
-                        .glassCard(cornerRadius: 16, padding: 0)
+                        .workspacePanel()
                         .padding(.horizontal, 16)
-                        .frame(minHeight: 240, idealHeight: 360)
+                        .frame(minHeight: min(240, paneHeight), idealHeight: 360)
 
                     // Bottom: Commit Detail & File Diff
                     commitDetailPane
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
                         .padding(.bottom, 14)
-                        .frame(minHeight: 220)
+                        .frame(minHeight: min(220, paneHeight))
                 }
             }
             .frame(width: historyWidth, height: max(1, historyGeo.size.height), alignment: .topLeading)
@@ -145,7 +148,7 @@ struct HistoryView: View {
     }
 
     private func historyTable(_ columns: HistoryColumns) -> some View {
-        ScrollView([.horizontal, .vertical]) {
+        SlimScrollView([.horizontal, .vertical]) {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
                     if !model.changes.isEmpty && model.historyFilter.isEmpty {
@@ -579,7 +582,7 @@ struct HistoryView: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
 
-                    ScrollView {
+                    SlimScrollView {
                         LazyVStack(spacing: 2) {
                             ForEach(model.selectedCommitFiles) { file in
                                 let isSelected = model.selectedCommitFilePath == file.path
@@ -621,7 +624,7 @@ struct HistoryView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .glassCard(cornerRadius: 16, padding: 12)
+            .workspacePanel(padding: 12)
             .frame(minWidth: WorkspaceLayoutMetrics.historyDetailLeftMinWidth, idealWidth: 300, maxWidth: 480)
 
             // Right: Conflict Resolver or Diff
@@ -748,7 +751,7 @@ struct HistoryView: View {
 
             Divider()
 
-            ScrollView {
+            SlimScrollView {
                 LazyVStack(alignment: .leading, spacing: isChangeListMode ? 6 : 2) {
                     if isChangeListMode {
                         ForEach(model.changeListSections) { section in

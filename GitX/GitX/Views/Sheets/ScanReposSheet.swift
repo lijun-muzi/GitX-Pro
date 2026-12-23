@@ -83,7 +83,7 @@ struct ScanReposSheet: View {
                     .glassCard(cornerRadius: 16, padding: 20)
                 } else {
                     let existing = existingPaths
-                    ScrollView {
+                    SlimScrollView {
                         LazyVStack(spacing: 4) {
                             ForEach(discovered, id: \.self) { path in
                                 let standardized = URL(fileURLWithPath: path).standardizedFileURL.path

@@ -36,7 +36,7 @@ struct RepoRefDrawerView: View {
             }
             .padding([.horizontal, .top], 10)
             .padding(.bottom, 4)
-            ScrollView {
+            SlimScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if !term.isEmpty && results.isEmpty {
                         Text(lang.t("没有匹配的结果", "No matches"))
@@ -154,7 +154,7 @@ struct RepoRefDrawerView: View {
             .onChange(of: term) { collapsedResults.removeAll() }
         }
         .frame(width: width)
-        .glassCard(cornerRadius: 16, padding: 0)
+        .workspacePanel()
         .onAppear {
             if model.worktrees.count > 1 {
                 worktreesExpanded = true

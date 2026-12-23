@@ -86,7 +86,7 @@ struct DiffView: View {
                 )
             }
         }
-        .glassCard(cornerRadius: 16, padding: 0)
+        .workspacePanel()
     }
 }
 
@@ -236,6 +236,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
         }
 
         scrollView.documentView = tableView
+        SlimScroller.install(in: scrollView)
         scrollView.contentView.postsFrameChangedNotifications = true
 
         context.coordinator.tableView = tableView

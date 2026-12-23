@@ -55,7 +55,7 @@ struct StatsDashboardView: View {
     }
 
     var body: some View {
-        ScrollView {
+        SlimScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 GradientHeroBanner(accentIndex: accentIndex) {
                     HStack {

@@ -56,7 +56,7 @@ struct QuickSwitcherOverlay: View {
 
                 GlassHairlineDivider()
 
-                ScrollView {
+                SlimScrollView {
                     LazyVStack(spacing: 4) {
                         QuickSwitcherHoverRow {
                             session.selectedDestination = .dashboard

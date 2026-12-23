@@ -76,7 +76,7 @@ struct ConflictResolverView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .glassCard(cornerRadius: 16, padding: 0)
+        .workspacePanel()
         .onAppear {
             if conflictFile == nil {
                 model.loadConflictFile(for: file, force: true)
@@ -245,7 +245,7 @@ struct ConflictResolverView: View {
     // MARK: - Text Conflict Blocks
 
     private func textBlocksBody(_ parsed: ParsedConflictFile) -> some View {
-        ScrollView {
+        SlimScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 if isRebase {
                     HStack(spacing: 8) {
