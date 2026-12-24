@@ -16,7 +16,7 @@ struct GitXApp: App {
                         .environment(store.primarySession)
                         .environment(\.appLanguage, store.settings.language)
                         .environment(\.locale, store.settings.language.locale)
-                        .interfaceStyle(store.settings.interfaceStyle, transparency: store.glassTransparency)
+                        .glassInterface(transparency: store.glassTransparency)
                         .preferredColorScheme(store.settings.themeMode.colorScheme)
                 } else {
                     UpgradeStartupView {
@@ -39,7 +39,7 @@ struct GitXApp: App {
                     .environment(store)
                     .environment(\.appLanguage, store.settings.language)
                     .environment(\.locale, store.settings.language.locale)
-                    .interfaceStyle(store.settings.interfaceStyle, transparency: store.glassTransparency)
+                    .glassInterface(transparency: store.glassTransparency)
                     .preferredColorScheme(store.settings.themeMode.colorScheme)
                     .frame(minWidth: 900, minHeight: 620)
             }
@@ -54,7 +54,7 @@ struct GitXApp: App {
                     .environment(store)
                     .environment(\.appLanguage, store.settings.language)
                     .environment(\.locale, store.settings.language.locale)
-                    .interfaceStyle(store.settings.interfaceStyle, transparency: store.glassTransparency)
+                    .glassInterface(transparency: store.glassTransparency)
                     .preferredColorScheme(store.settings.themeMode.colorScheme)
             }
         }
@@ -123,17 +123,6 @@ struct GitXApp: App {
             .keyboardShortcut("2", modifiers: .command)
 
             Divider()
-
-            Menu(lang.t("界面样式", "Interface Style")) {
-                Picker(lang.t("界面样式", "Interface Style"), selection: Binding(
-                    get: { store.settings.interfaceStyle },
-                    set: { store.setInterfaceStyle($0) }
-                )) {
-                    Text(lang.t("经典版", "Classic")).tag(InterfaceStyle.classic)
-                    Text(lang.t("Liquid Glass 新版", "Liquid Glass")).tag(InterfaceStyle.glass)
-                }
-                .pickerStyle(.inline)
-            }
 
             Button(lang.t("切换侧边栏", "Toggle Sidebar")) {
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {

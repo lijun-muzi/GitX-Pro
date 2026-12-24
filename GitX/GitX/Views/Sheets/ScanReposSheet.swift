@@ -17,9 +17,9 @@ struct ScanReposSheet: View {
     }
 
     var body: some View {
-        GlassSheetContainer(accentIndex: 3) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "doc.text.magnifyingglass", accentIndex: 3)
+                GlassSheetBadgeIcon(symbol: "doc.text.magnifyingglass")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(lang.t("扫描文件夹批量导入", "Scan Folder to Import"))
                         .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -66,7 +66,7 @@ struct ScanReposSheet: View {
                             Text(isScanning ? lang.t("扫描中...", "Scanning...") : lang.t("开始扫描", "Scan"))
                         }
                     }
-                    .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 3, size: .regular))
+                    .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                     .disabled(isScanning)
                 }
 
@@ -80,7 +80,7 @@ struct ScanReposSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .glassCard(cornerRadius: 16, padding: 20)
+                    .glassCard(padding: 20)
                 } else {
                     let existing = existingPaths
                     SlimScrollView {
@@ -111,7 +111,7 @@ struct ScanReposSheet: View {
                             }
                         }
                     }
-                    .glassCard(cornerRadius: 16, padding: 8)
+                    .glassCard(padding: 8)
                 }
             }
         } footer: {
@@ -145,7 +145,7 @@ struct ScanReposSheet: View {
                         dismiss()
                     }
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 3, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .disabled(selectedPaths.isEmpty)
             }
         }
@@ -192,7 +192,7 @@ struct ImportRepoSelectRow: View {
                     .font(.system(size: 15))
                     .foregroundStyle(isExisting ? Color.secondary.opacity(0.45) : (isSelected ? accent : Color.secondary))
 
-                RepoAvatarBadge(name: name, accentIndex: accentIndex, size: 28, cornerRadius: 7.5, showShadow: false)
+                RepoAvatarBadge(size: 28, cornerRadius: 7.5, showShadow: false)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {

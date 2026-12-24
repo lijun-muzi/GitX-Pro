@@ -7,7 +7,6 @@ enum StatsDashboardMode {
 }
 
 /// The overview and both statistics pages share the same four metrics layout.
-/// Keep the classic banner in one row even in a narrow window.
 struct DashboardMetrics<Content: View>: View {
     let compact: Bool
     @ViewBuilder let content: Content
@@ -33,22 +32,14 @@ struct StatsDashboardView: View {
     @Environment(WindowSession.self) private var session
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
-    @Environment(\.isGlassUI) private var isGlassUI
-    @State private var narrow = false
+    @State private var compact = false
     @State private var selectedDay: DailyContribution?
-    @State private var isRefreshHovered = false
 
     private var palette: GlassPalette { GlassPalette(scheme: scheme) }
-    private var compact: Bool { isGlassUI && narrow }
-    private var panelRadius: CGFloat { isGlassUI ? 12 : 20 }
     private var panelInset: CGFloat { compact ? 12 : 18 }
     private var chartLayout: AnyLayout {
         compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
                 : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
-    }
-
-    private func barStyle(for index: Int) -> AnyShapeStyle {
-        isGlassUI ? AnyShapeStyle(palette.accent) : AnyShapeStyle(GitXTheme.accentGradient(for: index))
     }
 
     private var stats: StatsSnapshot? {
@@ -62,13 +53,6 @@ struct StatsDashboardView: View {
         switch mode {
         case .global: return store.isLoadingGlobalStats
         case .singleRepo: return externalLoading
-        }
-    }
-
-    private var accentIndex: Int {
-        switch mode {
-        case .global: return 3
-        case let .singleRepo(repo): return repo.accentIndex
         }
     }
 
@@ -89,9 +73,8 @@ struct StatsDashboardView: View {
     var body: some View {
         SlimScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                GradientHeroBanner(accentIndex: accentIndex) {
+                VStack(alignment: .leading, spacing: 14) {
                     statsHeader
-                } content: {
                     DashboardMetrics(compact: compact) {
                         HeroKPITile(
                             title: lang.t("近一年总提交", "Commits (Past Year)"),
@@ -131,7 +114,7 @@ struct StatsDashboardView: View {
             .padding(.top, 18)
             .padding(.bottom, modeBottomPadding)
         }
-        .onGeometryChange(for: Bool.self) { $0.size.width < 800 } action: { narrow = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 800 } action: { compact = $0 }
         .task {
             if case .global = mode, store.globalStats == nil {
                 await store.loadGlobalStats()
@@ -166,9 +149,7 @@ struct StatsDashboardView: View {
 
             if let day = selectedDay {
                 Divider().padding(.vertical, 4)
-                let layout = isGlassUI ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-                                       : AnyLayout(HStackLayout(spacing: 12))
-                layout {
+                VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(DateDisplay.fullDateString(from: day.date, language: lang))
                             .font(.system(size: 12.5, weight: .bold))
@@ -176,40 +157,31 @@ struct StatsDashboardView: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
-                    if !isGlassUI { Spacer() }
                     if !day.repoBreakdown.isEmpty {
                         let entries = day.repoBreakdown.sorted { $0.value > $1.value }
-                        if isGlassUI {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), alignment: .leading)], spacing: 8) {
-                                ForEach(entries, id: \.key) { name, count in
-                                    HStack(spacing: 5) {
-                                        Text(name)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                            .help(name)
-                                        Text("\(count)")
-                                            .monospacedDigit()
-                                            .foregroundStyle(palette.accent)
-                                            .fixedSize()
-                                    }
-                                    .font(.callout)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), alignment: .leading)], spacing: 8) {
+                            ForEach(entries, id: \.key) { name, count in
+                                HStack(spacing: 5) {
+                                    Text(name)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .help(name)
+                                    Text("\(count)")
+                                        .monospacedDigit()
+                                        .foregroundStyle(palette.accent)
+                                        .fixedSize()
                                 }
-                            }
-                        } else {
-                            HStack(spacing: 6) {
-                                ForEach(entries, id: \.key) { name, count in
-                                    StatusBadgePill(text: "\(name) · \(count)", tint: GitXTheme.accentColor(for: SavedRepository.stableAccentIndex(for: name)))
-                                }
+                                .font(.callout)
                             }
                         }
                     }
                 }
-                .frame(maxWidth: isGlassUI ? .infinity : nil, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
                 .background(GitXTheme.subtleFill(scheme: scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
-        .glassCard(cornerRadius: panelRadius, padding: panelInset)
+        .glassCard(padding: panelInset)
     }
 
     private func charts(_ stats: StatsSnapshot) -> some View {
@@ -223,15 +195,15 @@ struct StatsDashboardView: View {
                         x: .value(lang.t("周", "Week"), point.label),
                         y: .value(lang.t("提交数", "Commits"), point.count)
                     )
-                    .foregroundStyle(barStyle(for: accentIndex))
-                    .cornerRadius(isGlassUI ? 3 : 6)
+                    .foregroundStyle(palette.accent)
+                    .cornerRadius(3)
                 }
                 .chartYAxis {
                     AxisMarks(position: .leading)
                 }
                 .frame(height: 210)
             }
-            .glassCard(cornerRadius: panelRadius, padding: panelInset)
+            .glassCard(padding: panelInset)
             .frame(maxWidth: .infinity)
 
             // The comparison panel stacks below the trend in narrow windows.
@@ -248,24 +220,17 @@ struct StatsDashboardView: View {
                     } else {
                         VStack(spacing: 10) {
                             ForEach(stats.repoActivity.prefix(8)) { item in
-                                if isGlassUI {
-                                    Button {
-                                        session.selectedDestination = .repository(item.id)
-                                    } label: {
-                                        activityRow(item)
-                                    }
-                                    .buttonStyle(ActivityRowStyle())
-                                } else {
+                                Button {
+                                    session.selectedDestination = .repository(item.id)
+                                } label: {
                                     activityRow(item)
-                                        .onTapGesture {
-                                            session.selectedDestination = .repository(item.id)
-                                        }
                                 }
+                                .buttonStyle(ActivityRowStyle())
                             }
                         }
                     }
                 }
-                .glassCard(cornerRadius: panelRadius, padding: panelInset)
+                .glassCard(padding: panelInset)
                 .frame(maxWidth: .infinity)
 
             case .singleRepo:
@@ -294,7 +259,7 @@ struct StatsDashboardView: View {
                                         ZStack(alignment: .leading) {
                                             Capsule().fill(GitXTheme.subtleFill(scheme: scheme))
                                             Capsule()
-                                                .fill(barStyle(for: accentIndex))
+                                                .fill(palette.accent)
                                                 .frame(width: max(4, geo.size.width * author.share))
                                         }
                                     }
@@ -304,7 +269,7 @@ struct StatsDashboardView: View {
                         }
                     }
                 }
-                .glassCard(cornerRadius: panelRadius, padding: panelInset)
+                .glassCard(padding: panelInset)
                 .frame(maxWidth: .infinity)
             }
         }
@@ -314,7 +279,7 @@ struct StatsDashboardView: View {
         VStack(alignment: .leading, spacing: 10) {
             Label(lang.t("高频修改文件（热点排行）", "Frequently Changed Files (Hotspots)"), systemImage: "flame")
                 .font(.system(size: 14, weight: .semibold))
-            let tint = isGlassUI ? palette.accent : GitXTheme.accentColor(for: accentIndex)
+            let tint = palette.accent
             let maxCount = max(1, stats.hotFiles.first?.changeCount ?? 1)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 10)], spacing: 8) {
                 ForEach(stats.hotFiles) { file in
@@ -346,12 +311,12 @@ struct StatsDashboardView: View {
                 }
             }
         }
-        .glassCard(cornerRadius: panelRadius, padding: panelInset)
+        .glassCard(padding: panelInset)
     }
 
     private func activityRow(_ item: RepoActivityStat) -> some View {
         HStack(spacing: 10) {
-            RepoAvatarBadge(name: item.name, accentIndex: item.accentIndex, size: 22, cornerRadius: 6, imagePath: store.iconPath(forRepoId: item.id))
+            RepoAvatarBadge(size: 22, cornerRadius: 6, imagePath: store.iconPath(forRepoId: item.id))
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(item.name)
@@ -367,7 +332,7 @@ struct StatsDashboardView: View {
                         Capsule()
                             .fill(GitXTheme.subtleFill(scheme: scheme))
                         Capsule()
-                            .fill(barStyle(for: item.accentIndex))
+                            .fill(palette.accent)
                             .frame(width: max(4, geo.size.width * item.share))
                     }
                 }
@@ -391,55 +356,28 @@ struct StatsDashboardView: View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
                 Text(titleText)
-                    .font(isGlassUI ? .system(size: 22, weight: .semibold) : .system(size: 24, weight: .bold, design: .rounded))
-                    .foregroundStyle(isGlassUI ? Color.primary : .white)
-                    .lineLimit(isGlassUI ? 2 : nil)
-                    .truncationMode(isGlassUI ? .middle : .tail)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
                 Text(subtitleText)
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(isGlassUI ? palette.secondary : Color.white.opacity(0.84))
+                    .foregroundStyle(palette.secondary)
             }
             Spacer()
-            if isGlassUI {
-                Button(action: refresh) {
-                    Label(isLoading ? lang.t("统计中…", "Calculating…") : lang.t("刷新数据", "Refresh"),
-                          systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(GlassSecondaryButtonStyle())
-                .fixedSize()
-                .disabled(isLoading)
-            } else {
-                Button(action: refresh) {
-                    HStack(spacing: 5.5) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Text(isLoading ? lang.t("统计中...", "Calculating...") : lang.t("刷新数据", "Refresh"))
-                            .font(.system(size: 12.5, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 13.5)
-                    .frame(height: 32)
-                    .background {
-                        Capsule(style: .continuous)
-                            .fill(Color.white.opacity(isRefreshHovered ? 0.28 : 0.18))
-                            .overlay {
-                                Capsule(style: .continuous)
-                                    .strokeBorder(Color.white.opacity(isRefreshHovered ? 0.48 : 0.30), lineWidth: 1)
-                            }
-                    }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(isLoading)
-                .opacity(isLoading ? 0.65 : 1)
-                .onHover { isRefreshHovered = $0 }
+            Button(action: refresh) {
+                Label(isLoading ? lang.t("统计中…", "Calculating…") : lang.t("刷新数据", "Refresh"),
+                      systemImage: "arrow.clockwise")
             }
+            .buttonStyle(GlassSecondaryButtonStyle())
+            .fixedSize()
+            .disabled(isLoading)
         }
     }
 
     private var modeBottomPadding: CGFloat {
         switch mode {
-        case .global: return isGlassUI && session.isSidebarVisible ? 28 : 92
+        case .global: return session.isSidebarVisible ? 28 : 92
         case .singleRepo: return 28
         }
     }

@@ -100,11 +100,10 @@ struct InterfaceStyleTests {
                                   (",\"glassTransparency\":-20", 0), (",\"glassTransparency\":105", 75),
                                   (",\"glassTransparency\":63", 65)] {
             let data = Data("""
-            {"interfaceStyle":"glass","themeMode":"dark","language":"en","autoRefreshEnabled":false\(input)}
+            {"themeMode":"dark","language":"en","autoRefreshEnabled":false\(input)}
             """.utf8)
             let settings = try JSONDecoder().decode(AppSettings.self, from: data)
             #expect(settings.glassTransparency == expected)
-            #expect(settings.interfaceStyle == .glass)
             #expect(settings.themeMode == .dark)
             #expect(settings.language == .en)
             #expect(!settings.autoRefreshEnabled)
@@ -115,11 +114,10 @@ struct InterfaceStyleTests {
         #expect(AppSettings().backgroundStyle == .standard)
         for field in ["", ",\"backgroundStyle\":\"unknown\""] {
             let data = Data("""
-            {"interfaceStyle":"glass","themeMode":"dark","glassTransparency":65\(field)}
+            {"themeMode":"dark","glassTransparency":65\(field)}
             """.utf8)
             let settings = try JSONDecoder().decode(AppSettings.self, from: data)
             #expect(settings.backgroundStyle == .standard)
-            #expect(settings.interfaceStyle == .glass)
             #expect(settings.themeMode == .dark)
             #expect(settings.glassTransparency == 65)
         }
@@ -131,14 +129,12 @@ struct InterfaceStyleTests {
             store.setGlassTransparency(65)
             store.setBackgroundStyle(.softGradient)
             store.setThemeMode(.dark)
-            store.setInterfaceStyle(.classic)
             let restored = AppStore(persistence: persistence)
             #expect(restored.settings.backgroundStyle == .softGradient)
             restored.setBackgroundStyle(.standard)
             let settings = persistence.loadSettings()
             #expect(settings.backgroundStyle == .standard)
             #expect(settings.themeMode == .dark)
-            #expect(settings.interfaceStyle == .classic)
             #expect(settings.glassTransparency == 65)
         }
     }
@@ -162,9 +158,7 @@ struct InterfaceStyleTests {
             }
             store.finishGlassTransparencyPreview()
             #expect(persistence.loadSettings().glassTransparency == 75)
-            store.setInterfaceStyle(.classic)
             store.setThemeMode(.dark)
-            store.setInterfaceStyle(.glass)
             #expect(AppStore(persistence: persistence).glassTransparency == 75)
             #expect(store.primarySession.openTabRepoIds == [alpha.id])
             #expect(other.selectedDestination == .repository(alpha.id))
@@ -177,95 +171,99 @@ struct InterfaceStyleTests {
         }
     }
 
-    @Test func classicAndReduceTransparencyAlwaysUseSolidSurfaces() {
+    @Test func reduceTransparencyAlwaysUsesSolidSurfaces() {
         for value in [0, 20, 40, 65, 75] {
-            #expect(GlassTransparency.fraction(value, style: .glass, reduceTransparency: false) == Double(value) / 100)
-            #expect(GlassTransparency.fraction(value, style: .classic, reduceTransparency: false) == 0)
-            #expect(GlassTransparency.fraction(value, style: .glass, reduceTransparency: true) == 0)
+            #expect(GlassTransparency.fraction(value, reduceTransparency: false) == Double(value) / 100)
+            #expect(GlassTransparency.fraction(value, reduceTransparency: true) == 0)
         }
     }
 
-    @Test func switchingStyleDuringPreviewKeepsTheLastVisibleValue() async throws {
-        try await withDemo { persistence, _, _ in
-            let store = AppStore(persistence: persistence)
-            store.setGlassTransparency(65, preview: true)
-            store.setInterfaceStyle(.classic)
-            let restarted = AppStore(persistence: persistence)
-            #expect(restarted.settings.interfaceStyle == .classic)
-            #expect(restarted.glassTransparency == 65)
-            restarted.setInterfaceStyle(.glass)
-            #expect(restarted.glassTransparency == 65)
-        }
-    }
-
-    @Test func freshInstallUsesGlassAndRestoresEitherChoice() async throws {
+    @Test func freshInstallKeepsDefaultTransparencyAndRestoresPinnedTabs() async throws {
         try await withDemo { persistence, repo, _ in
-            #expect(AppSettings().interfaceStyle == .glass)
             let store = AppStore(persistence: persistence)
-            #expect(store.settings.interfaceStyle == .glass)
+            #expect(store.glassTransparency == GlassTransparency.standard)
             store.settings.autoCheckUpdates = false
             store.settings.autoRefreshEnabled = false
             await store.bootstrap()
             store.repositories = [repo]
             store.openRepository(repo.id)
             store.togglePinTab(repo.id)
-            // A new user who never opened Settings must not look like a catalog-only upgrade.
-            let firstRestart = AppStore(persistence: persistence)
-            #expect(firstRestart.openTabRepoIds == [repo.id])
-            #expect(firstRestart.settings.interfaceStyle == .glass)
-
-            for style in [InterfaceStyle.classic, .glass] {
-                firstRestart.setInterfaceStyle(style)
-                #expect(firstRestart.settings.interfaceStyle == style)
-                let restored = AppStore(persistence: persistence)
-                #expect(restored.settings.interfaceStyle == style)
-                #expect(restored.openTabRepoIds == [repo.id])
-                #expect(restored.pinnedTabRepoIds == [repo.id])
-            }
+            let restored = AppStore(persistence: persistence)
+            #expect(restored.glassTransparency == GlassTransparency.standard)
+            #expect(restored.openTabRepoIds == [repo.id])
+            #expect(restored.pinnedTabRepoIds == [repo.id])
         }
     }
 
-    @Test func legacySettingsKeepClassicAndPreserveOtherPreferences() async throws {
-        try await withDemo { persistence, _, _ in
+    @Test(arguments: ["classic", "glass", "unknown"])
+    func retiredStyleIsIgnoredAndDroppedOnSave(legacyStyle: String) async throws {
+        try await withDemo { persistence, repo, _ in
+            persistence.saveCatalog(PersistedRepoCatalog(groups: [], repositories: [repo]))
             let legacyJSON = """
             {
+                "interfaceStyle": "\(legacyStyle)", "glassTransparency": 65, "backgroundStyle": "softGradient",
                 "themeMode": "dark", "language": "en", "changesViewMode": "staging",
                 "autoCheckUpdates": false, "autoRefreshEnabled": false, "useChangesTreeView": true
             }
             """
-            try Data(legacyJSON.utf8).write(to: persistence.baseDirectory.appendingPathComponent("settings.json"))
+            let file = persistence.baseDirectory.appendingPathComponent("settings.json")
+            try Data(legacyJSON.utf8).write(to: file)
             let store = AppStore(persistence: persistence)
             var expected = AppSettings(
-                interfaceStyle: .classic, themeMode: .dark, autoRefreshEnabled: false, autoCheckUpdates: false,
+                glassTransparency: 65, themeMode: .dark, backgroundStyle: .softGradient,
+                autoRefreshEnabled: false, autoCheckUpdates: false,
                 language: .en, changesViewMode: .staging, useChangesTreeView: true
             )
             #expect(store.settings == expected)
+            #expect(store.repositories.map(\.id) == [repo.id])
 
-            store.setInterfaceStyle(.glass)
-            expected.interfaceStyle = .glass
-            #expect(store.settings == expected)
+            store.setGlassTransparency(55)
+            expected.glassTransparency = 55
             #expect(persistence.loadSettings() == expected)
+            let json = try JSONSerialization.jsonObject(with: Data(contentsOf: file))
+            let saved = try #require(json as? [String: Any])
+            #expect(saved["interfaceStyle"] == nil)
         }
     }
 
-    @Test func existingCatalogWithoutSettingsStartsClassicUntilUserOptsIn() async throws {
+    @Test(arguments: AppLanguage.allCases, [ColorScheme.light, .dark])
+    func sidebarFooterFitsMinimumWidth(language: AppLanguage, scheme: ColorScheme) async throws {
+        try await withDemo { persistence, _, _ in
+            let store = AppStore(persistence: persistence)
+            store.settings.autoCheckUpdates = false
+            store.settings.autoRefreshEnabled = false
+            let available = WorkspaceLayoutMetrics.sidebarMinUserWidth - 2 * SidebarView.panelInset
+            for transparency in [0, GlassTransparency.standard, GlassTransparency.maximum] {
+                let host = NSHostingView(rootView: SidebarFooter()
+                    .environment(store)
+                    .environment(\.appLanguage, language)
+                    .environment(\.colorScheme, scheme)
+                    .glassInterface(transparency: transparency)
+                    .fixedSize())
+                let size = host.fittingSize
+                #expect(size.width > 0 && size.width <= available)
+                #expect(size.height >= 32)
+            }
+        }
+    }
+
+    @Test func existingCatalogWithoutSettingsUsesTheSameDefaults() async throws {
         try await withDemo { persistence, repo, _ in
             persistence.saveCatalog(PersistedRepoCatalog(groups: [], repositories: [repo]))
             let store = AppStore(persistence: persistence)
-            #expect(store.settings.interfaceStyle == .classic)
-            store.setInterfaceStyle(.glass)
-            #expect(AppStore(persistence: persistence).settings.interfaceStyle == .glass)
+            #expect(store.settings == AppSettings())
+            #expect(store.repositories.map(\.id) == [repo.id])
         }
     }
 
     @Test(arguments: AppThemeMode.allCases)
-    func styleAndThemePersistIndependently(theme: AppThemeMode) async throws {
+    func transparencyAndThemePersistIndependently(theme: AppThemeMode) async throws {
         try await withDemo { persistence, _, _ in
             let store = AppStore(persistence: persistence)
-            for style in [InterfaceStyle.classic, .glass] {
+            for transparency in [0, 75] {
                 store.setThemeMode(theme)
-                store.setInterfaceStyle(style)
-                var expected = AppSettings(interfaceStyle: style, themeMode: theme)
+                store.setGlassTransparency(transparency)
+                var expected = AppSettings(glassTransparency: transparency, themeMode: theme)
                 #expect(store.settings == expected)
                 #expect(persistence.loadSettings() == expected)
 
@@ -277,7 +275,7 @@ struct InterfaceStyleTests {
         }
     }
 
-    @Test func windowsShareStyleWithoutLosingSessionOrWorkspaceState() async throws {
+    @Test func windowsShareBackgroundWithoutLosingSessionOrWorkspaceState() async throws {
         try await withDemo { persistence, alpha, beta in
             let store = AppStore(persistence: persistence)
             store.settings.autoRefreshEnabled = false
@@ -297,19 +295,19 @@ struct InterfaceStyleTests {
             workspace.commitSummary = "Demo draft"
             workspace.fileFilterText = "sample.swift"
 
-            let switches = [(secondary, primary, InterfaceStyle.classic), (primary, secondary, InterfaceStyle.glass)]
-            for (source, other, style) in switches {
+            let switches = [(secondary, primary, AppBackgroundStyle.softGradient), (primary, secondary, AppBackgroundStyle.standard)]
+            for (source, other, background) in switches {
                 store.activeWindowId = source.id
                 store.showRepoRefDrawer = !source.isSidebarVisible
                 let drawerVisible = store.showRepoRefDrawer
-                store.setInterfaceStyle(style)
+                store.setBackgroundStyle(background)
                 #expect(store.windowSessions.count == 2)
                 #expect(store.activeWindowId == source.id)
                 #expect(store.activeSession === source)
-                #expect(store.settings.interfaceStyle == style)
+                #expect(store.settings.backgroundStyle == background)
                 store.activeWindowId = other.id
                 #expect(store.activeSession === other)
-                #expect(store.settings.interfaceStyle == style)
+                #expect(store.settings.backgroundStyle == background)
 
                 #expect(primary.selectedDestination == .repository(beta.id))
                 #expect(primary.openTabRepoIds == [alpha.id, beta.id])
@@ -353,7 +351,7 @@ struct InterfaceStyleTests {
             window.titlebarAppearsTransparent = true
             defer { window.close() }
             let host = NSHostingView(rootView: MainView(session: session)
-                .environment(store).environment(session).interfaceStyle(.glass))
+                .environment(store).environment(session).glassInterface())
             host.sizingOptions = []
             window.contentView = host
             host.layoutSubtreeIfNeeded()
@@ -371,6 +369,20 @@ struct InterfaceStyleTests {
         }
     }
 
+    // Supply the release in the same call stack, without pumping the application's
+    // event queue. A deferred tab selection would still be stale after mouseDown.
+    private final class TabTrackingWindow: NSWindow {
+        var release: NSEvent?
+
+        override func trackEvents(
+            matching mask: NSEvent.EventTypeMask, timeout: TimeInterval, mode: RunLoop.Mode,
+            handler trackingHandler: (NSEvent?, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) {
+            var stop = ObjCBool(false)
+            trackingHandler(release, &stop)
+        }
+    }
+
     @Test(arguments: [0, GlassTransparency.standard, 75])
     func switchingGlassHighlightsKeepsTheTabTargetsInPlace(transparency: Int) async throws {
         try await withDemo { persistence, alpha, beta in
@@ -382,7 +394,7 @@ struct InterfaceStyleTests {
                 isPrimary: false, selectedDestination: .repository(alpha.id),
                 openTabRepoIds: [alpha.id, beta.id]
             )
-            let window = NSWindow(
+            let window = TabTrackingWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 820, height: 52),
                 styleMask: .borderless, backing: .buffered, defer: false
             )
@@ -390,7 +402,7 @@ struct InterfaceStyleTests {
             window.isReleasedWhenClosed = false
             defer { window.close() }
             let host = NSHostingView(rootView: ActiveRepoTabBar(titlebarHeight: 52)
-                .environment(store).environment(session).interfaceStyle(.glass, transparency: transparency))
+                .environment(store).environment(session).glassInterface(transparency: transparency))
             host.sizingOptions = []
             window.contentView = host
             host.layoutSubtreeIfNeeded()
@@ -401,8 +413,22 @@ struct InterfaceStyleTests {
             let centers = tabs.map { tab in
                 tab.convert(NSPoint(x: tab.bounds.midX, y: tab.bounds.midY), to: frame)
             }
-            for repo in [beta, alpha, beta] {
-                session.selectedDestination = .repository(repo.id)
+            @MainActor func click(_ tab: NSView, releaseInside: Bool) throws {
+                let point = tab.convert(NSPoint(x: tab.bounds.midX, y: tab.bounds.midY), to: nil)
+                @MainActor func event(_ type: NSEvent.EventType, at location: NSPoint) throws -> NSEvent {
+                    try #require(NSEvent.mouseEvent(
+                        with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                    ))
+                }
+                window.release = try event(.leftMouseUp, at: releaseInside ? point : NSPoint(x: -1, y: -1))
+                tab.mouseDown(with: try event(.leftMouseDown, at: point))
+            }
+            try click(tabs[1], releaseInside: false)
+            #expect(session.selectedDestination == .repository(alpha.id))
+            for (index, repo) in [(1, beta), (0, alpha), (1, beta)] {
+                try click(tabs[index], releaseInside: true)
+                #expect(session.selectedDestination == .repository(repo.id))
                 host.layoutSubtreeIfNeeded()
                 for (tab, center) in zip(tabs, centers) {
                     #expect(frame.hitTest(center) === tab)
@@ -411,8 +437,8 @@ struct InterfaceStyleTests {
         }
     }
 
-    @Test(arguments: [InterfaceStyle.classic, .glass])
-    func mouseWheelScrollsOnlyTheOverflowingTabStrip(style: InterfaceStyle) async throws {
+    @Test(arguments: [0, GlassTransparency.standard])
+    func mouseWheelScrollsOnlyTheOverflowingTabStrip(transparency: Int) async throws {
         try await withDemo { persistence, alpha, beta in
             let store = AppStore(persistence: persistence)
             store.settings.autoRefreshEnabled = false
@@ -430,7 +456,7 @@ struct InterfaceStyleTests {
             window.isReleasedWhenClosed = false
             defer { window.close() }
             let host = NSHostingView(rootView: ActiveRepoTabBar(titlebarHeight: 52)
-                .environment(store).environment(session).interfaceStyle(style))
+                .environment(store).environment(session).glassInterface(transparency: transparency))
             host.sizingOptions = []
             window.contentView = host
             host.layoutSubtreeIfNeeded()
@@ -469,8 +495,8 @@ struct InterfaceStyleTests {
         }
     }
 
-    @Test(arguments: [InterfaceStyle.classic, .glass])
-    func diffDisclosureKeepsSelectionAndExpandsEachGapIndependently(style: InterfaceStyle) async throws {
+    @Test(arguments: [0, GlassTransparency.standard])
+    func diffDisclosureKeepsSelectionAndExpandsEachGapIndependently(transparency: Int) async throws {
         try await withDemo { _, demo, _ in
             let path = "sample.txt"
             let original = (1...330).map { "line \($0)" }.joined(separator: "\n")
@@ -493,7 +519,7 @@ struct InterfaceStyleTests {
             window.isRestorable = false
             window.isReleasedWhenClosed = false
             defer { window.close() }
-            let host = NSHostingView(rootView: DiffView(files: [file]).interfaceStyle(style))
+            let host = NSHostingView(rootView: DiffView(files: [file]).glassInterface(transparency: transparency))
             host.sizingOptions = []
             window.contentView = host
             host.layoutSubtreeIfNeeded()

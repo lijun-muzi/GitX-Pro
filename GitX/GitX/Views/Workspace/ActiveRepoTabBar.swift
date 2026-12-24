@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
-private let tabStripHeight: CGFloat = 36
+private let wheelStep: CGFloat = 36
 
 enum TabDragPayload {
     private static let prefix = "gitx-tab:"
@@ -30,13 +30,11 @@ enum TabDragPayload {
 }
 
 struct ActiveRepoTabBar: View {
-    @Environment(\.isGlassUI) private var glass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let titlebarHeight: CGFloat
     @Environment(AppStore.self) private var store
     @Environment(WindowSession.self) private var session
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.appLanguage) private var lang
 
     @State private var dropTargetTabId: UUID?
     @State private var isDropTargetedEnd = false
@@ -48,7 +46,7 @@ struct ActiveRepoTabBar: View {
     @State private var tabStripOverflows = false
 
     private var selectedFrame: CGRect? {
-        guard glass, case let .repository(id) = session.selectedDestination else { return nil }
+        guard case let .repository(id) = session.selectedDestination else { return nil }
         return tabFrames[id]
     }
 
@@ -70,13 +68,13 @@ struct ActiveRepoTabBar: View {
 
     var body: some View {
         let repos = openRepos
-        let stripHeight = glass ? 40.0 : tabStripHeight
+        let stripHeight: CGFloat = 40
         HStack(spacing: 8) {
             GeometryReader { scrollGeo in
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 0) {
-                            HStack(spacing: glass ? 4 : 5) {
+                            HStack(spacing: 4) {
                                 ForEach(repos) { repo in
                                     let isCustomInsertBefore =
                                         store.activeTabDrag?.hoveredTargetSessionId == session.id &&
@@ -99,7 +97,7 @@ struct ActiveRepoTabBar: View {
                                             }
                                         }
                                     )
-                                    .scrollTransition(glass ? .interactive.threshold(.visible(0.55)) : .identity, axis: .horizontal) { tab, phase in
+                                    .scrollTransition(.interactive.threshold(.visible(0.55)), axis: .horizontal) { tab, phase in
                                         tab.opacity(phase.isIdentity ? 1 : 0)
                                     }
                                     .onGeometryChange(for: CGRect.self) { proxy in
@@ -114,7 +112,6 @@ struct ActiveRepoTabBar: View {
                             .navigationHighlight(session.selectedDestination, in: tabSpace, frame: selectedFrame,
                                                  press: pressedTab.flatMap { tabFrames[$0] })
                             .glassTrack(visible: !repos.isEmpty)
-                            .padding(.vertical, glass ? 0 : 2)
                             .background(TabBarHoverLockOverlay())
 
                             // Trailing indicator marker when appending at the end
@@ -134,10 +131,10 @@ struct ActiveRepoTabBar: View {
                         }
                         .frame(minWidth: max(0, scrollGeo.size.width), minHeight: stripHeight, alignment: .leading)
                     }
-                    .scrollClipDisabled(glass)
+                    .scrollClipDisabled()
                     .frame(height: stripHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: glass ? stripHeight / 2 : 0)
-                        .inset(by: glass && !tabStripOverflows ? -7 : 0))
+                    .clipShape(RoundedRectangle(cornerRadius: stripHeight / 2)
+                        .inset(by: !tabStripOverflows ? -7 : 0))
                     .onScrollGeometryChange(for: Bool.self) { geometry in
                         geometry.contentSize.width > geometry.containerSize.width + 0.5
                     } action: { _, overflows in
@@ -151,10 +148,10 @@ struct ActiveRepoTabBar: View {
                         }
                     }
                     .onChange(of: session.selectedDestination) { _, newDest in
-                        if case let .repository(id) = newDest {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                proxy.scrollTo(id)
-                            }
+                        guard case let .repository(id) = newDest,
+                              tabStripOverflows || tabFrames[id] == nil else { return }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+                            proxy.scrollTo(id)
                         }
                     }
                     .onDrop(
@@ -213,7 +210,7 @@ struct ActiveRepoTabBar: View {
             if repos.count >= 2 {
                 PreviousRepoSwitchPill(
                     previousRepo: previousRepository(in: store.repositories),
-                    compact: glass && compactSwitcher,
+                    compact: compactSwitcher,
                     onSwitch: {
                         store.switchToPreviousRepository(in: session)
                     }
@@ -227,22 +224,18 @@ struct ActiveRepoTabBar: View {
         .padding(.trailing, 16)
         .frame(height: titlebarHeight)
         .background {
-            ZStack {
-                if !glass {
-                    Rectangle()
-                        .fill(GitXTheme.cardSurface(scheme: scheme).opacity(scheme == .dark ? 0.55 : 0.6))
+            TitlebarDragZoomArea()
+                .overlay(alignment: .bottom) {
+                    if isDropTargetedEnd || (store.activeTabDrag?.hoveredTargetSessionId == session.id && store.activeTabDrag?.sourceSessionId != session.id) {
+                        Rectangle()
+                            .fill(Color(hex: 0x3B82F6).opacity(0.75))
+                            .frame(height: 2)
+                            .allowsHitTesting(false)
+                    }
                 }
-                TitlebarDragZoomArea()
-            }
-            .overlay(alignment: .bottom) {
-                let highlighted = isDropTargetedEnd || (store.activeTabDrag?.hoveredTargetSessionId == session.id && store.activeTabDrag?.sourceSessionId != session.id)
-                Rectangle()
-                    .fill(highlighted ? Color(hex: 0x3B82F6).opacity(0.75) : glass ? .clear : GitXTheme.cardBorder(scheme: scheme))
-                    .frame(height: highlighted ? 2 : 1)
-                    .allowsHitTesting(false)
-            }
         }
     }
+
     private func previousRepository(in repositories: [SavedRepository]) -> SavedRepository? {
         let validLookup = Dictionary(repositories.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let currentId: UUID?
@@ -259,7 +252,6 @@ struct ActiveRepoTabBar: View {
 }
 
 private struct PreviousRepoSwitchPill: View {
-    @Environment(\.isGlassUI) private var glass
     let previousRepo: SavedRepository?
     let compact: Bool
     let onSwitch: () -> Void
@@ -277,7 +269,7 @@ private struct PreviousRepoSwitchPill: View {
     }
 
     var body: some View {
-        let accent = glass ? GlassPalette(scheme: scheme).accent : previousRepo.map { GitXTheme.accentColor(for: $0.accentIndex) } ?? Color(hex: 0x3B82F6)
+        let accent = GlassPalette(scheme: scheme).accent
         Button(action: onSwitch) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.left.arrow.right")
@@ -286,8 +278,6 @@ private struct PreviousRepoSwitchPill: View {
 
                 if let previousRepo, !compact {
                     RepoAvatarBadge(
-                        name: previousRepo.name,
-                        accentIndex: previousRepo.accentIndex,
                         size: 16,
                         cornerRadius: 4.5,
                         showShadow: false,
@@ -314,22 +304,10 @@ private struct PreviousRepoSwitchPill: View {
             .padding(.leading, 9)
             .padding(.trailing, 7)
             .frame(height: 30)
-            .background {
-                if !glass {
-                    Capsule(style: .continuous)
-                        .fill(isHovered ? (scheme == .dark ? Color.white.opacity(0.12) : Color.white) : GitXTheme.cardSurface(scheme: scheme))
-                        .shadow(
-                            color: Color.black.opacity(scheme == .dark ? (isHovered ? 0.28 : 0.16) : (isHovered ? 0.08 : 0.04)),
-                            radius: isHovered ? 6 : 3,
-                            x: 0,
-                            y: isHovered ? 2 : 1
-                        )
-                }
-            }
             .navigationGlass(in: Capsule(), role: .button)
             .overlay {
                 Capsule(style: .continuous)
-                    .strokeBorder(isHovered ? accent.opacity(0.45) : glass ? .clear : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
+                    .strokeBorder(isHovered ? accent.opacity(0.45) : .clear, lineWidth: 1)
             }
             .contentShape(Capsule())
         }
@@ -342,7 +320,6 @@ private struct PreviousRepoSwitchPill: View {
 }
 
 private struct ActiveRepoTabChip: View {
-    @Environment(\.isGlassUI) private var glass
     let repo: SavedRepository
     let labelFrame: CGRect?
     @Binding var pressedTab: UUID?
@@ -361,7 +338,7 @@ private struct ActiveRepoTabChip: View {
     @State private var isHovered = false
 
     private var accent: Color {
-        glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: repo.accentIndex)
+        GlassPalette(scheme: scheme).accent
     }
 
     private var effectiveHovered: Bool {
@@ -386,7 +363,7 @@ private struct ActiveRepoTabChip: View {
                         .foregroundStyle(accent)
                 }
 
-                RepoAvatarBadge(name: repo.name, accentIndex: repo.accentIndex, size: 18, cornerRadius: 5, showShadow: false, imagePath: store.iconPath(for: repo))
+                RepoAvatarBadge(size: 18, cornerRadius: 5, showShadow: false, imagePath: store.iconPath(for: repo))
 
                 if repo.isLinkedWorktree {
                     Image(systemName: "rectangle.stack")
@@ -396,8 +373,8 @@ private struct ActiveRepoTabChip: View {
                 }
 
                 Text(repo.name)
-                    .font(.system(size: 12.5, weight: glass || isActive ? .semibold : .medium))
-                    .foregroundStyle(isActive || (glass && effectiveHovered) ? Color.primary : glass ? GlassPalette(scheme: scheme).secondary : Color.secondary)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(isActive || effectiveHovered ? Color.primary : GlassPalette(scheme: scheme).secondary)
                     .lineLimit(1)
 
                 if let summary, !summary.isMissing {
@@ -409,10 +386,10 @@ private struct ActiveRepoTabChip: View {
                     if summary.totalDirtyCount > 0 {
                         Text("\(summary.totalDirtyCount)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(glass ? GlassPalette(scheme: scheme).secondary : Color.white)
+                            .foregroundStyle(GlassPalette(scheme: scheme).secondary)
                             .padding(.horizontal, 5.5)
                             .padding(.vertical, 1.5)
-                            .background(glass ? Color.primary.opacity(0.075) : Color(hex: 0xF06A4E), in: Capsule())
+                            .background(Color.primary.opacity(0.075), in: Capsule())
                     }
                 }
             }
@@ -428,10 +405,11 @@ private struct ActiveRepoTabChip: View {
                     previewTitle: repo.name,
                     accentColor: accent,
                     store: store,
-                    onHold: { down in
-                        if glass { pressedTab = down ? repo.id : nil }
+                    onPress: { down in
+                        pressedTab = down ? repo.id : nil
                     },
                     onTap: {
+                        guard session.selectedDestination != .repository(repo.id) else { return }
                         store.openRepository(repo.id, in: session)
                     },
                     onTearOff: onTearOff
@@ -458,29 +436,6 @@ private struct ActiveRepoTabChip: View {
                 .opacity(showCloseButton ? 1 : 0)
                 .allowsHitTesting(showCloseButton)
                 .help(lang.t("关闭标签 (⌘⇧W)", "Close Tab (⌘⇧W)"))
-            }
-        }
-        .background {
-            if !glass && isActive {
-                Capsule(style: .continuous)
-                    .fill(GitXTheme.cardSurface(scheme: scheme))
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(accent.opacity(scheme == .dark ? 0.5 : 0.35), lineWidth: 1)
-                    }
-                    .shadow(
-                        color: Color.black.opacity(scheme == .dark ? 0.25 : 0.06),
-                        radius: 4,
-                        x: 0,
-                        y: 1
-                    )
-            } else if !glass && effectiveHovered {
-                Capsule(style: .continuous)
-                    .fill(GitXTheme.subtleFill(scheme: scheme))
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
-                    }
             }
         }
         .opacity(isBeingDragged ? 0.45 : 1.0)
@@ -831,7 +786,7 @@ private final class TabBarHoverLockNSView: NSView {
         let clip = scroll.contentView
         guard clip.documentRect.width > clip.bounds.width else { return false }
         // Discrete wheels report lines. Precise wheels already report points in the user's scroll direction.
-        let distance = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : tabStripHeight)
+        let distance = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : wheelStep)
         let target = clip.constrainBoundsRect(clip.bounds.offsetBy(dx: -distance, dy: 0))
         guard target.minX != clip.bounds.minX else { return false }
         clip.scroll(to: target.origin)
@@ -848,7 +803,7 @@ private struct TabDragSourceOverlay: NSViewRepresentable {
     let previewTitle: String
     let accentColor: Color
     let store: AppStore
-    let onHold: (Bool) -> Void
+    let onPress: (Bool) -> Void
     let onTap: () -> Void
     let onTearOff: (UUID, NSPoint) -> Void
 
@@ -865,7 +820,7 @@ private struct TabDragSourceOverlay: NSViewRepresentable {
         nsView.previewTitle = previewTitle
         nsView.accentColor = accentColor
         nsView.store = store
-        nsView.onHold = onHold
+        nsView.onPress = onPress
         nsView.onTap = onTap
         nsView.onTearOff = onTearOff
     }
@@ -878,7 +833,7 @@ private final class TabDragSourceNSView: NSView {
     var previewTitle: String = ""
     var accentColor: Color = Color(hex: 0x3B82F6)
     weak var store: AppStore?
-    var onHold: ((Bool) -> Void)?
+    var onPress: ((Bool) -> Void)?
     var onTap: (() -> Void)?
     var onTearOff: ((UUID, NSPoint) -> Void)?
 
@@ -915,20 +870,10 @@ private final class TabDragSourceNSView: NSView {
         var lastScreenPoint = NSEvent.mouseLocation
         var activeGhostPanel: TabDragGhostPanel?
 
-        // trackEvents runs a nested loop. Cancel the hold as soon as a real
-        // tab drag takes over so that the lens never follows a tear-off.
-        let hold = Timer(timeInterval: NavigationLens.holdTime, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.onHold?(true) }
-        }
-        RunLoop.main.add(hold, forMode: .eventTracking)
-        defer {
-            hold.invalidate()
-            onHold?(false)
-            activeGhostPanel?.dismiss()
-            activeGhostPanel = nil
-            store?.activeTabDrag = nil
-            TabDragCoordinator.shared.setDragging(false, in: window)
-        }
+        // Preview on mouse-down. Only a release inside the same tab commits
+        // the switch, so dragging an inactive tab never opens its workspace.
+        onPress?(true)
+        defer { TabDragCoordinator.shared.setDragging(false, in: window) }
 
         window.trackEvents(
             matching: [.leftMouseDragged, .leftMouseUp, .keyDown],
@@ -956,8 +901,7 @@ private final class TabDragSourceNSView: NSView {
                     let distance = hypot(currentLocal.x - startInWindow.x, currentLocal.y - startInWindow.y)
                     guard distance > 5 else { return }
                     didBeginDrag = true
-                    hold.invalidate()
-                    self.onHold?(false)
+                    self.onPress?(false)
                     let (resolution, state, badgeText, badgeColor) = self.evaluateTarget(at: screenPoint)
                     lastResolution = resolution
                     self.store?.activeTabDrag = state
@@ -989,22 +933,15 @@ private final class TabDragSourceNSView: NSView {
             }
         }
 
-        // Cleanup ghost and visual drag indicator immediately
-        activeGhostPanel?.dismiss()
-        activeGhostPanel = nil
-        store?.activeTabDrag = nil
-
-        guard !cancelled else { return }
-
         if !didBeginDrag {
-            if releasedInside {
-                let tap = onTap
-                DispatchQueue.main.async {
-                    tap?()
-                }
-            }
+            onPress?(false)
+            if !cancelled && releasedInside { onTap?() }
             return
         }
+
+        activeGhostPanel?.dismiss()
+        store?.activeTabDrag = nil
+        guard !cancelled else { return }
 
         let capturedResolution = lastResolution
         let capturedPoint = lastScreenPoint

@@ -20,10 +20,10 @@ struct UpdateSheet: View {
             .padding(.bottom, 20)
             .frame(width: 420)
             .fixedSize(horizontal: false, vertical: true)
-            .background(AmbientCanvasBackground(accentIndex: headerAccentIndex))
+            .background(AmbientCanvasBackground())
             .onExitCommand { dismiss() }
         } else {
-            GlassSheetContainer(accentIndex: headerAccentIndex) {
+            GlassSheetContainer {
                 headerView
             } content: {
                 contentView
@@ -38,15 +38,6 @@ struct UpdateSheet: View {
     private var isInstalling: Bool {
         if case .installing = updater.phase { return true }
         return false
-    }
-
-    private var headerAccentIndex: Int {
-        switch updater.phase {
-        case .upToDate: return 3
-        case .readyToInstall: return 3
-        case .failed: return 0
-        default: return 1
-        }
     }
 
     private var headerSymbol: String {
@@ -137,7 +128,7 @@ struct UpdateSheet: View {
 
     private var headerView: some View {
         HStack(spacing: 12) {
-            GlassSheetBadgeIcon(symbol: headerSymbol, accentIndex: headerAccentIndex)
+            GlassSheetBadgeIcon(symbol: headerSymbol)
             VStack(alignment: .leading, spacing: 2) {
                 Text(headerTitle)
                     .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -244,7 +235,7 @@ struct UpdateSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
             }
-            .glassCard(cornerRadius: 14, padding: 16)
+            .glassCard()
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
 
         case .verifying:
@@ -296,7 +287,7 @@ struct UpdateSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .glassCard(cornerRadius: 14, padding: 16)
+            .glassCard()
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
 
         case .installing:
@@ -355,7 +346,7 @@ struct UpdateSheet: View {
                 } label: {
                     Label(lang.t("下载并更新", "Download & Update"), systemImage: "arrow.down.circle.fill")
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 1, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .keyboardShortcut(.defaultAction)
 
             case .downloading, .verifying, .staging:
@@ -386,7 +377,7 @@ struct UpdateSheet: View {
                     } label: {
                         Label(lang.t("立即重启并更新", "Restart & Update"), systemImage: "arrow.clockwise.circle.fill")
                     }
-                    .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 3, size: .regular))
+                    .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                     .keyboardShortcut(.defaultAction)
                 } else {
                     Spacer()
@@ -402,7 +393,7 @@ struct UpdateSheet: View {
                     } label: {
                         Label(lang.t("打开安装包", "Open Installer"), systemImage: "arrow.up.forward.square")
                     }
-                    .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 1, size: .regular))
+                    .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                     .keyboardShortcut(.defaultAction)
                 }
 
@@ -431,7 +422,7 @@ struct UpdateSheet: View {
                 } label: {
                     Label(lang.t("重试", "Retry"), systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 1, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .keyboardShortcut(.defaultAction)
 
             case .installing:
@@ -450,7 +441,7 @@ struct UpdateSheet: View {
                     Text(lang.t("好", "OK"))
                         .frame(minWidth: 50)
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: headerAccentIndex, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -461,7 +452,7 @@ struct UpdateSheet: View {
             content()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .glassCard(cornerRadius: 14, padding: 16)
+        .glassCard()
     }
 
     private func formattedBytes(_ bytes: Int64) -> String {

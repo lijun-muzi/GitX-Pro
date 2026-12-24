@@ -99,10 +99,6 @@ struct AIConfig: Codable, Equatable, Sendable {
     """
 }
 
-enum InterfaceStyle: String, Codable, Sendable {
-    case classic, glass
-}
-
 /// Percentage of the backdrop visible through the navigation surfaces.
 enum GlassTransparency {
     static let standard = 40
@@ -114,14 +110,13 @@ enum GlassTransparency {
         return (bounded + step / 2) / step * step
     }
 
-    static func fraction(_ value: Int, style: InterfaceStyle, reduceTransparency: Bool) -> Double {
-        guard style == .glass, !reduceTransparency else { return 0 }
+    static func fraction(_ value: Int, reduceTransparency: Bool) -> Double {
+        guard !reduceTransparency else { return 0 }
         return Double(normalized(value)) / 100
     }
 }
 
 struct AppSettings: Codable, Equatable, Sendable {
-    var interfaceStyle: InterfaceStyle = .glass
     var glassTransparency: Int
     var themeMode: AppThemeMode = .system
     var backgroundStyle: AppBackgroundStyle = .standard
@@ -135,7 +130,6 @@ struct AppSettings: Codable, Equatable, Sendable {
     var useChangesTreeView: Bool = false
 
     init(
-        interfaceStyle: InterfaceStyle = .glass,
         glassTransparency: Int = GlassTransparency.standard,
         themeMode: AppThemeMode = .system,
         backgroundStyle: AppBackgroundStyle = .standard,
@@ -148,7 +142,6 @@ struct AppSettings: Codable, Equatable, Sendable {
         changesViewMode: ChangesViewMode = .changelists,
         useChangesTreeView: Bool = false
     ) {
-        self.interfaceStyle = interfaceStyle
         self.glassTransparency = GlassTransparency.normalized(glassTransparency)
         self.themeMode = themeMode
         self.backgroundStyle = backgroundStyle
@@ -163,7 +156,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case interfaceStyle, glassTransparency, themeMode, backgroundStyle
+        case glassTransparency, themeMode, backgroundStyle
         case aiConfig
         case showCompactDashboard
         case autoRefreshEnabled
@@ -176,8 +169,6 @@ struct AppSettings: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        // Existing installations predate the style preference.
-        interfaceStyle = (try? container.decode(InterfaceStyle.self, forKey: .interfaceStyle)) ?? .classic
         let transparency = try? container.decode(Int.self, forKey: .glassTransparency)
         glassTransparency = GlassTransparency.normalized(transparency ?? GlassTransparency.standard)
         self.themeMode = try container.decodeIfPresent(AppThemeMode.self, forKey: .themeMode) ?? .system

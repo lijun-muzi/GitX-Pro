@@ -135,9 +135,9 @@ struct CreateWorktreeSheet: View {
         let accentIndex = model.repository.accentIndex
         let accent = GitXTheme.accentColor(for: accentIndex)
 
-        GlassSheetContainer(accentIndex: accentIndex) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "rectangle.stack.badge.plus", accentIndex: accentIndex)
+                GlassSheetBadgeIcon(symbol: "rectangle.stack.badge.plus")
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(lang.t("新建工作树 (Worktree)", "New Worktree"))
                         .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -209,7 +209,7 @@ struct CreateWorktreeSheet: View {
                             .tint(accent)
                     }
                 }
-                .glassCard(cornerRadius: 16, padding: 16)
+                .glassCard()
 
                 if let error = validationError, !isSubmitting {
                     HStack(spacing: 8) {
@@ -250,7 +250,7 @@ struct CreateWorktreeSheet: View {
                 Button(lang.t("创建工作树", "Create Worktree")) {
                     submit()
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: accentIndex, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .disabled(!canSubmit)
                 .keyboardShortcut(.defaultAction)
             }
@@ -548,9 +548,9 @@ struct RemoveWorktreeSheet: View {
     }
 
     var body: some View {
-        GlassSheetContainer(accentIndex: 0) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "trash.fill", accentIndex: 0)
+                GlassSheetBadgeIcon(symbol: "trash.fill")
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(lang.t("移除工作树", "Remove Worktree"))
                         .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -597,7 +597,7 @@ struct RemoveWorktreeSheet: View {
                             .foregroundStyle(Color(hex: 0xD97706))
                     }
                 }
-                .glassCard(cornerRadius: 14, padding: 14)
+                .glassCard(padding: 14)
 
                 if needsForce {
                     HStack(alignment: .top, spacing: 9) {
@@ -666,7 +666,7 @@ struct RemoveWorktreeSheet: View {
                         }
                     }
                 }
-                .glassCard(cornerRadius: 14, padding: 14)
+                .glassCard(padding: 14)
             }
         } footer: {
             HStack(spacing: 10) {
@@ -714,9 +714,9 @@ struct LockWorktreeSheet: View {
     @State private var isSubmitting: Bool = false
 
     var body: some View {
-        GlassSheetContainer(accentIndex: 2) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "lock.fill", accentIndex: 2)
+                GlassSheetBadgeIcon(symbol: "lock.fill")
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(lang.t("锁定工作树", "Lock Worktree"))
                         .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -759,7 +759,7 @@ struct LockWorktreeSheet: View {
                     }
                 }
             }
-            .glassCard(cornerRadius: 16, padding: 16)
+            .glassCard()
         } footer: {
             HStack(spacing: 10) {
                 Spacer()
@@ -770,7 +770,7 @@ struct LockWorktreeSheet: View {
                 Button(lang.t("确认锁定", "Lock Worktree")) {
                     submit()
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 2, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .disabled(isSubmitting)
                 .keyboardShortcut(.defaultAction)
             }

@@ -1,9 +1,8 @@
 import SwiftUI
 
 struct HistoryView: View {
-    @Environment(\.isGlassUI) private var glass
     private var repositoryAccent: Color {
-        glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: model.repository.accentIndex)
+        GlassPalette(scheme: scheme).accent
     }
     @Bindable var model: RepositoryWorkspaceModel
     @Environment(\.colorScheme) private var scheme
@@ -97,7 +96,7 @@ struct HistoryView: View {
                 VSplitView {
                     historyTable(columns)
                         .workspacePanel()
-                        .padding(.bottom, glass ? splitInset : 0)
+                        .padding(.bottom, splitInset)
                         .padding(.horizontal, 16)
                         .frame(minHeight: min(240, paneHeight), idealHeight: 360)
 
@@ -240,7 +239,7 @@ struct HistoryView: View {
                     }
             }
         }
-        .background(glass ? GlassPalette(scheme: scheme).surface : Color(nsColor: .windowBackgroundColor))
+        .background(GlassPalette(scheme: scheme).surface)
         .overlay(alignment: .bottom) { Divider() }
     }
 
@@ -284,10 +283,7 @@ struct HistoryView: View {
     private func commitRow(_ row: CommitGraphRow, columns: HistoryColumns, pan: CGFloat) -> some View {
         let isSelected = model.selectedCommit?.hash == row.commit.hash
 
-        return HistoryCommitRowHoverWrapper(
-            isSelected: isSelected,
-            accentColor: repositoryAccent
-        ) {
+        return HistoryCommitRowHoverWrapper(isSelected: isSelected) {
             HStack(spacing: 0) {
             // Graph Canvas
             Canvas { context, size in
@@ -348,14 +344,10 @@ struct HistoryView: View {
                 let dotRect = CGRect(x: cx - dotRadius, y: midY - dotRadius, width: dotRadius * 2, height: dotRadius * 2)
                 let lane = GitXTheme.graphLaneColor(row.colorIndex)
                 let dot = Path(ellipseIn: dotRect)
-                context.fill(dot, with: .color(glass ? GlassPalette(scheme: scheme).surface : lane))
-                if glass {
-                    context.stroke(dot, with: .color(lane), lineWidth: 1.8)
-                    if isSelected {
-                        context.fill(Path(ellipseIn: dotRect.insetBy(dx: 2, dy: 2)), with: .color(lane))
-                    }
-                } else if !row.commit.refs.isEmpty || row.commit.isMerge {
-                    context.stroke(Path(ellipseIn: dotRect), with: .color(scheme == .dark ? Color(hex: 0x181B24) : .white), lineWidth: 1.5)
+                context.fill(dot, with: .color(GlassPalette(scheme: scheme).surface))
+                context.stroke(dot, with: .color(lane), lineWidth: 1.8)
+                if isSelected {
+                    context.fill(Path(ellipseIn: dotRect.insetBy(dx: 2, dy: 2)), with: .color(lane))
                 }
             }
             .frame(width: columns.canvasWidth, height: rowHeight)
@@ -384,11 +376,11 @@ struct HistoryView: View {
             // Refs + Subject
             HStack(spacing: 5) {
                 // Leave room for the subject even when several long refs point at one commit.
-                let limit = glass ? min(4, max(1, Int((columns[.description] - 100) / 145))) : 4
+                let limit = min(4, max(1, Int((columns[.description] - 100) / 145)))
                 ForEach(row.commit.refs.prefix(limit)) { ref in
-                    refBadge(ref, maxLabelWidth: glass ? min(115, columns[.description] * 0.3) : nil)
+                    refBadge(ref, maxLabelWidth: min(115, columns[.description] * 0.3))
                 }
-                if glass && row.commit.refs.count > limit {
+                if row.commit.refs.count > limit {
                     Text("+\(row.commit.refs.count - limit)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(GlassPalette(scheme: scheme).secondary)
@@ -483,21 +475,21 @@ struct HistoryView: View {
         }
     }
 
-    private func refBadge(_ ref: GitRef, maxLabelWidth: CGFloat?) -> some View {
+    private func refBadge(_ ref: GitRef, maxLabelWidth: CGFloat) -> some View {
         let color: Color
         let icon: String
         switch ref.kind {
         case .head:
-            color = glass ? GlassPalette(scheme: scheme).accent : Color(hex: 0x2563EB)
+            color = GlassPalette(scheme: scheme).accent
             icon = "location.fill"
         case .localBranch:
-            color = glass ? Color(hex: scheme == .dark ? 0x61DFA4 : 0x14754E) : Color(hex: 0x10B981)
+            color = Color(hex: scheme == .dark ? 0x61DFA4 : 0x14754E)
             icon = "arrow.triangle.branch"
         case .remoteBranch:
-            color = glass ? Color(hex: scheme == .dark ? 0xC5B6FF : 0x6842A7) : Color(hex: 0x8B5CF6)
+            color = Color(hex: scheme == .dark ? 0xC5B6FF : 0x6842A7)
             icon = "cloud"
         case .tag:
-            color = glass ? Color(hex: scheme == .dark ? 0xFFD688 : 0x905711) : Color(hex: 0xF59E0B)
+            color = Color(hex: scheme == .dark ? 0xFFD688 : 0x905711)
             icon = "tag.fill"
         }
         return HStack(spacing: 3) {
@@ -507,18 +499,14 @@ struct HistoryView: View {
                 .font(.system(size: 10, weight: .semibold))
                 .lineLimit(1)
                 .frame(maxWidth: maxLabelWidth, alignment: .leading)
-                .fixedSize(horizontal: glass, vertical: false)
+                .fixedSize(horizontal: true, vertical: false)
         }
-        .foregroundStyle(!glass && ref.kind == .head ? .white : color)
+        .foregroundStyle(color)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background {
-            if glass {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(ref.kind == .head ? GlassPalette(scheme: scheme).surface : color.opacity(0.1))
-            } else {
-                Capsule().fill(ref.kind == .head ? color : color.opacity(0.14))
-            }
+            RoundedRectangle(cornerRadius: 6)
+                .fill(ref.kind == .head ? GlassPalette(scheme: scheme).surface : color.opacity(0.1))
         }
     }
 
@@ -558,26 +546,29 @@ struct HistoryView: View {
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
-                    StatusBadgePill(text: lang.t("工作区", "Workspace"), icon: "pencil.line", tint: glass ? Color(hex: scheme == .dark ? 0xFFD688 : 0x905711) : Color(hex: 0xF06A4E), filled: !glass)
+                    StatusBadgePill(text: lang.t("工作区", "Workspace"), icon: "pencil.line", tint: Color(hex: scheme == .dark ? 0xFFD688 : 0x905711))
                     Text(lang.t("未提交改动", "Uncommitted Changes"))
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(.primary)
                     if model.changesViewMode == .changelists {
-                        if model.modifiedChangesCount > 0 {
+                        let modified = model.modifiedChangesCount
+                        let added = model.addedChangesCount
+                        let deleted = model.deletedChangesCount
+                        if modified > 0 {
                             StatusBadgePill(
-                                text: lang.t("更改 \(model.modifiedChangesCount)", "Modified \(model.modifiedChangesCount)"),
+                                text: lang.t("更改 \(modified)", "Modified \(modified)"),
                                 tint: GitXTheme.changeKindColor(.modified, scheme: scheme)
                             )
                         }
-                        if model.addedChangesCount > 0 {
+                        if added > 0 {
                             StatusBadgePill(
-                                text: lang.t("新增 \(model.addedChangesCount)", "Added \(model.addedChangesCount)"),
+                                text: lang.t("新增 \(added)", "Added \(added)"),
                                 tint: GitXTheme.changeKindColor(.untracked, scheme: scheme)
                             )
                         }
-                        if model.deletedChangesCount > 0 {
+                        if deleted > 0 {
                             StatusBadgePill(
-                                text: lang.t("删除 \(model.deletedChangesCount)", "Deleted \(model.deletedChangesCount)"),
+                                text: lang.t("删除 \(deleted)", "Deleted \(deleted)"),
                                 tint: GitXTheme.changeKindColor(.deleted, scheme: scheme)
                             )
                         }
@@ -623,12 +614,8 @@ struct HistoryView: View {
         }
         .frame(height: rowHeight + 2)
         .background {
-            if glass {
-                let palette = GlassPalette(scheme: scheme)
-                isSelected ? palette.selection : palette.sidebar.opacity(0.5)
-            } else {
-                Color(hex: 0xF06A4E).opacity(isSelected ? (scheme == .dark ? 0.20 : 0.12) : (scheme == .dark ? 0.08 : 0.04))
-            }
+            let palette = GlassPalette(scheme: scheme)
+            isSelected ? palette.selection : palette.sidebar.opacity(0.5)
         }
         .actionPointer()
         .contentShape(Rectangle())
@@ -641,33 +628,26 @@ struct HistoryView: View {
         width: CGFloat, @ViewBuilder files: () -> Files, @ViewBuilder preview: () -> Preview
     ) -> some View {
         let minimum = WorkspaceLayoutMetrics.historyDetailLeftMinWidth
-        if glass {
-            let maximum = max(minimum, min(480, width - WorkspaceLayoutMetrics.historyDetailRightMinWidth - 1))
-            let current = min(maximum, max(minimum, detailListWidth ?? (width * 0.32).rounded()))
-            let resize: (CGFloat) -> Void = { delta in
-                detailListWidth = min(maximum, max(minimum, current + delta))
-            }
-            HStack(spacing: 0) {
-                files().frame(width: current)
-                Divider()
-                    .overlay {
-                        HorizontalResizeHandle(onDrag: resize, onEnd: resize, onReset: { detailListWidth = nil })
-                            .frame(width: 12)
-                            .help(lang.t("拖动调整文件列表宽度，双击复原", "Drag to resize the file list. Double-click to reset."))
-                    }
-                    .accessibilityElement()
-                    .accessibilityLabel(lang.t("文件列表宽度", "File list width"))
-                    .accessibilityAdjustableAction { direction in
-                        resize(direction == .increment ? 20 : -20)
-                    }
-                    .zIndex(1)
-                preview().frame(maxWidth: .infinity)
-            }
-        } else {
-            HSplitView {
-                files().frame(minWidth: minimum, idealWidth: 300, maxWidth: 480)
-                preview()
-            }
+        let maximum = max(minimum, min(480, width - WorkspaceLayoutMetrics.historyDetailRightMinWidth - 1))
+        let current = min(maximum, max(minimum, detailListWidth ?? (width * 0.32).rounded()))
+        let resize: (CGFloat) -> Void = { delta in
+            detailListWidth = min(maximum, max(minimum, current + delta))
+        }
+        HStack(spacing: 0) {
+            files().frame(width: current)
+            Divider()
+                .overlay {
+                    HorizontalResizeHandle(onDrag: resize, onEnd: resize, onReset: { detailListWidth = nil })
+                        .frame(width: 12)
+                        .help(lang.t("拖动调整文件列表宽度，双击复原", "Drag to resize the file list. Double-click to reset."))
+                }
+                .accessibilityElement()
+                .accessibilityLabel(lang.t("文件列表宽度", "File list width"))
+                .accessibilityAdjustableAction { direction in
+                    resize(direction == .increment ? 20 : -20)
+                }
+                .zIndex(1)
+            preview().frame(maxWidth: .infinity)
         }
     }
 
@@ -769,7 +749,7 @@ struct HistoryView: View {
                 }
             }
             .workspacePanel(padding: 12)
-            .padding(.trailing, glass ? splitInset : 0)
+            .padding(.trailing, splitInset)
         } preview: {
             // Right: Conflict Resolver or Diff
             if model.isSelectingUncommittedInHistory, let file = model.selectedFile {
@@ -891,7 +871,6 @@ struct HistoryView: View {
                         }
                     ),
                     label: { $0.title(in: lang) },
-                    icon: { $0.icon },
                     fullWidth: true,
                     compact: true
                 )
@@ -964,10 +943,11 @@ struct HistoryView: View {
 
             // Quick single-line commit bar right inside History
             HStack(spacing: 7) {
+                let selectedCount = isChangeListMode ? model.selectedFilesForChangeListCommit.count : 0
                 let placeholder = isChangeListMode
                     ? lang.t(
-                        "快捷提交摘要（已选 \(model.selectedFilesForChangeListCommit.count) 个文件）...",
-                        "Quick commit summary (\(model.selectedFilesForChangeListCommit.count) selected)..."
+                        "快捷提交摘要（已选 \(selectedCount) 个文件）...",
+                        "Quick commit summary (\(selectedCount) selected)..."
                     )
                     : lang.t("快捷提交摘要...", "Quick commit summary...")
                 TextField(placeholder, text: $model.commitSummary)
@@ -989,7 +969,7 @@ struct HistoryView: View {
                 Button(lang.t("提交", "Commit")) {
                     Task { await model.submitCommit() }
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: model.repository.accentIndex, size: .compact))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .compact))
                 .disabled(!model.canCommit)
             }
         }
@@ -1009,7 +989,9 @@ struct HistoryView: View {
             }
         }()
 
-        return VStack(alignment: .leading, spacing: 2) {
+        // The outer lazy stack only defers whole sections. A single visible
+        // changelist can contain thousands of draggable files and menus.
+        return LazyVStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
                 Button {
                     withAnimation(.easeOut(duration: 0.14)) {
@@ -1133,6 +1115,7 @@ struct HistoryView: View {
             .padding(.vertical, 3.5)
 
             if !list.isCollapsed {
+                let otherLists = model.changeListState.lists.filter { $0.id != list.id }
                 if section.allActiveFiles.isEmpty {
                     let emptyText: String = {
                         if list.isExcludedFromCommit && section.rememberedCleanCount > 0 {
@@ -1156,13 +1139,14 @@ struct HistoryView: View {
                                 accent: accent,
                                 isProtected: list.isExcludedFromCommit,
                                 showCheckbox: true,
-                                otherLists: model.changeListState.lists.filter { $0.id != list.id }
+                                otherLists: otherLists
                             )
                         } else if let file = row.change {
                             inlineChangeListFileRow(
                                 file,
                                 in: list,
                                 accent: accent,
+                                otherLists: otherLists,
                                 indent: CGFloat(row.depth * 13),
                                 showDirectory: false
                             )
@@ -1170,7 +1154,7 @@ struct HistoryView: View {
                     }
                 } else {
                     ForEach(section.allActiveFiles) { file in
-                        inlineChangeListFileRow(file, in: list, accent: accent)
+                        inlineChangeListFileRow(file, in: list, accent: accent, otherLists: otherLists)
                     }
                 }
             }
@@ -1211,12 +1195,12 @@ struct HistoryView: View {
         _ file: GitFileChange,
         in list: ChangeList,
         accent: Color,
+        otherLists: [ChangeList],
         indent: CGFloat = 0,
         showDirectory: Bool = true
     ) -> some View {
         let isSelected = model.selectedFile?.path == file.path
         let isChecked = !list.isExcludedFromCommit && model.selectedCommitPaths.contains(file.path)
-        let otherLists = model.changeListState.lists.filter { $0.id != list.id }
         let kind: GitChangeKind = {
             if file.isConflicted { return .unmerged }
             if file.isUntracked { return .untracked }
@@ -1325,7 +1309,7 @@ struct HistoryView: View {
             }
         }()
 
-        return VStack(alignment: .leading, spacing: 2) {
+        return LazyVStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
                 Button {
                     withAnimation(.easeOut(duration: 0.14)) {
@@ -1371,6 +1355,7 @@ struct HistoryView: View {
             .padding(.vertical, 3.5)
 
             if !model.isUnversionedCollapsed {
+                let otherLists = model.changeListState.lists.filter { !$0.isDefault }
                 if model.allUnversionedFiles.isEmpty {
                     Text(lang.t("拖入未跟踪文件", "Drop untracked files here"))
                         .font(.system(size: 10.5))
@@ -1385,12 +1370,13 @@ struct HistoryView: View {
                                 accent: accent,
                                 isProtected: false,
                                 showCheckbox: true,
-                                otherLists: model.changeListState.lists.filter { !$0.isDefault }
+                                otherLists: otherLists
                             )
                         } else if let file = row.change {
                             inlineUnversionedFileRow(
                                 file,
                                 accent: accent,
+                                otherLists: otherLists,
                                 indent: CGFloat(row.depth * 13),
                                 showDirectory: false
                             )
@@ -1398,7 +1384,7 @@ struct HistoryView: View {
                     }
                 } else {
                     ForEach(model.allUnversionedFiles) { file in
-                        inlineUnversionedFileRow(file, accent: accent)
+                        inlineUnversionedFileRow(file, accent: accent, otherLists: otherLists)
                     }
                 }
             }
@@ -1433,7 +1419,7 @@ struct HistoryView: View {
         showCheckbox: Bool,
         otherLists: [ChangeList]
     ) -> some View {
-        let dirCheckState = model.checkState(forFilePaths: row.descendantFilePaths, isProtected: isProtected)
+        let dirCheckState = showCheckbox ? model.checkState(forFilePaths: row.descendantFilePaths, isProtected: isProtected) : .none
         let dirCheckSymbol: String = {
             switch dirCheckState {
             case .all: return "checkmark.square.fill"
@@ -1533,6 +1519,7 @@ struct HistoryView: View {
     private func inlineUnversionedFileRow(
         _ file: GitFileChange,
         accent: Color,
+        otherLists: [ChangeList],
         indent: CGFloat = 0,
         showDirectory: Bool = true
     ) -> some View {
@@ -1593,7 +1580,7 @@ struct HistoryView: View {
                 Label(lang.t("加入版本控制并移入「更改」", "Add to Version Control (Move to Changes)"), systemImage: "plus.circle")
             }
             Menu(lang.t("移动到变更列表", "Move to Changelist")) {
-                ForEach(model.changeListState.lists.filter { !$0.isDefault }) { target in
+                ForEach(otherLists) { target in
                     Button {
                         model.moveFiles([file.path], to: target.id)
                     } label: {
@@ -1603,7 +1590,7 @@ struct HistoryView: View {
                         )
                     }
                 }
-                if model.changeListState.lists.contains(where: { !$0.isDefault }) {
+                if !otherLists.isEmpty {
                     Divider()
                 }
                 Button {
@@ -1696,9 +1683,7 @@ private struct HistoryFileRowStyle: ViewModifier {
 }
 
 private struct HistoryCommitRowHoverWrapper<Content: View>: View {
-    @Environment(\.isGlassUI) private var glass
     let isSelected: Bool
-    let accentColor: Color
     @ViewBuilder let content: Content
 
     @Environment(\.colorScheme) private var scheme
@@ -1708,7 +1693,7 @@ private struct HistoryCommitRowHoverWrapper<Content: View>: View {
         content
             .background(
                 isSelected
-                    ? (glass ? GlassPalette(scheme: scheme).selection : accentColor.opacity(0.14))
+                    ? GlassPalette(scheme: scheme).selection
                     : (isHovered ? GitXTheme.subtleFill(scheme: scheme).opacity(0.7) : Color.clear)
             )
             .actionPointer()

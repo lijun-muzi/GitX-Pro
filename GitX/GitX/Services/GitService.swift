@@ -948,10 +948,8 @@ enum GitService {
         let format = "%(refname:short)\(sep)%(refname)\(sep)%(HEAD)\(sep)%(upstream:short)\(sep)%(upstream:track)\(sep)%(objectname:short)\(sep)%(contents:subject)\(sep)%(committerdate:unix)"
         let result = try await GitRunner.shared.run(
             args: ["for-each-ref", "--format=\(format)", "refs/heads", "refs/remotes"],
-            in: path,
-            allowFailure: true
+            in: path
         )
-        guard result.succeeded else { return [] }
 
         var list: [GitBranch] = []
         for line in result.stdout.split(separator: "\n") {
@@ -1112,10 +1110,8 @@ enum GitService {
         let format = "%(refname:short)\(sep)%(objectname:short)\(sep)%(contents:subject)\(sep)%(creatordate:unix)"
         let result = try await GitRunner.shared.run(
             args: ["for-each-ref", "--sort=-creatordate", "--format=\(format)", "refs/tags"],
-            in: path,
-            allowFailure: true
+            in: path
         )
-        guard result.succeeded else { return [] }
         return result.stdout.split(separator: "\n").compactMap { line in
             let fields = line.split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
             guard fields.count >= 4 else { return nil }
@@ -1155,10 +1151,8 @@ enum GitService {
     static func stashes(at path: String) async throws -> [GitStash] {
         let result = try await GitRunner.shared.run(
             args: ["stash", "list", "--format=%gd%x1f%gs%x1f%ct"],
-            in: path,
-            allowFailure: true
+            in: path
         )
-        guard result.succeeded else { return [] }
         return result.stdout.split(separator: "\n").enumerated().compactMap { index, line in
             let fields = line.split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
             guard fields.count >= 3 else { return nil }
@@ -1225,8 +1219,7 @@ enum GitService {
     // MARK: - Remotes & Local Config
 
     static func remotes(at path: String) async throws -> [GitRemote] {
-        let result = try await GitRunner.shared.run(args: ["remote", "-v"], in: path, allowFailure: true)
-        guard result.succeeded else { return [] }
+        let result = try await GitRunner.shared.run(args: ["remote", "-v"], in: path)
         var map: [String: (fetch: String, push: String)] = [:]
         for line in result.stdout.split(separator: "\n") {
             let parts = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).map(String.init)

@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 
 struct SettingsView: View {
-    @Environment(\.isGlassUI) private var glass
     @Environment(AppStore.self) private var store
     @Environment(\.appLanguage) private var lang
     @Environment(\.colorScheme) private var scheme
@@ -38,13 +37,9 @@ struct SettingsView: View {
         }
     }
 
-    private var accentIndex: Int {
-        selectedTab == .general ? 1 : 5
-    }
-
     var body: some View {
         ZStack {
-            AppWindowBackground(style: store.settings.backgroundStyle, accentIndex: accentIndex)
+            AppWindowBackground(style: store.settings.backgroundStyle)
 
             VStack(spacing: 0) {
                 // Custom Header Bar aligned cleanly beside macOS traffic lights
@@ -52,9 +47,8 @@ struct SettingsView: View {
                     HStack(spacing: 8) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(glass ? AnyShapeStyle(GlassPalette.primaryButton) : AnyShapeStyle(GitXTheme.accentGradient(for: accentIndex)))
+                                .fill(GlassPalette.primaryButton)
                                 .frame(width: 24, height: 24)
-                                .shadow(color: glass ? .clear : GitXTheme.accentColor(for: accentIndex).opacity(0.32), radius: 5, x: 0, y: 2)
                             Image(systemName: selectedTab.icon)
                                 .font(.system(size: 11.5, weight: .bold))
                                 .foregroundStyle(.white)
@@ -69,8 +63,7 @@ struct SettingsView: View {
                     GlassPillSegmentedControl(
                         options: SettingsTab.allCases,
                         selection: $selectedTab,
-                        label: { $0.title(in: lang) },
-                        icon: { $0.icon }
+                        label: { $0.title(in: lang) }
                     )
                     .fixedSize()
                 }
@@ -178,8 +171,7 @@ struct SettingsView: View {
                                 }
                             }
                         ),
-                        label: { $0.label(in: lang) },
-                        icon: { themeIcon(for: $0) }
+                        label: { $0.label(in: lang) }
                     )
                     .fixedSize()
                 }
@@ -237,8 +229,7 @@ struct SettingsView: View {
                                 }
                             }
                         ),
-                        label: { $0.title(in: lang) },
-                        icon: { $0.icon }
+                        label: { $0.title(in: lang) }
                     )
                     .fixedSize()
                 }
@@ -267,7 +258,7 @@ struct SettingsView: View {
                         }
                 }
             }
-            .glassCard(cornerRadius: 18, padding: 16)
+            .glassCard()
 
             // Card 2: Git Environment
             VStack(alignment: .leading, spacing: 14) {
@@ -324,7 +315,7 @@ struct SettingsView: View {
                         .background(GitXTheme.subtleFill(scheme: scheme), in: Capsule(style: .continuous))
                 }
             }
-            .glassCard(cornerRadius: 18, padding: 16)
+            .glassCard()
 
             // Card 3: Software Updates
             softwareUpdatesCard
@@ -375,7 +366,7 @@ struct SettingsView: View {
                             systemImage: "sparkles"
                         )
                     }
-                    .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 0, size: .regular))
+                    .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 } else {
                     Button {
                         Task {
@@ -451,7 +442,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .glassCard(cornerRadius: 18, padding: 16)
+        .glassCard()
     }
 
     @ViewBuilder
@@ -597,7 +588,7 @@ struct SettingsView: View {
                             Text(isTestingAI ? lang.t("测试中...", "Testing...") : lang.t("测试连接", "Test Connection"))
                         }
                     }
-                    .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 5, size: .regular))
+                    .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                     .disabled(isTestingAI)
 
                     if let testResultText {
@@ -612,7 +603,7 @@ struct SettingsView: View {
                     Spacer()
                 }
             }
-            .glassCard(cornerRadius: 18, padding: 16)
+            .glassCard()
 
             // Card 2: System Prompt
             VStack(alignment: .leading, spacing: 12) {
@@ -646,7 +637,7 @@ struct SettingsView: View {
                         store.saveSettings()
                     }
             }
-            .glassCard(cornerRadius: 18, padding: 16)
+            .glassCard()
         }
     }
 
@@ -656,14 +647,6 @@ struct SettingsView: View {
         Rectangle()
             .fill(GitXTheme.cardBorder(scheme: scheme))
             .frame(height: 1)
-    }
-
-    private func themeIcon(for mode: AppThemeMode) -> String {
-        switch mode {
-        case .light: return "sun.max.fill"
-        case .dark: return "moon.fill"
-        case .system: return "circle.lefthalf.filled"
-        }
     }
 
     private func presetShortLabel(_ preset: AIProviderPreset) -> String {
@@ -744,16 +727,10 @@ private struct GlassTransparencyRow: View {
     @Environment(AppStore.self) private var store
     @Environment(\.appLanguage) private var lang
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.isGlassUI) private var glass
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var adjusting = false
 
-    private var enabled: Bool { glass && !reduceTransparency }
-
     private var detail: String {
-        if !glass {
-            return lang.t("在「导航 → 界面样式」切换至 Liquid Glass 新版后可调节。", "Choose Liquid Glass in Navigate → Interface Style to adjust this setting.")
-        }
         if reduceTransparency {
             return lang.t("系统已开启「减少透明度」，当前使用不透明背景。", "Reduce Transparency is on in macOS. Backgrounds are currently opaque.")
         }
@@ -768,7 +745,7 @@ private struct GlassTransparencyRow: View {
                 Text(title).font(.system(size: 13, weight: .medium))
                 Text(verbatim: percent)
                     .font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                    .foregroundStyle(enabled ? GlassPalette(scheme: scheme).accent : Color.secondary)
+                    .foregroundStyle(reduceTransparency ? Color.secondary : GlassPalette(scheme: scheme).accent)
                     .accessibilityHidden(true)
                 Spacer()
                 Button(lang.t("恢复默认", "Reset to Default")) {
@@ -776,7 +753,7 @@ private struct GlassTransparencyRow: View {
                 }
                 .buttonStyle(.link)
                 .font(.system(size: 11))
-                .disabled(!enabled || store.glassTransparency == GlassTransparency.standard)
+                .disabled(reduceTransparency || store.glassTransparency == GlassTransparency.standard)
             }
             HStack(spacing: 10) {
                 Text(lang.t("柔和", "Soft"))
@@ -797,14 +774,14 @@ private struct GlassTransparencyRow: View {
                     .foregroundStyle(.secondary)
             }
             .font(.system(size: 11))
-            .disabled(!enabled)
+            .disabled(reduceTransparency)
             Text(detail)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .onChange(of: enabled) { _, isEnabled in
-            if !isEnabled { finishEditing() }
+        .onChange(of: reduceTransparency) { _, reduced in
+            if reduced { finishEditing() }
         }
         .onDisappear { finishEditing() }
     }

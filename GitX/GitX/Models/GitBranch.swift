@@ -97,11 +97,15 @@ struct RefDrawerResults {
     init(query: String, branches: [GitBranch], worktrees: [GitWorktree], stashes: [GitStash], tags: [GitTag]) {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         func matches(_ value: String) -> Bool { term.isEmpty || value.localizedCaseInsensitiveContains(term) }
-        let results = branches.filter { matches($0.name) }
-        local = results.filter { !$0.isRemote }
-        remote = results.filter(\.isRemote)
-        self.worktrees = worktrees.filter { matches($0.branch ?? "") || matches($0.path) || matches($0.headHash) }
-        self.stashes = stashes.filter { matches($0.ref) || matches($0.message) }
-        self.tags = tags.filter { matches($0.name) }
+        var local: [GitBranch] = []
+        var remote: [GitBranch] = []
+        for branch in branches where matches(branch.name) {
+            if branch.isRemote { remote.append(branch) } else { local.append(branch) }
+        }
+        self.local = local
+        self.remote = remote
+        self.worktrees = term.isEmpty ? worktrees : worktrees.filter { matches($0.branch ?? "") || matches($0.path) || matches($0.headHash) }
+        self.stashes = term.isEmpty ? stashes : stashes.filter { matches($0.ref) || matches($0.message) }
+        self.tags = term.isEmpty ? tags : tags.filter { matches($0.name) }
     }
 }

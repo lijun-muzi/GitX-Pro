@@ -2,9 +2,8 @@ import AppKit
 import SwiftUI
 
 struct BranchesStashesView: View {
-    @Environment(\.isGlassUI) private var glass
     private var repositoryAccent: Color {
-        glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: model.repository.accentIndex)
+        GlassPalette(scheme: scheme).accent
     }
     @Bindable var model: RepositoryWorkspaceModel
     @Environment(AppStore.self) private var store
@@ -57,7 +56,7 @@ struct BranchesStashesView: View {
                         } label: {
                             Label(lang.t("新建分支", "New Branch"), systemImage: "plus")
                         }
-                        .buttonStyle(GlassPrimaryButtonStyle(accentIndex: model.repository.accentIndex, size: isCompact ? .compact : .regular))
+                        .buttonStyle(GlassPrimaryButtonStyle(size: isCompact ? .compact : .regular))
 
                     case .stashes:
                         Button {
@@ -65,7 +64,7 @@ struct BranchesStashesView: View {
                         } label: {
                             Label(lang.t("新建贮藏", "New Stash"), systemImage: "archivebox.fill")
                         }
-                        .buttonStyle(GlassPrimaryButtonStyle(accentIndex: model.repository.accentIndex, size: isCompact ? .compact : .regular))
+                        .buttonStyle(GlassPrimaryButtonStyle(size: isCompact ? .compact : .regular))
 
                     case .tags:
                         Button {
@@ -74,7 +73,7 @@ struct BranchesStashesView: View {
                         } label: {
                             Label(lang.t("新建标签", "New Tag"), systemImage: "tag.fill")
                         }
-                        .buttonStyle(GlassPrimaryButtonStyle(accentIndex: model.repository.accentIndex, size: isCompact ? .compact : .regular))
+                        .buttonStyle(GlassPrimaryButtonStyle(size: isCompact ? .compact : .regular))
 
                     case .worktrees:
                         Button {
@@ -94,7 +93,7 @@ struct BranchesStashesView: View {
                         } label: {
                             Label(lang.t("新建工作树", "New Worktree"), systemImage: "plus.rectangle.on.folder")
                         }
-                        .buttonStyle(GlassPrimaryButtonStyle(accentIndex: model.repository.accentIndex, size: isCompact ? .compact : .regular))
+                        .buttonStyle(GlassPrimaryButtonStyle(size: isCompact ? .compact : .regular))
 
                     case .remotes:
                         Button {
@@ -132,35 +131,38 @@ struct BranchesStashesView: View {
     }
 
     private var branchesContent: some View {
-        SlimScrollView {
+        // Each accessor filters the full ref list. Reuse one snapshot for the
+        // section headers, rows and worktree actions, including offscreen rows.
+        let local = model.localBranches
+        let remote = model.remoteBranches
+        let worktrees = model.worktreeByBranch
+        return SlimScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(lang.t("本地分支 (\(model.localBranches.count))", "Local Branches (\(model.localBranches.count))"))
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    Text(lang.t("本地分支 (\(local.count))", "Local Branches (\(local.count))"))
                         .font(.system(size: 13.5, weight: .semibold))
-                    ForEach(model.localBranches) { branch in
-                        branchRow(branch)
+                    ForEach(local) { branch in
+                        branchRow(branch, occupied: branch.isCurrent ? nil : worktrees[branch.shortName])
                     }
                 }
-                .glassCard(cornerRadius: 18, padding: 14)
+                .glassCard(padding: 14)
 
-                if !model.remoteBranches.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(lang.t("远程分支 (\(model.remoteBranches.count))", "Remote Branches (\(model.remoteBranches.count))"))
+                if !remote.isEmpty {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        Text(lang.t("远程分支 (\(remote.count))", "Remote Branches (\(remote.count))"))
                             .font(.system(size: 13.5, weight: .semibold))
-                        ForEach(model.remoteBranches) { branch in
+                        ForEach(remote) { branch in
                             branchRow(branch)
                         }
                     }
-                    .glassCard(cornerRadius: 18, padding: 14)
+                    .glassCard(padding: 14)
                 }
             }
         }
     }
 
-    private func branchRow(_ branch: GitBranch) -> some View {
-        let occupied = (!branch.isRemote && !branch.isCurrent) ? model.worktreeByBranch[branch.shortName] : nil
-
-        return HoverableListSurface(isHighlighted: branch.isCurrent, cornerRadius: 11) {
+    private func branchRow(_ branch: GitBranch, occupied: GitWorktree? = nil) -> some View {
+        HoverableListSurface(isHighlighted: branch.isCurrent, cornerRadius: 11) {
             HStack(spacing: 10) {
                 Image(systemName: branch.isRemote ? "cloud" : (branch.isCurrent ? "checkmark.circle.fill" : "arrow.triangle.branch"))
                     .font(.system(size: 13.5))
@@ -294,7 +296,7 @@ struct BranchesStashesView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     SlimScrollView {
-                        VStack(spacing: 8) {
+                        LazyVStack(spacing: 8) {
                             ForEach(model.stashes) { stash in
                                 let isSelected = model.selectedStash?.ref == stash.ref
                                 HoverableListSurface(
@@ -319,7 +321,7 @@ struct BranchesStashesView: View {
                                             Button(lang.t("应用", "Apply")) { Task { await model.applyStash(stash) } }
                                                 .buttonStyle(GlassSecondaryButtonStyle(size: .compact))
                                             Button(lang.t("弹出", "Pop")) { Task { await model.popStash(stash) } }
-                                                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: model.repository.accentIndex, size: .compact))
+                                                .buttonStyle(GlassPrimaryButtonStyle(size: .compact))
                                             Spacer()
                                             GlassCircleIconButton(
                                                 symbol: "trash",
@@ -354,11 +356,18 @@ struct BranchesStashesView: View {
             .padding(.leading, 8)
             .frame(minWidth: WorkspaceLayoutMetrics.branchesRightMinWidth)
         }
+        .onChange(of: model.stashes, initial: true) { _, _ in
+            // Only read a stash patch when its preview is actually visible.
+            Task {
+                guard model.selectedStash == nil, let first = model.stashes.first else { return }
+                await model.selectStash(first)
+            }
+        }
     }
 
     private var tagsContent: some View {
         SlimScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            LazyVStack(alignment: .leading, spacing: 8) {
                 if model.tags.isEmpty {
                     Text(lang.t("暂无标签", "No tags yet"))
                         .font(.system(size: 12.5))
@@ -409,14 +418,14 @@ struct BranchesStashesView: View {
                     }
                 }
             }
-            .glassCard(cornerRadius: 18, padding: 14)
+            .glassCard(padding: 14)
         }
     }
 
     private var worktreesContent: some View {
         SlimScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                if sortedWorktrees.isEmpty {
+            LazyVStack(alignment: .leading, spacing: 8) {
+                if model.worktrees.isEmpty {
                     Text(lang.t("未检测到工作树记录", "No worktrees found"))
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
@@ -427,7 +436,7 @@ struct BranchesStashesView: View {
                     }
                 }
             }
-            .glassCard(cornerRadius: 18, padding: 14)
+            .glassCard(padding: 14)
         }
     }
 
@@ -688,7 +697,7 @@ struct BranchesStashesView: View {
 
     private var remotesContent: some View {
         SlimScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 if model.remotes.isEmpty {
                     Text(lang.t("尚未配置远程仓库", "No remotes configured"))
                         .font(.system(size: 12.5))
@@ -721,14 +730,14 @@ struct BranchesStashesView: View {
                                         store.showToast(lang.t("无法转换为网页地址", "Cannot convert to web URL"), isError: true)
                                     }
                                 }
-                                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 1, size: .compact))
+                                .buttonStyle(GlassPrimaryButtonStyle(size: .compact))
                             }
                             .padding(13)
                         }
                     }
                 }
             }
-            .glassCard(cornerRadius: 18, padding: 14)
+            .glassCard(padding: 14)
         }
     }
 }

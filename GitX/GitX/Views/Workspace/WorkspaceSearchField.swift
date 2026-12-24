@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct WorkspaceSearchField<Leading: View>: View {
-    @Environment(\.isGlassUI) private var glass
     @Environment(\.colorScheme) private var scheme
     @Binding var text: String
     let prompt: String
@@ -36,8 +35,8 @@ struct WorkspaceSearchField<Leading: View>: View {
         }
         .font(.system(size: 12))
         .padding(.horizontal, 9)
-        .frame(height: glass ? 31 : 29)
-        .background(glass ? GlassPalette(scheme: scheme).control.opacity(0.78) : Color(nsColor: .textBackgroundColor).opacity(0.78), in: RoundedRectangle(cornerRadius: 9))
+        .frame(height: 31)
+        .background(GlassPalette(scheme: scheme).control.opacity(0.78), in: RoundedRectangle(cornerRadius: 9))
         .overlay {
             RoundedRectangle(cornerRadius: 9)
                 .strokeBorder(focused ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: focused ? 2 : 0.5)

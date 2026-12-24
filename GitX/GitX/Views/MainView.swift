@@ -2,31 +2,29 @@ import AppKit
 import SwiftUI
 
 struct MainView: View {
-    @Environment(\.isGlassUI) private var glass
     let session: WindowSession
     @Environment(AppStore.self) private var store
     @Environment(\.openWindow) private var openWindow
     @Environment(\.appLanguage) private var lang
     @State private var sidebarWidth: CGFloat?
-    @State private var toolbarHeight: CGFloat = 52
+    @State private var titlebarHeight: CGFloat = 52
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var bindableStore = store
         @Bindable var bindableSession = session
         @Bindable var bindableUpdater = store.updater
-        let titlebarHeight: CGFloat = glass ? toolbarHeight : 48
         let isGlobal = session.selectedDestination == .dashboard || session.selectedDestination == .globalStats
 
         ZStack {
-            AppWindowBackground(style: store.settings.backgroundStyle, accentIndex: activeAccentIndex)
+            AppWindowBackground(style: store.settings.backgroundStyle)
 
             GeometryReader { windowGeo in
                 let totalWidth = max(1, windowGeo.size.width)
                 let totalHeight = max(1, windowGeo.size.height)
                 let effectiveSidebarWidth: CGFloat = session.isSidebarVisible
                     ? WorkspaceLayoutMetrics.effectiveSidebarWidth(
-                        preferredWidth: sidebarWidth ?? (glass ? 256 : 272),
+                        preferredWidth: sidebarWidth ?? 256,
                         windowWidth: totalWidth
                     )
                     : 0
@@ -44,7 +42,6 @@ struct MainView: View {
                                     onReset: { sidebarWidth = nil }
                                 )
                                 .frame(width: 10)
-                                .background { if !glass { Divider() } }
                                 .help(lang.t("拖动调整仓库栏宽度，双击复原", "Drag to resize the sidebar. Double-click to reset."))
                                 .offset(x: 5)
                             }
@@ -79,8 +76,7 @@ struct MainView: View {
                             }
                             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
 
-                            // OfferLoop-style floating glass dock only on global overview / stats views
-                            if isGlobal && (!glass || !session.isSidebarVisible) {
+                            if isGlobal && !session.isSidebarVisible {
                                 VStack {
                                     Spacer()
                                     FloatingGlassDock(selection: $bindableSession.selectedDestination) {
@@ -102,9 +98,9 @@ struct MainView: View {
                 }
                 .frame(width: totalWidth, height: totalHeight, alignment: .leading)
                 .overlay(alignment: .topLeading) {
-                    HStack(spacing: glass ? 6 : 8) {
+                    HStack(spacing: 6) {
                         GlassCircleIconButton(
-                            symbol: "sidebar.left", size: glass ? 28 : 30, iconSize: 12.5, useCardSurface: true,
+                            symbol: "sidebar.left", size: 28, iconSize: 12.5, useCardSurface: true,
                             help: session.isSidebarVisible
                                 ? lang.t("收起侧边栏 (⌘\\)", "Hide Sidebar (⌘\\)")
                                 : lang.t("展开侧边栏 (⌘\\)", "Show Sidebar (⌘\\)")
@@ -114,7 +110,7 @@ struct MainView: View {
                             }
                         }
                         GlassCircleIconButton(
-                            symbol: "gearshape", size: glass ? 28 : 30, iconSize: 12.5, useCardSurface: true,
+                            symbol: "gearshape", size: 28, iconSize: 12.5, useCardSurface: true,
                             help: lang.t("设置 (⌘,)", "Settings (⌘,)")
                         ) {
                             openWindow(id: "settings-window")
@@ -122,7 +118,7 @@ struct MainView: View {
                         }
                     }
                     .frame(height: titlebarHeight)
-                    .padding(.leading, glass ? 82 : 78)
+                    .padding(.leading, 82)
                 }
             }
             .ignoresSafeArea(edges: .top)
@@ -174,15 +170,13 @@ struct MainView: View {
         // Let AppKit inset the traffic lights for a unified toolbar. The interactive
         // controls stay in the shared tab row, including when the sidebar is hidden.
         .toolbar {
-            if glass {
-                ToolbarItem(placement: .principal) {
-                    Spacer().frame(width: 0, height: 0)
-                }
+            ToolbarItem(placement: .principal) {
+                Spacer().frame(width: 0, height: 0)
             }
         }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { height in
-            if glass, (44...60).contains(height) { toolbarHeight = height }
+            if (44...60).contains(height) { titlebarHeight = height }
         }
         .sheet(isPresented: session.isPrimary ? $bindableStore.showCloneSheet : .constant(false)) {
             CloneRepoSheet()
@@ -217,17 +211,6 @@ struct MainView: View {
     private func resizeSidebar(from base: CGFloat, by delta: CGFloat, in windowWidth: CGFloat) {
         let width = WorkspaceLayoutMetrics.effectiveSidebarWidth(preferredWidth: base + delta, windowWidth: windowWidth)
         if width != sidebarWidth { sidebarWidth = width }
-    }
-
-    private var activeAccentIndex: Int {
-        if case let .repository(id) = session.selectedDestination,
-           let repo = store.repositories.first(where: { $0.id == id }) {
-            return repo.accentIndex
-        }
-        if session.selectedDestination == .globalStats {
-            return 3
-        }
-        return 2
     }
 }
 

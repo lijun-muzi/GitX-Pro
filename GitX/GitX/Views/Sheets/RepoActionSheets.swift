@@ -11,9 +11,9 @@ struct NewGroupSheet: View {
     }
 
     var body: some View {
-        GlassSheetContainer(accentIndex: 6) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "folder.badge.plus", accentIndex: 6)
+                GlassSheetBadgeIcon(symbol: "folder.badge.plus")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(lang.t("新建仓库分组", "New Repository Group"))
                         .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -35,7 +35,7 @@ struct NewGroupSheet: View {
                         }
                 }
             }
-            .glassCard(cornerRadius: 16, padding: 16)
+            .glassCard()
         } footer: {
             HStack(spacing: 10) {
                 Spacer()
@@ -45,7 +45,7 @@ struct NewGroupSheet: View {
                 Button(lang.t("创建分组", "Create Group")) {
                     createIfValid()
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 6, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .disabled(trimmedName.isEmpty)
                 .keyboardShortcut(.defaultAction)
             }
@@ -75,9 +75,9 @@ struct CreateBranchSheet: View {
     var body: some View {
         let accentIndex = model.repository.accentIndex
 
-        GlassSheetContainer(accentIndex: accentIndex) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "arrow.triangle.branch", accentIndex: accentIndex)
+                GlassSheetBadgeIcon(symbol: "arrow.triangle.branch")
                 VStack(alignment: .leading, spacing: 3) {
                     Text(lang.t("新建分支", "New Branch"))
                         .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -126,7 +126,7 @@ struct CreateBranchSheet: View {
                         .tint(GitXTheme.accentColor(for: accentIndex))
                 }
             }
-            .glassCard(cornerRadius: 16, padding: 16)
+            .glassCard()
         } footer: {
             HStack(spacing: 10) {
                 Spacer()
@@ -136,7 +136,7 @@ struct CreateBranchSheet: View {
                 Button(lang.t("创建分支", "Create Branch")) {
                     submit()
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: accentIndex, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .disabled(trimmedBranchName.isEmpty)
                 .keyboardShortcut(.defaultAction)
             }
@@ -163,9 +163,9 @@ struct SaveStashSheet: View {
     @State private var includeUntracked = true
 
     var body: some View {
-        GlassSheetContainer(accentIndex: 5) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "archivebox.fill", accentIndex: 5)
+                GlassSheetBadgeIcon(symbol: "archivebox.fill")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(lang.t("保存贮藏 (Stash)", "Save Stash"))
                         .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -204,7 +204,7 @@ struct SaveStashSheet: View {
                         .tint(GitXTheme.accentColor(for: 5))
                 }
             }
-            .glassCard(cornerRadius: 16, padding: 16)
+            .glassCard()
         } footer: {
             HStack(spacing: 10) {
                 Spacer()
@@ -214,7 +214,7 @@ struct SaveStashSheet: View {
                 Button(lang.t("保存贮藏", "Save Stash")) {
                     submit()
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 5, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -242,9 +242,9 @@ struct CreateTagSheet: View {
     }
 
     var body: some View {
-        GlassSheetContainer(accentIndex: 2) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "tag.fill", accentIndex: 2)
+                GlassSheetBadgeIcon(symbol: "tag.fill")
                 VStack(alignment: .leading, spacing: 3) {
                     Text(lang.t("新建标签 (Tag)", "New Tag"))
                         .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -281,7 +281,7 @@ struct CreateTagSheet: View {
                         .glassInputField(minHeight: 36)
                 }
             }
-            .glassCard(cornerRadius: 16, padding: 16)
+            .glassCard()
         } footer: {
             HStack(spacing: 10) {
                 Spacer()
@@ -291,7 +291,7 @@ struct CreateTagSheet: View {
                 Button(lang.t("创建标签", "Create Tag")) {
                     submit()
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 2, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .disabled(trimmedTagName.isEmpty)
                 .keyboardShortcut(.defaultAction)
             }
@@ -322,13 +322,6 @@ struct RepoSettingsSheet: View {
 
         var id: String { rawValue }
 
-        var icon: String {
-            switch self {
-            case .identity: return "person.crop.circle.fill"
-            case .gitignore: return "eye.slash.fill"
-            }
-        }
-
         func title(in lang: AppLanguage) -> String {
             switch self {
             case .identity: return lang.t("身份与远端", "Identity & Remote")
@@ -356,11 +349,9 @@ struct RepoSettingsSheet: View {
         let liveRepo = store.repositories.first(where: { $0.id == model.repository.id }) ?? model.repository
         let accent = GitXTheme.accentColor(for: liveRepo.accentIndex)
 
-        GlassSheetContainer(accentIndex: liveRepo.accentIndex) {
+        GlassSheetContainer {
             HStack(spacing: 13) {
                 RepoAvatarBadge(
-                    name: liveRepo.name,
-                    accentIndex: liveRepo.accentIndex,
                     size: 44,
                     cornerRadius: 12,
                     imagePath: store.iconPath(for: liveRepo)
@@ -404,7 +395,6 @@ struct RepoSettingsSheet: View {
                     options: SectionTab.allCases,
                     selection: $selectedSection,
                     label: { $0.title(in: lang) },
-                    icon: { $0.icon },
                     fullWidth: true
                 )
 
@@ -447,7 +437,7 @@ struct RepoSettingsSheet: View {
                         }
                         .padding(.top, 2)
                     }
-                    .glassCard(cornerRadius: 16, padding: 16)
+                    .glassCard()
                     .transition(.opacity.combined(with: .offset(y: 4)))
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
@@ -473,7 +463,7 @@ struct RepoSettingsSheet: View {
                                     .strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
                             }
                     }
-                    .glassCard(cornerRadius: 16, padding: 14)
+                    .glassCard(padding: 14)
                     .transition(.opacity.combined(with: .offset(y: 4)))
                 }
             }
@@ -487,7 +477,7 @@ struct RepoSettingsSheet: View {
                 Button(lang.t("保存", "Save")) {
                     Task { await save() }
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: liveRepo.accentIndex, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .keyboardShortcut(.defaultAction)
             }
         }

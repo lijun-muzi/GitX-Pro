@@ -28,11 +28,10 @@ struct ChangeListSheet: View {
     }
 
     var body: some View {
-        GlassSheetContainer(accentIndex: accentIndex) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
                 GlassSheetBadgeIcon(
-                    symbol: excludeFromCommit ? "lock.doc.fill" : "list.bullet.rectangle.portrait.fill",
-                    accentIndex: accentIndex
+                    symbol: excludeFromCommit ? "lock.doc.fill" : "list.bullet.rectangle.portrait.fill"
                 )
                 VStack(alignment: .leading, spacing: 2) {
                     Text(isEditing ? lang.t("编辑变更列表", "Edit Changelist") : lang.t("新建变更列表", "New Changelist"))
@@ -187,7 +186,7 @@ struct ChangeListSheet: View {
                         .tint(Color(hex: 0xF29F3D))
                 }
             }
-            .glassCard(cornerRadius: 16, padding: 16)
+            .glassCard()
         } footer: {
             HStack(spacing: 10) {
                 Spacer()
@@ -201,7 +200,7 @@ struct ChangeListSheet: View {
                 Button(isEditing ? lang.t("保存修改", "Save Changes") : lang.t("创建列表", "Create List")) {
                     submit()
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: accentIndex, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .disabled(!canSubmit)
                 .keyboardShortcut(.defaultAction)
             }

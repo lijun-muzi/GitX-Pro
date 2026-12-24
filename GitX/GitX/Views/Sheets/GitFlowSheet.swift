@@ -53,9 +53,9 @@ struct GitFlowSheet: View {
     }
 
     var body: some View {
-        GlassSheetContainer(accentIndex: accent) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "point.3.connected.trianglepath.dotted", accentIndex: accent)
+                GlassSheetBadgeIcon(symbol: "point.3.connected.trianglepath.dotted")
                 VStack(alignment: .leading, spacing: 3) {
                     Text(loaded && saved == nil ? lang.t("初始化 Git Flow", "Initialize Git Flow") : "Git Flow")
                         .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -119,7 +119,7 @@ struct GitFlowSheet: View {
                         if page == .finish { confirming = true }
                         else { Task { await submit() } }
                     }
-                    .buttonStyle(GlassPrimaryButtonStyle(accentIndex: accent, size: .regular))
+                    .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canSubmit)
                 }
@@ -156,7 +156,7 @@ struct GitFlowSheet: View {
                 previewRow("arrow.triangle.branch", kind.base(in: saved), newName)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .glassCard(cornerRadius: 16, padding: 14)
+            .glassCard(padding: 14)
             if model.localBranches.contains(where: { $0.name == newName }) {
                 Text(lang.t("该本地分支已存在。", "This local branch already exists.")).foregroundStyle(.orange)
             } else {
@@ -219,7 +219,7 @@ struct GitFlowSheet: View {
                 }
             }
             .toggleStyle(.checkbox)
-            .glassCard(cornerRadius: 16, padding: 14)
+            .glassCard(padding: 14)
 
             if let selected {
                 VStack(alignment: .leading, spacing: 9) {
@@ -304,7 +304,7 @@ struct GitFlowSheet: View {
             field(lang.t("版本标签前缀", "Version tag prefix"), $config.versionTag,
                   placeholder: lang.t("可留空", "Optional"))
         }
-        .glassCard(cornerRadius: 16, padding: 14)
+        .glassCard(padding: 14)
 
         Text(lang.t(
             "仅保存到本仓库，不切换分支。缺少的分支优先从同名 origin 分支创建，否则生产分支基于当前提交，开发分支基于生产分支。",

@@ -86,11 +86,7 @@ final class AppStore {
         let catalog = persistence.loadCatalog()
         self.groups = catalog.groups.sorted { $0.sortOrder < $1.sortOrder }
         self.repositories = catalog.repositories
-        var loadedSettings = persistence.loadSettings()
-        // A catalog may exist even if the user never saved a preference.
-        if !persistence.hasSavedSettings && !catalog.repositories.isEmpty {
-            loadedSettings.interfaceStyle = .classic
-        }
+        let loadedSettings = persistence.loadSettings()
         self.settings = loadedSettings
         L10n.current = loadedSettings.language
 
@@ -610,13 +606,6 @@ final class AppStore {
 
     // MARK: - Theme & Appearance
 
-    func setInterfaceStyle(_ style: InterfaceStyle) {
-        guard settings.interfaceStyle != style else { return }
-        finishGlassTransparencyPreview()
-        settings.interfaceStyle = style
-        persistence.saveSettings(settings)
-    }
-
     func setBackgroundStyle(_ style: AppBackgroundStyle) {
         guard settings.backgroundStyle != style else { return }
         settings.backgroundStyle = style
@@ -792,7 +781,7 @@ final class AppStore {
             if settings.autoRefreshEnabled {
                 model.startWatchingIfNeeded()
             } else {
-                model.stopWatching()
+                model.stopFileWatcher()
             }
         }
     }
@@ -816,7 +805,6 @@ final class AppStore {
     // MARK: - Bootstrap & Refresh
 
     func bootstrap() async {
-        if !persistence.hasSavedSettings { persistence.saveSettings(settings) }
         applyAppearance()
         await refreshAllStatuses()
         if !topLevelRepositories.isEmpty && globalStats == nil {

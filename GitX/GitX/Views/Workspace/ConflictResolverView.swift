@@ -231,7 +231,7 @@ struct ConflictResolverView: View {
                 Button(lang.t("标记为已解决并暂存", "Mark Resolved & Stage")) {
                     Task { await model.markConflictedFileResolved(file) }
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 3, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .disabled(model.isBusy)
             }
         }
@@ -649,7 +649,7 @@ struct ConflictResolverView: View {
                     peekOriginalBlockIds.remove(block.id)
                     editingBlockId = nil
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 1, size: .compact))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .compact))
                 .disabled(hasMarkers)
             }
         }
@@ -718,7 +718,7 @@ struct ConflictResolverView: View {
             } label: {
                 Label(lang.t("保存并标记已解决", "Save & Mark Resolved"), systemImage: "checkmark")
             }
-            .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 3, size: .regular))
+            .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
             .disabled(!parsed.allResolved || editingBlockId != nil || model.isBusy)
         }
         .padding(.horizontal, 14)

@@ -55,8 +55,6 @@ final class RepoStorePersistence: Sendable {
         }
     }
 
-    var hasSavedSettings: Bool { FileManager.default.fileExists(atPath: settingsURL.path) }
-
     func loadSettings() -> AppSettings {
         guard let data = try? Data(contentsOf: settingsURL) else {
             return AppSettings()

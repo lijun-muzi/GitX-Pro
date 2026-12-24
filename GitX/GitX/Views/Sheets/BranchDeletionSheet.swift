@@ -17,7 +17,7 @@ struct BranchDeletionSheet: View {
     }
 
     var body: some View {
-        GlassSheetContainer(accentIndex: model.repository.accentIndex) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 27))
@@ -46,7 +46,7 @@ struct BranchDeletionSheet: View {
                         }
                     }
                     .frame(height: min(200, CGFloat(plan.names.count * 28 + 12)))
-                    .glassCard(cornerRadius: 12, padding: 12)
+                    .glassCard(padding: 12)
                 } else if let name = plan.names.first {
                     VStack(alignment: .leading, spacing: 10) {
                         branchLabel(name, remote: false)
@@ -55,7 +55,7 @@ struct BranchDeletionSheet: View {
                             branchLabel(remote, remote: true)
                         }
                     }
-                    .glassCard(cornerRadius: 12, padding: 12)
+                    .glassCard(padding: 12)
                     if plan.remoteName != nil {
                         Picker(lang.t("删除范围", "Deletion scope"), selection: $scope) {
                             Text(lang.t("仅删除本地分支", "Delete the local branch only"))

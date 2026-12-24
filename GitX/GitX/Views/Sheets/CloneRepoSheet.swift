@@ -13,9 +13,9 @@ struct CloneRepoSheet: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        GlassSheetContainer(accentIndex: 1) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "arrow.down.circle.fill", accentIndex: 1)
+                GlassSheetBadgeIcon(symbol: "arrow.down.circle.fill")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(lang.t("从 URL 克隆仓库", "Clone Repository from URL"))
                         .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -68,7 +68,7 @@ struct CloneRepoSheet: View {
                             .glassInputField(minHeight: 36)
                     }
                 }
-                .glassCard(cornerRadius: 16, padding: 16)
+                .glassCard()
 
                 if let errorMessage {
                     HStack(spacing: 8) {
@@ -118,7 +118,7 @@ struct CloneRepoSheet: View {
                         Text(isCloning ? lang.t("正在克隆...", "Cloning...") : lang.t("开始克隆", "Clone"))
                     }
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 1, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isCloning)
                 .keyboardShortcut(.defaultAction)
             }

@@ -16,9 +16,9 @@ struct SourcetreeImportSheet: View {
     }
 
     var body: some View {
-        GlassSheetContainer(accentIndex: 5) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "square.and.arrow.down.on.square.fill", accentIndex: 5)
+                GlassSheetBadgeIcon(symbol: "square.and.arrow.down.on.square.fill")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(lang.t("从 Sourcetree 一键导入", "Import from Sourcetree"))
                         .font(.system(size: 16.5, weight: .bold, design: .rounded))
@@ -40,7 +40,7 @@ struct SourcetreeImportSheet: View {
                         .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .glassCard(cornerRadius: 16, padding: 20)
+                .glassCard(padding: 20)
             } else if isLoading {
                 VStack(spacing: 10) {
                     ProgressView()
@@ -49,7 +49,7 @@ struct SourcetreeImportSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .glassCard(cornerRadius: 16, padding: 20)
+                .glassCard(padding: 20)
             } else if items.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "tray")
@@ -60,7 +60,7 @@ struct SourcetreeImportSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .glassCard(cornerRadius: 16, padding: 20)
+                .glassCard(padding: 20)
             } else {
                 let existing = existingPaths
                 VStack(alignment: .leading, spacing: 12) {
@@ -68,8 +68,7 @@ struct SourcetreeImportSheet: View {
                         GlassFilterTogglePill(
                             title: lang.t("显示并允许勾选已失效路径", "Show missing paths"),
                             icon: "exclamationmark.triangle",
-                            isOn: $includeMissing,
-                            tint: Color(hex: 0xF59E0B)
+                            isOn: $includeMissing
                         )
                         Spacer()
                         StatusBadgePill(
@@ -105,7 +104,7 @@ struct SourcetreeImportSheet: View {
                             }
                         }
                     }
-                    .glassCard(cornerRadius: 16, padding: 8)
+                    .glassCard(padding: 8)
                 }
             }
         } footer: {
@@ -121,7 +120,7 @@ struct SourcetreeImportSheet: View {
                         dismiss()
                     }
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 5, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .disabled(selectedPaths.isEmpty)
             }
         }

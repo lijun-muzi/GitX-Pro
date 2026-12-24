@@ -8,10 +8,8 @@ struct NavigationLens: Equatable {
     let frame: CGRect
     let strength: CGFloat
 
-    // Convert angular frequency and damping ratio to stiffness and damping at unit mass.
     static let slide = Animation.interpolatingSpring(stiffness: 196, damping: 21)
-    static let follow = Animation.interpolatingSpring(stiffness: 1600, damping: 79.92)
-    static let holdTime: TimeInterval = 0.1
+    static let tabMotion = Animation.timingCurve(0.18, 0.82, 0.24, 1, duration: 0.16)
 
     // Distance to the item's edge, not its centre. A long label must keep
     // its entire hit area even when the next item is much shorter.
@@ -63,9 +61,10 @@ extension View {
     }
 
     func navigationHighlight<Selection: Equatable>(
-        _ selection: Selection, in space: Namespace.ID, frame: CGRect?, press: CGRect? = nil
+        _ selection: Selection, in space: Namespace.ID, frame: CGRect?, press: CGRect? = nil,
+        scrubbing: Bool = false
     ) -> some View {
-        modifier(SelectionMotion(selection: selection, space: space, frame: frame, press: press))
+        modifier(SelectionMotion(selection: selection, space: space, frame: frame, press: press, scrubbing: scrubbing))
     }
 
     // Apply to pure SwiftUI artwork only. Buttons, drag sources and accessibility
@@ -77,7 +76,6 @@ extension View {
 
 private struct GlassTrack: ViewModifier {
     let visible: Bool
-    @Environment(\.isGlassUI) private var glass
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.navigationTransparency) private var amount
@@ -85,9 +83,9 @@ private struct GlassTrack: ViewModifier {
     func body(content: Content) -> some View {
         let palette = GlassPalette(scheme: scheme)
         content
-            .padding(glass ? 4 : 0)
+            .padding(4)
             .background {
-                if glass && visible {
+                if visible {
                     Capsule().fill(amount > 0 && contrast != .increased ? palette.segmentTrack : palette.control)
                 }
             }
@@ -99,27 +97,22 @@ private struct SelectionMotion<Selection: Equatable>: ViewModifier {
     let space: Namespace.ID
     let frame: CGRect?
     let press: CGRect?
+    let scrubbing: Bool
     @Environment(\.navigationTransparency) private var amount
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         let motion = !reduceMotion && amount > 0 && contrast != .increased
-        let touch = motion ? press : nil
-        let rect = touch ?? frame ?? .zero
-        let current = selection
-        let travel = motion && frame != nil
+        let rect = press ?? frame ?? .zero
+        let animation = motion && frame != nil && !scrubbing ? NavigationLens.tabMotion : nil
+        // One interruptible trip to the pressed item. Releasing at the same
+        // destination only settles the lens. Scrubbing tracks the pointer 1:1.
         content
             .coordinateSpace(name: space)
-            .keyframeAnimator(initialValue: CGFloat.zero, trigger: motion ? current : nil) { view, phase in
-                view.modifier(TravelingPill(rect: rect, lift: touch != nil ? 1 : (travel ? max(0, phase) : 0)))
-                    .animation(travel ? NavigationLens.slide : nil, value: current)
-                    .animation(motion ? (touch == nil ? NavigationLens.slide : NavigationLens.follow) : nil, value: touch)
-            } keyframes: { _ in
-                SpringKeyframe(1, duration: 0.22, spring: Spring(mass: 1, stiffness: 256, damping: 19.2))
-                CubicKeyframe(1, duration: 0.10)
-                SpringKeyframe(0, duration: 0.32, spring: Spring(mass: 1, stiffness: 256, damping: 19.2))
-            }
+            .modifier(TravelingPill(rect: rect, lift: motion && press != nil ? 1 : 0))
+            .animation(animation, value: selection)
+            .animation(animation, value: press)
     }
 }
 

@@ -5,25 +5,28 @@ private enum NavigationTransparencyKey: EnvironmentKey {
     static let defaultValue = 0.0
 }
 
-private enum GlassUIKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
 extension EnvironmentValues {
     var navigationTransparency: Double {
         get { self[NavigationTransparencyKey.self] }
         set { self[NavigationTransparencyKey.self] = newValue }
     }
-
-    var isGlassUI: Bool {
-        get { self[GlassUIKey.self] }
-        set { self[GlassUIKey.self] = newValue }
-    }
 }
 
 extension View {
-    func interfaceStyle(_ style: InterfaceStyle, transparency: Int = GlassTransparency.standard) -> some View {
-        modifier(InterfaceStyleModifier(style: style, transparency: transparency))
+    func glassInterface(transparency: Int = GlassTransparency.standard) -> some View {
+        modifier(GlassInterfaceModifier(transparency: transparency))
+    }
+
+    @ViewBuilder func glassControlGroup() -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 4) { self }
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 
     func actionPointer(_ style: PointerStyle = .link) -> some View {
@@ -31,20 +34,18 @@ extension View {
     }
 }
 
-private struct InterfaceStyleModifier: ViewModifier {
-    let style: InterfaceStyle
+private struct GlassInterfaceModifier: ViewModifier {
     let transparency: Int
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        let amount = GlassTransparency.fraction(transparency, style: style, reduceTransparency: reduceTransparency)
+        let amount = GlassTransparency.fraction(transparency, reduceTransparency: reduceTransparency)
         content
-            .environment(\.isGlassUI, style == .glass)
             .environment(\.navigationTransparency, amount)
             .containerBackground(amount > 0 ? Color.clear : Color(nsColor: .windowBackgroundColor), for: .window)
             .transaction { transaction in
-                if style == .glass && reduceMotion {
+                if reduceMotion {
                     transaction.animation = nil
                     transaction.disablesAnimations = true
                 }
@@ -54,11 +55,10 @@ private struct InterfaceStyleModifier: ViewModifier {
 
 private struct ActionPointer: ViewModifier {
     let style: PointerStyle
-    @Environment(\.isGlassUI) private var glass
     @Environment(\.isEnabled) private var enabled
 
     func body(content: Content) -> some View {
-        content.pointerStyle(glass && enabled ? style : nil)
+        content.pointerStyle(enabled ? style : nil)
     }
 }
 
@@ -100,30 +100,24 @@ private struct WindowMaterial: NSViewRepresentable {
 
 struct AppWindowBackground: View {
     let style: AppBackgroundStyle
-    let accentIndex: Int
-    @Environment(\.isGlassUI) private var glass
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.navigationTransparency) private var amount
 
     var body: some View {
         ZStack {
-            if !glass && style == .standard {
-                AmbientCanvasBackground(accentIndex: accentIndex)
-            } else {
-                let canvas = GlassPalette(scheme: scheme).canvas
-                if glass && amount > 0 { WindowMaterial() }
-                // Fade the window material continuously through the header and
-                // margins. Individual data and code panels own their solid fills.
-                LinearGradient(
-                    colors: [canvas.opacity(1 - amount), canvas],
-                    startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55)
-                )
-                if style == .softGradient {
-                    // Keep the tint independent of the glass transparency slider.
-                    wash(Color(hex: scheme == .dark ? 0x3A5F90 : 0x9DCBFF), from: .topLeading)
-                    wash(Color(hex: scheme == .dark ? 0x714269 : 0xF9B0D4), from: .topTrailing)
-                }
+            let canvas = GlassPalette(scheme: scheme).canvas
+            if amount > 0 { WindowMaterial() }
+            // Fade the window material continuously through the header and
+            // margins. Individual data and code panels own their solid fills.
+            LinearGradient(
+                colors: [canvas.opacity(1 - amount), canvas],
+                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55)
+            )
+            if style == .softGradient {
+                // Keep the tint independent of the glass transparency slider.
+                wash(Color(hex: scheme == .dark ? 0x3A5F90 : 0x9DCBFF), from: .topLeading)
+                wash(Color(hex: scheme == .dark ? 0x714269 : 0xF9B0D4), from: .topTrailing)
             }
         }
         .ignoresSafeArea()
@@ -190,23 +184,18 @@ private struct NavigationSurface<S: InsettableShape>: ViewModifier {
     @Environment(\.navigationTransparency) private var amount
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.isGlassUI) private var glass
 
     func body(content: Content) -> some View {
         let palette = GlassPalette(scheme: scheme)
         let base = role == .sidebar ? palette.sidebar : palette.grouped
-        if glass {
-            material(content, base: base)
-                .overlay {
-                    if contrast == .increased || amount == 0 {
-                        shape.strokeBorder(contrast == .increased ? Color.primary.opacity(0.5) : palette.border,
-                                           lineWidth: 1)
-                            .allowsHitTesting(false)
-                    }
+        material(content, base: base)
+            .overlay {
+                if contrast == .increased || amount == 0 {
+                    shape.strokeBorder(contrast == .increased ? Color.primary.opacity(0.5) : palette.border,
+                                       lineWidth: 1)
+                        .allowsHitTesting(false)
                 }
-        } else {
-            content
-        }
+            }
     }
 
     @ViewBuilder private func material(_ content: Content, base: Color) -> some View {
@@ -245,8 +234,8 @@ private struct NavigationSurface<S: InsettableShape>: ViewModifier {
     }
 }
 
-/// Local pointer light on the rim of the grouped toolbar only. The gradient
-/// never fills the toolbar or affects the icons, their menus or their frames.
+/// Local pointer light on the rim of a grouped control. It never fills the
+/// interior or affects the icons, their menus or their frames.
 struct ToolbarReflection: ViewModifier {
     @Environment(\.navigationTransparency) private var amount
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

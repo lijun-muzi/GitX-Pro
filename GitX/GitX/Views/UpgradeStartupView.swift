@@ -59,7 +59,7 @@ struct UpgradeStartupView: View {
 
     var body: some View {
         ZStack {
-            AmbientCanvasBackground(accentIndex: 1)
+            AmbientCanvasBackground()
             if let previous {
                 recoveryCard(previous)
             } else {
@@ -89,7 +89,7 @@ struct UpgradeStartupView: View {
         let pid = app.processIdentifier
         return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                GlassSheetBadgeIcon(symbol: "arrow.triangle.2.circlepath", accentIndex: 1)
+                GlassSheetBadgeIcon(symbol: "arrow.triangle.2.circlepath")
                 Text(lang.t("另一个 GitX-Pro 仍在运行", "Another GitX-Pro is still running"))
                     .font(.title3.bold())
                 Spacer()
@@ -128,11 +128,11 @@ struct UpgradeStartupView: View {
                         app.terminate()
                         requestedQuit = true
                     }
-                    .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 1, size: .regular))
+                    .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 }
             }
         }
-        .glassCard(cornerRadius: 18, padding: 24)
+        .glassCard(padding: 24)
         .frame(width: 520)
         .alert(lang.t("强制退出 GitX（PID \(pid)）？", "Force quit GitX-Pro (PID \(pid))?"),
                isPresented: $confirmForceQuit) {

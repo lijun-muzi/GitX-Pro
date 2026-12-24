@@ -12,13 +12,6 @@ enum ChangesViewMode: String, CaseIterable, Codable, Identifiable, Sendable {
         case .staging: return lang.t("暂存区", "Staging")
         }
     }
-
-    var icon: String {
-        switch self {
-        case .changelists: return "list.bullet.rectangle.portrait"
-        case .staging: return "tray.and.arrow.down"
-        }
-    }
 }
 
 enum ChangeListCheckState: Equatable, Sendable {

@@ -8,7 +8,6 @@ struct GlassConfirmDialogData: Identifiable {
     let confirmTitle: String
     var cancelTitle: String? = nil
     var symbol: String = "exclamationmark.triangle.fill"
-    var accentIndex: Int = 0
     var isDestructive: Bool = true
     let onConfirm: () -> Void
 }
@@ -20,11 +19,10 @@ struct GlassConfirmSheet: View {
     @Environment(\.appLanguage) private var lang
 
     var body: some View {
-        GlassSheetContainer(accentIndex: data.accentIndex) {
+        GlassSheetContainer {
             HStack(spacing: 12) {
                 GlassSheetBadgeIcon(
-                    symbol: data.symbol,
-                    accentIndex: data.accentIndex
+                    symbol: data.symbol
                 )
                 VStack(alignment: .leading, spacing: 2) {
                     Text(data.title)
@@ -41,7 +39,7 @@ struct GlassConfirmSheet: View {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: data.isDestructive ? "exclamationmark.circle.fill" : "info.circle.fill")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(data.isDestructive ? Color(hex: 0xEF4444) : GitXTheme.accentColor(for: data.accentIndex))
+                    .foregroundStyle(data.isDestructive ? Color(hex: 0xEF4444) : GlassPalette(scheme: scheme).accent)
                     .padding(.top, 1)
 
                 Text(data.message)
@@ -51,7 +49,7 @@ struct GlassConfirmSheet: View {
 
                 Spacer(minLength: 0)
             }
-            .glassCard(cornerRadius: 14, padding: 14)
+            .glassCard(padding: 14)
         } footer: {
             HStack(spacing: 10) {
                 Spacer()
@@ -75,7 +73,7 @@ struct GlassConfirmSheet: View {
                         dismiss()
                         action()
                     }
-                    .buttonStyle(GlassPrimaryButtonStyle(accentIndex: data.accentIndex, size: .regular))
+                    .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                     .keyboardShortcut(.defaultAction)
                 }
             }

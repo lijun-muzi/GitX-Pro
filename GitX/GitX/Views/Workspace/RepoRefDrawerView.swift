@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 
 struct RepoRefDrawerView: View {
-    @Environment(\.isGlassUI) private var glass
     @Bindable var model: RepositoryWorkspaceModel
     var width: CGFloat = WorkspaceLayoutMetrics.refDrawerRegularWidth
     @Environment(AppStore.self) private var store
@@ -23,20 +22,10 @@ struct RepoRefDrawerView: View {
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var worktreeTint: Color {
-        glass ? Color(hex: scheme == .dark ? 0x8ACBC6 : 0x336E6D) : Color(hex: 0x0EA5E9)
+        Color(hex: scheme == .dark ? 0x8ACBC6 : 0x336E6D)
     }
 
-    private var stashTint: Color {
-        glass ? GlassPalette(scheme: scheme).secondary : Color(hex: 0x8B5CF6)
-    }
-
-    private var remoteTint: Color {
-        glass ? GlassPalette(scheme: scheme).secondary : Color(hex: 0x3B82F6)
-    }
-
-    private var tagTint: Color {
-        glass ? GlassPalette(scheme: scheme).secondary : Color(hex: 0xF59E0B)
-    }
+    private var secondary: Color { GlassPalette(scheme: scheme).secondary }
 
     var body: some View {
         let narrow = width < WorkspaceLayoutMetrics.refDrawerRegularWidth
@@ -55,7 +44,7 @@ struct RepoRefDrawerView: View {
             .padding([.horizontal, .top], 10)
             .padding(.bottom, 4)
             SlimScrollView {
-                LazyVStack(alignment: .leading, spacing: glass ? 8 : 10) {
+                LazyVStack(alignment: .leading, spacing: 8) {
                     if !term.isEmpty && results.isEmpty {
                         Text(lang.t("没有匹配的结果", "No matches"))
                             .font(.callout)
@@ -68,7 +57,7 @@ struct RepoRefDrawerView: View {
                         title: lang.t("本地分支", narrow ? "Local" : "Local Branches"),
                         icon: "arrow.triangle.branch",
                         count: results.local.count,
-                        tint: glass ? GlassPalette(scheme: scheme).secondary : Color(hex: 0x10B981),
+                        tint: secondary,
                         isExpanded: $localExpanded,
                         isFirst: true,
                         addHelp: lang.t("新建分支", "New Branch")
@@ -76,7 +65,7 @@ struct RepoRefDrawerView: View {
                         model.branchStartPoint = nil
                         model.showCreateBranchSheet = true
                     } content: {
-                        branchTree(results.local, expanded: $localFolders)
+                        branchTree(results.local, expanded: $localFolders, worktrees: model.worktreeByBranch)
                     }
 
                     // Worktrees
@@ -95,7 +84,7 @@ struct RepoRefDrawerView: View {
                         if results.worktrees.isEmpty {
                             Text(lang.t("暂无工作树", "No worktrees"))
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
+                                .foregroundStyle(secondary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                         } else {
@@ -110,7 +99,7 @@ struct RepoRefDrawerView: View {
                         title: lang.t("已贮藏", "Stashes"),
                         icon: "archivebox",
                         count: results.stashes.count,
-                        tint: stashTint,
+                        tint: secondary,
                         isExpanded: $stashesExpanded,
                         addHelp: lang.t("保存贮藏", "Save Stash")
                     ) {
@@ -119,7 +108,7 @@ struct RepoRefDrawerView: View {
                         if results.stashes.isEmpty {
                             Text(lang.t("暂无贮藏", "No stashes"))
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
+                                .foregroundStyle(secondary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                         } else {
@@ -135,7 +124,7 @@ struct RepoRefDrawerView: View {
                             title: lang.t("远程分支", narrow ? "Remotes" : "Remote Branches"),
                             icon: "cloud",
                             count: results.remote.count,
-                            tint: remoteTint,
+                            tint: secondary,
                             isExpanded: $remoteExpanded
                         ) {
                             branchTree(results.remote, expanded: $remoteFolders)
@@ -147,7 +136,7 @@ struct RepoRefDrawerView: View {
                         title: lang.t("标签", "Tags"),
                         icon: "tag",
                         count: results.tags.count,
-                        tint: tagTint,
+                        tint: secondary,
                         isExpanded: $tagsExpanded,
                         addHelp: lang.t("新建标签", "New Tag")
                     ) {
@@ -157,7 +146,7 @@ struct RepoRefDrawerView: View {
                         if results.tags.isEmpty {
                             Text(lang.t("暂无标签", "No tags"))
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
+                                .foregroundStyle(secondary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                         } else {
@@ -173,14 +162,14 @@ struct RepoRefDrawerView: View {
             .onChange(of: term) { collapsedResults.removeAll() }
         }
         .frame(width: width)
-        .background { if glass { GlassPalette(scheme: scheme).grouped.opacity(0.58) } }
+        .background(GlassPalette(scheme: scheme).grouped.opacity(0.58))
         .workspacePanel()
         .onAppear {
             if model.worktrees.count > 1 {
                 worktreesExpanded = true
             }
         }
-        .onChange(of: model.localBranches.first(where: \.isCurrent)?.name, initial: true) { _, name in
+        .onChange(of: model.branches.first(where: { !$0.isRemote && $0.isCurrent })?.name, initial: true) { _, name in
             if let name { localFolders.formUnion(BranchTreeRow.ancestors(of: name)) }
         }
         .onChange(of: model.worktrees.count) { _, newCount in
@@ -221,24 +210,24 @@ struct RepoRefDrawerView: View {
                         HStack(spacing: 5) {
                             Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
+                                .foregroundStyle(secondary)
                                 .frame(width: 10)
                             Image(systemName: icon)
-                                .font(.system(size: glass ? 14 : 10.5, weight: .semibold))
+                                .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(tint)
-                                .frame(width: glass ? 18 : nil)
+                                .frame(width: 18)
                             Text(title)
-                                .font(.system(size: glass ? 12 : 11, weight: .semibold))
-                                .foregroundStyle(glass ? Color.primary : Color.secondary)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.primary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
                             Text("\(count)")
-                                .font(.system(size: glass ? 10.5 : 9.5, weight: .semibold, design: .rounded))
-                                .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(secondary)
                                 .fixedSize()
                             Spacer(minLength: 2)
                         }
-                        .frame(minHeight: glass ? 32 : nil)
+                        .frame(minHeight: 32)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -255,9 +244,8 @@ struct RepoRefDrawerView: View {
                     }
                 }
                 .padding(.horizontal, 4)
-                .padding(.vertical, glass ? 0 : 2)
                 .overlay(alignment: .top) {
-                    if glass && !isFirst && term.isEmpty {
+                    if !isFirst && term.isEmpty {
                         Divider().offset(y: -4)
                     }
                 }
@@ -266,73 +254,82 @@ struct RepoRefDrawerView: View {
                     LazyVStack(alignment: .leading, spacing: 1) {
                         content()
                     }
-                    .padding(.leading, glass ? 18 : 0)
+                    .padding(.leading, 18)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func branchTree(_ branches: [GitBranch], expanded: Binding<Set<String>>) -> some View {
+    private func branchTree(
+        _ branches: [GitBranch], expanded: Binding<Set<String>>, worktrees: [String: GitWorktree] = [:]
+    ) -> some View {
         if !term.isEmpty {
             ForEach(branches) { branch in
-                branchRow(branch, title: branch.name)
+                branchRow(branch, title: branch.name, worktrees: worktrees, wrapTitle: true)
             }
         } else {
             ForEach(BranchTreeRow.visibleRows(branches, expanded: expanded.wrappedValue)) { row in
-                let indent = CGFloat(row.depth) * 14
-                if let branch = row.branch {
-                    branchRow(branch, title: row.title)
-                        .padding(.leading, indent)
-                } else {
-                    let isOpen = expanded.wrappedValue.contains(row.path)
-                    Button {
-                        if isOpen {
-                            expanded.wrappedValue.remove(row.path)
-                        } else {
-                            expanded.wrappedValue.insert(row.path)
-                        }
-                    } label: {
-                        DrawerHoverRow(isActive: false) {
-                            HStack(spacing: 5) {
-                                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 10)
-                                Image(systemName: isOpen ? "folder.fill" : "folder")
-                                    .foregroundStyle(glass ? GlassPalette(scheme: scheme).secondary : Color.accentColor)
-                                Text(row.title)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 0)
-                            }
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 5.5)
-                            .contentShape(Rectangle())
-                        }
+                // Keep one child per element so the lazy stack can skip offscreen rows.
+                HStack(spacing: 0) {
+                    if let branch = row.branch {
+                        branchRow(branch, title: row.title, worktrees: worktrees)
+                    } else {
+                        folderRow(row, expanded: expanded)
                     }
-                    .buttonStyle(.plain)
-                    .help(row.path)
-                    .padding(.leading, indent)
                 }
+                .padding(.leading, CGFloat(row.depth) * 14)
             }
         }
     }
 
-    private func branchRow(_ branch: GitBranch, title: String) -> some View {
-        let occupied = (!branch.isRemote && !branch.isCurrent) ? model.worktreeByBranch[branch.shortName] : nil
+    private func folderRow(_ row: BranchTreeRow, expanded: Binding<Set<String>>) -> some View {
+        let isOpen = expanded.wrappedValue.contains(row.path)
+        return Button {
+            if isOpen {
+                expanded.wrappedValue.remove(row.path)
+            } else {
+                expanded.wrappedValue.insert(row.path)
+            }
+        } label: {
+            DrawerHoverRow(isActive: false) {
+                HStack(spacing: 5) {
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 10)
+                    Image(systemName: isOpen ? "folder.fill" : "folder")
+                        .foregroundStyle(secondary)
+                    Text(row.title)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5.5)
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .help(row.path)
+    }
+
+    private func branchRow(
+        _ branch: GitBranch, title: String, worktrees: [String: GitWorktree], wrapTitle: Bool = false
+    ) -> some View {
+        let occupied = (!branch.isRemote && !branch.isCurrent) ? worktrees[branch.shortName] : nil
 
         return DrawerHoverRow(isActive: branch.isCurrent) {
             HStack(spacing: 6.5) {
                 Image(systemName: branch.isCurrent ? "checkmark.circle.fill" : (branch.isRemote ? "cloud" : "arrow.triangle.branch"))
                     .font(.system(size: 10.5))
-                    .foregroundStyle(branch.isCurrent ? Color(hex: 0x10B981) : (branch.isRemote ? remoteTint : Color.secondary))
+                    .foregroundStyle(branch.isCurrent ? Color(hex: 0x10B981) : (branch.isRemote ? secondary : Color.secondary))
                     .frame(width: 13)
                 Text(title)
                     .font(.system(size: 12, weight: branch.isCurrent ? .bold : .regular))
-                    .foregroundStyle(branch.isCurrent ? (glass ? GlassPalette(scheme: scheme).accent : Color.primary) : Color.primary.opacity(0.84))
-                    .lineLimit(term.isEmpty ? 1 : nil)
+                    .foregroundStyle(branch.isCurrent ? GlassPalette(scheme: scheme).accent : Color.primary.opacity(0.84))
+                    .lineLimit(wrapTitle ? nil : 1)
                     .fixedSize(horizontal: false, vertical: true)
                     .truncationMode(.middle)
                 Spacer(minLength: 2)
@@ -546,7 +543,7 @@ struct RepoRefDrawerView: View {
             HStack(spacing: 6.5) {
                 Image(systemName: "archivebox.fill")
                     .font(.system(size: 10))
-                    .foregroundStyle(stashTint)
+                    .foregroundStyle(secondary)
                     .frame(width: 13)
                 Text(stash.message)
                     .font(.system(size: 11.5))
@@ -578,7 +575,7 @@ struct RepoRefDrawerView: View {
             HStack(spacing: 6.5) {
                 Image(systemName: "tag.fill")
                     .font(.system(size: 10))
-                    .foregroundStyle(tagTint)
+                    .foregroundStyle(secondary)
                     .frame(width: 13)
                 Text(tag.name)
                     .font(.system(size: 11.5))
@@ -602,7 +599,6 @@ struct RepoRefDrawerView: View {
 }
 
 private struct DrawerHoverRow<Content: View>: View {
-    @Environment(\.isGlassUI) private var glass
     let isActive: Bool
     @ViewBuilder let content: Content
 
@@ -613,7 +609,7 @@ private struct DrawerHoverRow<Content: View>: View {
         content
             .background(
                 isActive
-                    ? (glass ? GlassPalette(scheme: scheme).selection : Color(hex: 0x10B981).opacity(scheme == .dark ? 0.16 : 0.11))
+                    ? GlassPalette(scheme: scheme).selection
                     : (isHovered ? GitXTheme.subtleFill(scheme: scheme) : Color.clear),
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )

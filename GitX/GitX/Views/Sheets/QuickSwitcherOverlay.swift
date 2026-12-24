@@ -83,7 +83,7 @@ struct QuickSwitcherOverlay: View {
                                     close()
                                 } content: {
                                     HStack(spacing: 11) {
-                                        RepoAvatarBadge(name: repo.name, accentIndex: repo.accentIndex, size: 28, cornerRadius: 7.5, imagePath: store.iconPath(for: repo))
+                                        RepoAvatarBadge(size: 28, cornerRadius: 7.5, imagePath: store.iconPath(for: repo))
                                         VStack(alignment: .leading, spacing: 1.5) {
                                             HStack(spacing: 6) {
                                                 Text(repo.name)

@@ -21,14 +21,6 @@ struct DiffView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
 
-    private var totalAdditions: Int {
-        files.reduce(0) { $0 + $1.additionsCount }
-    }
-
-    private var totalDeletions: Int {
-        files.reduce(0) { $0 + $1.deletionsCount }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let title = headerTitle ?? files.first?.newPath {
@@ -38,22 +30,7 @@ struct DiffView: View {
                         .foregroundStyle(.secondary)
                     SelectableFilePath(path: title, copyMenu: copyMenu)
                     Spacer()
-                    if totalAdditions > 0 {
-                        Text("+\(totalAdditions)")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(Color(hex: 0x10B981))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(Color(hex: 0x10B981).opacity(0.13), in: Capsule())
-                    }
-                    if totalDeletions > 0 {
-                        Text("-\(totalDeletions)")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(Color(hex: 0xEF4444))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(Color(hex: 0xEF4444).opacity(0.13), in: Capsule())
-                    }
+                    DiffTotals(files: files).equatable()
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -127,13 +104,51 @@ struct DiffView: View {
     }
 }
 
+// Scope line counting to changes in the preview, independent of the action
+// closures, window layout and selection state of the surrounding workspace.
+private struct DiffTotals: View, Equatable {
+    let files: [DiffFile]
+
+    private var counts: (added: Int, deleted: Int) {
+        var added = 0
+        var deleted = 0
+        for file in files {
+            for hunk in file.hunks {
+                for line in hunk.lines {
+                    switch line.kind {
+                    case .addition: added += 1
+                    case .deletion: deleted += 1
+                    case .context, .meta: break
+                    }
+                }
+            }
+        }
+        return (added, deleted)
+    }
+
+    var body: some View {
+        let totals = counts
+        if totals.added > 0 { badge("+\(totals.added)", color: Color(hex: 0x10B981)) }
+        if totals.deleted > 0 { badge("-\(totals.deleted)", color: Color(hex: 0xEF4444)) }
+    }
+
+    private func badge(_ text: String, color: Color) -> some View {
+        Text(verbatim: text)
+            .font(.system(size: 11, weight: .bold, design: .monospaced))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(color.opacity(0.13), in: Capsule())
+    }
+}
+
 // MARK: - Flattened Row Model
 
 private enum DiffTableRow {
     case binaryNotice
     case truncationNotice
     case fileBanner(String)
-    case hunkHeader(DiffFile, DiffHunk)
+    case hunkHeader(file: Int, hunk: Int)
     case contextGap(DiffContextGap, shown: Int)
     case codeLine(DiffLine)
 
@@ -191,7 +206,7 @@ private struct DiffPalette {
     let hunkHeaderBG: NSColor
     let bannerBG: NSColor
     let gutterDivider: NSColor
-    var lineNumberText: NSColor
+    let lineNumberText: NSColor
     let codeText: NSColor
     let secondaryText: NSColor
     let warningText: NSColor
@@ -206,7 +221,7 @@ private struct DiffPalette {
         hunkHeaderBG: NSColor.black.withAlphaComponent(0.04),
         bannerBG: NSColor.black.withAlphaComponent(0.025),
         gutterDivider: NSColor.black.withAlphaComponent(0.06),
-        lineNumberText: NSColor.tertiaryLabelColor,
+        lineNumberText: NSColor(GlassPalette(scheme: .light).secondary),
         codeText: NSColor.labelColor,
         secondaryText: NSColor.secondaryLabelColor,
         warningText: NSColor(srgbRed: 0xD9/255, green: 0x77/255, blue: 0x06/255, alpha: 1.0)
@@ -222,7 +237,7 @@ private struct DiffPalette {
         hunkHeaderBG: NSColor.white.withAlphaComponent(0.06),
         bannerBG: NSColor.white.withAlphaComponent(0.035),
         gutterDivider: NSColor.white.withAlphaComponent(0.08),
-        lineNumberText: NSColor.tertiaryLabelColor,
+        lineNumberText: NSColor(GlassPalette(scheme: .dark).secondary),
         codeText: NSColor.labelColor,
         secondaryText: NSColor.secondaryLabelColor,
         warningText: NSColor(srgbRed: 0xFB/255, green: 0xBF/255, blue: 0x24/255, alpha: 1.0)
@@ -232,7 +247,6 @@ private struct DiffPalette {
 // MARK: - AppKit Virtualized NSTableView Wrapper
 
 private struct NativeDiffTableView: NSViewRepresentable {
-    @Environment(\.isGlassUI) private var glass
     let files: [DiffFile]
     let mode: DiffActionMode
     let isDark: Bool
@@ -295,39 +309,26 @@ private struct NativeDiffTableView: NSViewRepresentable {
         coordinator.onDiscardHunk = onDiscardHunk
 
         guard let tableView = coordinator.tableView else { return }
-        let restyle = coordinator.isDark != isDark || coordinator.glass != glass || coordinator.language != language
+        let restyle = coordinator.isDark != isDark || coordinator.language != language
         coordinator.isDark = isDark
-        coordinator.glass = glass
         coordinator.language = language
-        let identity = computeIdentity()
-        if coordinator.lastIdentity != identity {
-            coordinator.lastIdentity = identity
+        // Unchanged arrays share storage, so repeated layout passes don't
+        // hash the full patch. A new snapshot also compares gap contents.
+        if coordinator.mode != mode || coordinator.files != files {
             updateCoordinatorData(coordinator, tableView: tableView)
         } else if restyle {
             tableView.reloadData()
         }
     }
 
-    private func computeIdentity() -> Int {
-        var hasher = Hasher()
-        hasher.combine(mode)
-        for file in files {
-            hasher.combine(file.id)
-            hasher.combine(file.isBinary)
-            hasher.combine(file.isTruncated)
-            // The full-index header distinguishes different snapshots with identical hunk boundaries.
-            hasher.combine(file.rawText)
-            hasher.combine(file.contextGaps.count)
-            if file.rawText.isEmpty { hasher.combine(file.hunks) }
-        }
-        return hasher.finalize()
-    }
-
     private func updateCoordinatorData(_ coordinator: Coordinator, tableView: NSTableView) {
         var flattened: [DiffTableRow] = []
         let showFileBanners = files.count > 1
-
-        for file in files {
+        let lineCount = files.reduce(0) { count, file in
+            file.hunks.reduce(count) { $0 + 1 + $1.lines.count } + file.contextGaps.count
+        }
+        flattened.reserveCapacity(lineCount + files.count)
+        for (fileIndex, file) in files.enumerated() {
             if showFileBanners {
                 flattened.append(.fileBanner(file.newPath))
             }
@@ -342,14 +343,15 @@ private struct NativeDiffTableView: NSViewRepresentable {
                 if let gap = file.contextGaps[index] {
                     flattened.append(.contextGap(gap, shown: 0))
                 }
-                flattened.append(.hunkHeader(file, hunk))
-                flattened.append(contentsOf: hunk.lines.map(DiffTableRow.codeLine))
+                flattened.append(.hunkHeader(file: fileIndex, hunk: index))
+                flattened.append(contentsOf: hunk.lines.lazy.map(DiffTableRow.codeLine))
             }
             if let gap = file.contextGaps[file.hunks.count] {
                 flattened.append(.contextGap(gap, shown: 0))
             }
         }
 
+        coordinator.files = files
         coordinator.rows = flattened
         coordinator.mode = mode
         coordinator.updateContentWidth()
@@ -364,10 +366,9 @@ private struct NativeDiffTableView: NSViewRepresentable {
         var rows: [DiffTableRow] = []
         var mode: DiffActionMode = .readOnly
         var isDark: Bool = false
-        var glass = false
         var language: AppLanguage = .zhHans
         var contentWidth: CGFloat = 600
-        var lastIdentity: Int?
+        var files: [DiffFile] = []
 
         var onStageHunk: ((DiffFile, DiffHunk) -> Void)?
         var onUnstageHunk: ((DiffFile, DiffHunk) -> Void)?
@@ -454,8 +455,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let item = rows[row]
-            var palette = DiffRenderCache.palette(isDark: isDark)
-            if glass { palette.lineNumberText = NSColor(GlassPalette(scheme: isDark ? .dark : .light).secondary) }
+            let palette = DiffRenderCache.palette(isDark: isDark)
 
             switch item {
             case let .contextGap(gap, shown):
@@ -478,7 +478,9 @@ private struct NativeDiffTableView: NSViewRepresentable {
                 cell.configure(line: line, palette: palette, language: language)
                 return cell
 
-            case let .hunkHeader(file, hunk):
+            case let .hunkHeader(fileIndex, hunkIndex):
+                let file = files[fileIndex]
+                let hunk = file.hunks[hunkIndex]
                 let id = NSUserInterfaceItemIdentifier("DiffHunkHeaderCell")
                 let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? DiffHunkHeaderCellView) ?? {
                     let v = DiffHunkHeaderCellView()

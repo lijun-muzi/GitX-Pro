@@ -19,15 +19,6 @@ enum WorkspaceTab: String, CaseIterable, Identifiable, Sendable {
         case .stats: return lang.t("仓库统计", "Stats")
         }
     }
-
-    var icon: String {
-        switch self {
-        case .changes: return "doc.badge.plus"
-        case .history: return "clock.arrow.circlepath"
-        case .branches: return "arrow.triangle.branch"
-        case .stats: return "chart.bar.xaxis"
-        }
-    }
 }
 
 enum BranchesSubTab: String, CaseIterable, Identifiable, Sendable {
@@ -216,11 +207,14 @@ final class RepositoryWorkspaceModel {
     var worktrees: [GitWorktree] = []
     var selectedStash: GitStash?
     var selectedStashDiffFiles: [DiffFile] = []
-    private var metaLoadedOnce: Bool = false
+    @ObservationIgnored private var metaLoadedOnce = false
+    @ObservationIgnored private var metadataRequest: Task<Void, Never>?
+    @ObservationIgnored private var initialRequest: Task<Void, Never>?
 
     // Single-repo Stats
     var repoStats: StatsSnapshot?
-    var isLoadingStats: Bool = false
+    private var statsRequest: Task<Void, Never>?
+    var isLoadingStats: Bool { statsRequest != nil }
 
     // Sheets
     var showCreateBranchSheet: Bool = false
@@ -331,7 +325,7 @@ final class RepositoryWorkspaceModel {
     private func performExternalSync(includeGitMetadata: Bool) async {
         lastAutoSyncAt = Date()
         await refreshStatusAndChanges()
-        guard !statusSummary.isMissing else { return }
+        guard !Task.isCancelled, !statusSummary.isMissing else { return }
 
         let headChanged = statusSummary.lastCommitHash != nil && statusSummary.lastCommitHash != commits.first?.hash
         guard includeGitMetadata || headChanged else { return }
@@ -340,6 +334,7 @@ final class RepositoryWorkspaceModel {
             at: repository.path,
             currentBranch: statusSummary.currentBranch
         )
+        guard !Task.isCancelled else { return }
         guard newFingerprint != lastKnownRefsFingerprint else {
             // A worktree lock changes Git metadata without changing any refs.
             if includeGitMetadata && worktrees.count > 1 {
@@ -355,10 +350,24 @@ final class RepositoryWorkspaceModel {
         await loadBranchesAndMeta(force: true)
     }
 
-    func stopWatching() {
+    func stopFileWatcher() {
         watcher?.stop()
         watcher = nil
         pendingWatcherKinds = []
+    }
+
+    func stopWatching() {
+        stopFileWatcher()
+        initialRequest?.cancel()
+        initialRequest = nil
+        metadataRequest?.cancel()
+        metadataRequest = nil
+        statsRequest?.cancel()
+        statsRequest = nil
+        historyRequest?.cancel()
+        historyGeneration += 1
+        historyRequest = nil
+        isLoadingHistory = false
         diffLoadTask?.cancel()
         conflictLoadTask?.cancel()
         commitSelectTask?.cancel()
@@ -690,48 +699,43 @@ final class RepositoryWorkspaceModel {
 
     // MARK: - Loading & Refresh
 
-    /// Loads once for a cached workspace instance; subsequent tab switches trigger a lightweight freshness check.
+    // The workspace owns these reads. A transient SwiftUI tab can disappear
+    // while another window or the next tab still needs the same data.
     func loadInitialIfNeeded() async {
-        if hasLoadedInitial {
+        if let initialRequest {
+            await initialRequest.value
+        } else if hasLoadedInitial {
             startWatchingIfNeeded()
             if appStore?.settings.autoRefreshEnabled == true {
-                Task { [weak self] in
-                    await self?.syncIfStale()
-                }
+                await syncIfStale()
             }
-            return
+        } else {
+            await loadInitial()
         }
-        await loadInitial()
     }
 
-    /// Default tab is Commit History, so load status/changes, branches, and history concurrently.
     func loadInitial() async {
-        hasLoadedInitial = true
-        async let statusTask: Void = refreshStatusAndChanges()
-        async let branchesTask = GitService.branches(at: repository.path)
-        async let worktreesTask: Void = loadWorktrees()
-        async let historyTask: Void = loadHistoryIfNeeded()
-        _ = await (statusTask, historyTask)
-        if let fetchedBranches = try? await branchesTask {
-            branches = fetchedBranches
+        if let initialRequest { return await initialRequest.value }
+        guard !Task.isCancelled else { return }
+        let path = repository.path
+        let request = Task {
+            guard !Task.isCancelled else { return }
+            async let status: Void = refreshStatusAndChanges()
+            async let metadata: Void = loadBranchesAndMeta()
+            async let history: Void = loadHistoryIfNeeded()
+            _ = await (status, metadata, history)
+            guard !Task.isCancelled else { return }
+            let fingerprint = await GitService.refsFingerprint(at: path, currentBranch: statusSummary.currentBranch)
+            guard !Task.isCancelled else { return }
+            initialRequest = nil
+            guard path == repository.path else { return }
+            lastKnownRefsFingerprint = fingerprint
+            lastAutoSyncAt = Date()
+            hasLoadedInitial = true
+            startWatchingIfNeeded()
         }
-        await worktreesTask
-        lastKnownRefsFingerprint = await GitService.refsFingerprint(
-            at: repository.path,
-            currentBranch: statusSummary.currentBranch
-        )
-        lastAutoSyncAt = Date()
-        startWatchingIfNeeded()
-        Task { [weak self] in
-            await self?.loadRefDrawerMeta()
-        }
-    }
-
-    private func loadRefDrawerMeta() async {
-        async let t = GitService.tags(at: repository.path)
-        async let s = GitService.stashes(at: repository.path)
-        tags = (try? await t) ?? []
-        stashes = (try? await s) ?? []
+        initialRequest = request
+        await request.value
     }
 
     func refreshAll() async {
@@ -762,17 +766,19 @@ final class RepositoryWorkspaceModel {
 
     func refreshStatusAndChanges() async {
         let path = repository.path
-        guard GitService.isGitRepository(at: path) else {
-            statusSummary = .missing
-            appStore?.statusSummaries[repository.id] = .missing
-            return
-        }
-
+        async let operation = GitService.operationInProgress(at: path)
         let snapshot = await GitService.workspaceSnapshot(at: path)
-        operationInProgress = GitService.operationInProgress(at: path)
-        statusSummary = snapshot.summary
-        appStore?.statusSummaries[repository.id] = snapshot.summary
-        changes = snapshot.changes
+        let currentOperation = await operation
+        guard !Task.isCancelled, path == repository.path else { return }
+        if statusSummary != snapshot.summary { statusSummary = snapshot.summary }
+        if appStore?.statusSummaries[repository.id] != snapshot.summary {
+            appStore?.statusSummaries[repository.id] = snapshot.summary
+        }
+        guard !snapshot.summary.isMissing else { return }
+        if operationInProgress != currentOperation { operationInProgress = currentOperation }
+        // Rebuilding the file trees and reconciling changelists is unnecessary
+        // when only file contents changed. Always reload the selected diff below.
+        if !hasLoadedInitial || changes != snapshot.changes { changes = snapshot.changes }
 
         if let sel = selectedFile {
             let stillExists: GitFileChange?
@@ -2068,38 +2074,56 @@ final class RepositoryWorkspaceModel {
     // MARK: - Branches, Stashes, Tags, Remotes
 
     func loadBranchesAndMeta(force: Bool = false) async {
-        if metaLoadedOnce && !force { return }
-        async let b = GitService.branches(at: repository.path)
-        async let t = GitService.tags(at: repository.path)
-        async let s = GitService.stashes(at: repository.path)
-        async let r = GitService.remotes(at: repository.path)
-        async let w: Void = loadWorktrees()
-
-        branches = (try? await b) ?? []
-        tags = (try? await t) ?? []
-        stashes = (try? await s) ?? []
-        remotes = (try? await r) ?? []
-        await w
-        metaLoadedOnce = true
-
-        if let sel = selectedStash, let updated = stashes.first(where: { $0.ref == sel.ref }) {
-            selectedStash = updated
-        } else if let first = stashes.first {
-            await selectStash(first)
-        } else {
-            selectedStash = nil
-            selectedStashDiffFiles = []
+        guard !Task.isCancelled else { return }
+        if !force {
+            if let metadataRequest { return await metadataRequest.value }
+            if metaLoadedOnce { return }
         }
+        // Explicit refreshes after mutations supersede pre-mutation reads.
+        metadataRequest?.cancel()
+        metaLoadedOnce = false
+        let path = repository.path
+        let request = Task {
+            guard !Task.isCancelled else { return }
+            async let b = GitService.branches(at: path)
+            async let t = GitService.tags(at: path)
+            async let s = GitService.stashes(at: path)
+            async let r = GitService.remotes(at: path)
+            async let w = loadWorktrees()
+            let (newBranches, newTags, newStashes, newRemotes, worktreesLoaded) =
+                await (try? b, try? t, try? s, try? r, w)
+            guard !Task.isCancelled else { return }
+            metadataRequest = nil
+            guard path == repository.path else { return }
+
+            if let newBranches, branches != newBranches { branches = newBranches }
+            if let newTags, tags != newTags { tags = newTags }
+            if let newRemotes, remotes != newRemotes { remotes = newRemotes }
+            if let newStashes, stashes != newStashes {
+                if let selectedStash, !newStashes.contains(selectedStash) {
+                    self.selectedStash = nil
+                    selectedStashDiffFiles = []
+                }
+                stashes = newStashes
+            }
+            metaLoadedOnce = worktreesLoaded && newBranches != nil && newTags != nil
+                && newStashes != nil && newRemotes != nil
+        }
+        metadataRequest = request
+        await request.value
     }
 
     // MARK: - Worktrees
 
-    func loadWorktrees() async {
+    @discardableResult
+    func loadWorktrees() async -> Bool {
         do {
             try await refreshWorktreeList()
             refreshWorktreeQuickStatuses()
+            return true
         } catch {
-            // Keep the last successful snapshot on a background refresh failure.
+            // Keep the last successful snapshot and retry on the next visit.
+            return false
         }
     }
 
@@ -2493,10 +2517,18 @@ final class RepositoryWorkspaceModel {
     // MARK: - Single-Repo Stats
 
     func loadStats(force: Bool = false) async {
-        if isLoadingStats { return }
+        guard !Task.isCancelled else { return }
+        if let statsRequest { return await statsRequest.value }
         if !force && repoStats != nil { return }
-        isLoadingStats = true
-        defer { isLoadingStats = false }
-        repoStats = await StatsService.loadSingleRepoStats(for: repository)
+        let repo = repository
+        let request = Task {
+            guard !Task.isCancelled else { return }
+            let snapshot = await StatsService.loadSingleRepoStats(for: repo)
+            guard !Task.isCancelled else { return }
+            statsRequest = nil
+            if repository.path == repo.path { repoStats = snapshot }
+        }
+        statsRequest = request
+        await request.value
     }
 }

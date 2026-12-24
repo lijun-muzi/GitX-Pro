@@ -75,7 +75,6 @@ enum GlassMenuEntry: Identifiable {
 }
 
 struct GlassContextMenuContent {
-    var glass = false
     var navigationTransparency = 0.0
     var header: GlassMenuHeader? = nil
     var width: CGFloat = 248
@@ -303,7 +302,6 @@ final class GlassContextMenuController {
                     self?.resizeActivePanel(to: newSize)
                 }
             )
-            .environment(\.isGlassUI, content.glass)
             .environment(\.navigationTransparency, content.navigationTransparency)
             .environment(\.colorScheme, colorScheme)
             .environment(\.appLanguage, language)
@@ -565,38 +563,7 @@ private struct GlassContextMenuPanelView: View {
         .frame(width: content.width, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .background {
-            if content.glass {
-                NavigationGlass(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            } else {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(scheme == .dark
-                        ? Color(hex: 0x161A24).opacity(0.76)
-                        : Color.white.opacity(0.74))
-            }
-        }
-        .overlay {
-            if !content.glass {
-                ZStack {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(
-                            scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
-                            lineWidth: 1
-                        )
-                    RoundedRectangle(cornerRadius: cornerRadius - 0.5, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(scheme == .dark ? 0.12 : 0.72),
-                                    Color.clear
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.75
-                        )
-                }
-                .allowsHitTesting(false)
-            }
+            NavigationGlass(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .background(
@@ -940,14 +907,12 @@ private struct GlassContextMenuModifier: ViewModifier {
     @Environment(\.navigationTransparency) private var transparency
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.isGlassUI) private var glass
     @Environment(\.appLanguage) private var lang
 
     func body(content: Content) -> some View {
         content.overlay {
             RightClickCatcherRepresentable { screenPoint, appearance in
                 var menuContent = contentBuilder()
-                menuContent.glass = glass
                 menuContent.navigationTransparency = transparency
                 GlassContextMenuController.shared.show(
                     content: menuContent,
@@ -977,7 +942,6 @@ struct GlassMenuAnchorButton<Label: View>: View {
     @ViewBuilder let label: (_ isHovered: Bool, _ isOpen: Bool) -> Label
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.isGlassUI) private var glass
     @Environment(\.appLanguage) private var lang
     @State private var isHovered = false
     @State private var isOpen = false
@@ -990,7 +954,6 @@ struct GlassMenuAnchorButton<Label: View>: View {
                 return
             }
             var menuContent = content()
-            menuContent.glass = glass
             menuContent.navigationTransparency = transparency
             isOpen = true
             if let anchorView, let window = anchorView.window {

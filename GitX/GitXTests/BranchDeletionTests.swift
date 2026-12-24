@@ -65,9 +65,9 @@ struct BranchDeletionTests {
             let cancelled = try #require(model.pendingBranchDeletion)
             #expect(cancelled.remoteName == "team/\(demo.remote)")
             #expect(try await demo.exists("refs/heads/\(demo.local)"))
-            for style in [InterfaceStyle.classic, .glass] {
+            for transparency in [0, GlassTransparency.standard] {
                 let host = NSHostingView(rootView: BranchDeletionSheet(model: model, plan: cancelled)
-                    .environment(store).interfaceStyle(style))
+                    .environment(store).glassInterface(transparency: transparency))
                 #expect(host.fittingSize.height > 200)
                 #expect(host.fittingSize.height < 550)
             }

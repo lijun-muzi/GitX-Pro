@@ -1,9 +1,8 @@
 import SwiftUI
 
 struct ChangesView: View {
-    @Environment(\.isGlassUI) private var glass
     private var repositoryAccent: Color {
-        glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: model.repository.accentIndex)
+        GlassPalette(scheme: scheme).accent
     }
     @Bindable var model: RepositoryWorkspaceModel
     @Environment(\.colorScheme) private var scheme
@@ -31,7 +30,6 @@ struct ChangesView: View {
                         }
                     ),
                     label: { $0.title(in: lang) },
-                    icon: { $0.icon },
                     fullWidth: true
                 )
 
@@ -195,7 +193,7 @@ struct ChangesView: View {
                         .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .glassCard(cornerRadius: 18, padding: 20)
+                    .glassCard(padding: 20)
                 }
             }
             .padding(.leading, 8)
@@ -230,7 +228,6 @@ struct ChangesView: View {
                 ? lang.t("移到废纸篓", "Move to Trash")
                 : lang.t("确认丢弃改动", "Discard Changes"),
             symbol: isUntracked ? "trash.fill" : "arrow.uturn.backward.circle.fill",
-            accentIndex: 0,
             isDestructive: true
         ) {
             Task { await model.discardFile(file) }
@@ -249,7 +246,6 @@ struct ChangesView: View {
             ),
             confirmTitle: lang.t("确认丢弃全部改动", "Discard All Changes"),
             symbol: "arrow.uturn.backward.circle.fill",
-            accentIndex: 0,
             isDestructive: true
         ) {
             Task { await model.discardChangeList(section) }
@@ -267,7 +263,6 @@ struct ChangesView: View {
             ),
             confirmTitle: lang.t("全部移至废纸篓", "Move All to Trash"),
             symbol: "trash.fill",
-            accentIndex: 0,
             isDestructive: true
         ) {
             Task { await model.discardUnversionedFiles() }
@@ -502,7 +497,7 @@ struct ChangesView: View {
                 }
             }
         }
-        .glassCard(cornerRadius: 14, padding: 10)
+        .glassCard(padding: 10)
         .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -874,7 +869,7 @@ struct ChangesView: View {
                 }
             }
         }
-        .glassCard(cornerRadius: 14, padding: 10)
+        .glassCard(padding: 10)
         .overlay {
             if hoveredDropUnversioned {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -1300,7 +1295,7 @@ struct ChangesView: View {
                 }
             }
         }
-        .glassCard(cornerRadius: 14, padding: 10)
+        .glassCard(padding: 10)
     }
 
     private func fileRow(_ file: GitFileChange, staged: Bool, indent: CGFloat = 0) -> some View {
@@ -1342,9 +1337,8 @@ struct ChangesView: View {
 }
 
 private struct CommitComposerView: View {
-    @Environment(\.isGlassUI) private var glass
     private var repositoryAccent: Color {
-        glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: model.repository.accentIndex)
+        GlassPalette(scheme: scheme).accent
     }
     @Bindable var model: RepositoryWorkspaceModel
     @Environment(AppStore.self) private var store
@@ -1503,12 +1497,12 @@ private struct CommitComposerView: View {
                 } label: {
                     Text(model.isAmend ? lang.t("修补提交", "Amend") : (model.pushAfterCommit ? lang.t("提交并推送", "Commit & Push") : lang.t("提交", "Commit")))
                 }
-                .buttonStyle(GlassPrimaryButtonStyle(accentIndex: model.repository.accentIndex, size: .regular))
+                .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
                 .disabled(!model.canCommit)
                 .keyboardShortcut(.return, modifiers: .command)
             }
         }
-        .glassCard(cornerRadius: 14, padding: 13)
+        .glassCard(padding: 13)
     }
 }
 
