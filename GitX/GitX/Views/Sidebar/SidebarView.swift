@@ -745,25 +745,25 @@ private struct SidebarActionGlass: ViewModifier {
     func body(content: Content) -> some View {
         let over = enabled && hovering
         let down = enabled && pressed
-        let swell = over && !reduceMotion
-        let scale: CGFloat = reduceMotion ? 1 : down ? 1.08 : over ? 1.04 : 1
+        let swell: CGFloat = over && !reduceMotion ? 2 : 0
+        let labelScale: CGFloat = reduceMotion ? 1 : down ? 1.08 : over ? 1.04 : 1
+        let glassScale: CGFloat = down && !reduceMotion ? 1.04 : 1
+        let horizontal = reduceMotion ? nil : Self.horizontal
+        let vertical = reduceMotion ? nil : Self.vertical
+        let press = reduceMotion ? nil : Self.press
 
+        // GlassEffectContainer composites standalone glass backgrounds over
+        // sibling labels. Keep the artwork inside the glass effect and cancel
+        // its expansion outside so the button's hit area stays fixed.
         content
-            .animation(reduceMotion ? nil : Self.press) { $0.scaleEffect(scale) }
-            .background {
-                NavigationGlass(shape: Capsule(), role: .toolbar)
-                    .overlay {
-                        Capsule().fill(Color.accentColor.opacity(down ? 0.14 : over ? 0.06 : 0))
-                    }
-                    .padding(.horizontal, swell ? -2 : 0)
-                    .animation(reduceMotion ? nil : Self.horizontal, value: swell)
-                    .padding(.vertical, swell ? -2 : 0)
-                    .animation(reduceMotion ? nil : Self.vertical, value: swell)
-                    .animation(reduceMotion ? nil : Self.press) {
-                        $0.scaleEffect(down && !reduceMotion ? 1.04 : 1)
-                    }
-                    .allowsHitTesting(false)
-            }
+            .animation(press) { $0.scaleEffect(labelScale / glassScale) }
+            .animation(horizontal) { $0.padding(.horizontal, swell) }
+            .animation(vertical) { $0.padding(.vertical, swell) }
+            .background(Color.accentColor.opacity(down ? 0.14 : over ? 0.06 : 0), in: Capsule())
+            .navigationGlass(in: Capsule())
+            .animation(press) { $0.scaleEffect(glassScale) }
+            .animation(vertical) { $0.padding(.vertical, -swell) }
+            .animation(horizontal) { $0.padding(.horizontal, -swell) }
             .contentShape(Capsule())
             .onHover { hovering = $0 }
             .actionPointer()

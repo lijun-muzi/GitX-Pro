@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ScreenCaptureKit
 import SwiftUI
 import Testing
 @testable import GitX
@@ -140,6 +141,61 @@ struct InterfaceStyleTests {
             #expect((samples[24] - 1) * width <= 9.001)
             for (outer, inner) in zip(samples, samples.dropFirst()) {
                 #expect(outer <= inner && inner <= 1.12)
+            }
+        }
+    }
+
+    @Test func lensBendsBothEndsInwardWithoutBreakingStrokes() throws {
+        let frame = CGRect(x: 0, y: 0, width: 90, height: 36)
+        let lens = NavigationLens(frame: frame, strength: 1, baseHeight: 30)
+        let band = NavigationLens.bandWidth(height: 30, strength: 1)
+        let left = try #require(lens.ray(at: CGPoint(x: band / 2, y: 18)))
+        let right = try #require(lens.ray(at: CGPoint(x: 90 - band / 2, y: 18)))
+        #expect(left.point.x > band / 2)
+        #expect(abs(left.point.x + right.point.x - 90) < 0.001)
+        #expect(left.spread.dx < -0.5 && right.spread.dx > 0.5)
+        #expect(lens.ray(at: CGPoint(x: 0, y: 18)) == nil)
+        #expect(lens.ray(at: CGPoint(x: 45, y: 2))?.spread == .zero)
+
+        // Each colour must sample the original strokes in order across the bevel.
+        var last = [CGFloat](repeating: 0, count: 3)
+        for i in 1...100 {
+            let ray = try #require(lens.ray(at: CGPoint(x: CGFloat(i) / 10, y: 18)))
+            let current = [ray.point.x - ray.spread.dx, ray.point.x, ray.point.x + ray.spread.dx]
+            #expect(zip(last, current).allSatisfy { $0 < $1 })
+            last = current
+        }
+    }
+
+    @Test(arguments: [ColorScheme.light, .dark], [CGFloat(1), 2])
+    func lensSplitsInkOnlyAtMovingEnds(scheme: ColorScheme, scale: CGFloat) throws {
+        let size = CGSize(width: 100, height: 32)
+        let strokes = Path { path in
+            for x in [3, 14, 49, 84, 95] {
+                path.addRect(CGRect(x: x, y: 8, width: 2, height: 16))
+            }
+        }.fill(scheme == .dark ? Color.white : Color.black)
+        let source = try #require(LensBitmap(strokes, size: size, scale: scale, scheme: scheme))
+        for strength: CGFloat in [0, 1] {
+            let lens = NavigationLens(frame: CGRect(x: 8, y: 0, width: 84, height: 32),
+                                      strength: strength, baseHeight: 30)
+            let image = NSBitmapImageRep(cgImage: try #require(source.refracted(by: lens)))
+            var split = Set<Int>()
+            var ink = 0
+            for x in 0..<image.pixelsWide {
+                let pixel = try #require(image.colorAt(x: x, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                if pixel.alphaComponent > 0.5 { ink += 1 }
+                if abs(pixel.redComponent - pixel.blueComponent) * pixel.alphaComponent > 0.15 {
+                    split.insert(x / Int(scale))
+                }
+            }
+            #expect(ink >= 8 * Int(scale))
+            if strength == 0 {
+                #expect(split.isEmpty)
+            } else {
+                #expect(split.contains(where: (8..<16).contains))
+                #expect(split.contains(where: (84..<92).contains))
+                #expect(split.allSatisfy { (8..<16).contains($0) || (84..<92).contains($0) })
             }
         }
     }
@@ -331,6 +387,66 @@ struct InterfaceStyleTests {
                 #expect(size.width > 0 && size.width <= available)
                 #expect(size.height >= 32)
             }
+        }
+    }
+
+    // ImageRenderer and cacheDisplay omit the native Liquid Glass layer. Capture
+    // only this process's demo window so the test sees the composited labels.
+    @available(macOS 26.0, *)
+    @Test(arguments: [ColorScheme.light, .dark])
+    func sidebarActionLabelsStayVisibleThroughGlass(scheme: ColorScheme) async throws {
+        try await withDemo { persistence, _, _ in
+            let store = AppStore(persistence: persistence)
+            store.settings.autoRefreshEnabled = false
+            store.settings.autoCheckUpdates = false
+            let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 260, height: 64),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.isRestorable = false
+            window.ignoresMouseEvents = true
+            window.animationBehavior = .none
+            window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            defer { window.close() }
+            let host = NSHostingView(rootView: SidebarFooter()
+                .background { NavigationGlass(shape: RoundedRectangle(cornerRadius: 18), role: .sidebar) }
+                .padding(7)
+                .glassInterface()
+                .background(GlassPalette(scheme: scheme).canvas)
+                .environment(store)
+                .environment(\.appLanguage, .zhHans)
+                .environment(\.colorScheme, scheme))
+            host.sizingOptions = []
+            window.contentView = host
+            window.orderBack(nil)
+            window.display()
+
+            let own = try await SCShareableContent.currentProcess
+            let target = try #require(own.windows.first { $0.windowID == CGWindowID(window.windowNumber) })
+            let config = SCStreamConfiguration()
+            config.width = 520
+            config.height = 128
+            config.showsCursor = false
+            config.ignoreShadowsSingleWindow = true
+            let image = try await SCScreenshotManager.captureImage(
+                contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: config)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+
+            // Sample inside each button, excluding the rim and its shadow.
+            func visibleInk(_ columns: Range<Int>) -> Int {
+                var count = 0
+                for x in columns {
+                    for y in 48..<80 {
+                        guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        if scheme == .dark ? color.greenComponent > 0.55 : color.greenComponent < 0.55 {
+                            count += 1
+                        }
+                    }
+                }
+                return count
+            }
+            #expect(visibleInk(46..<70) > 15, "Plus icon")
+            #expect(visibleInk(76..<130) > 50, "Add label")
+            #expect(visibleInk(442..<474) > 25, "Refresh icon")
         }
     }
 

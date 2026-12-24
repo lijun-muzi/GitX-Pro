@@ -323,6 +323,14 @@ private struct PreviousRepoSwitchPill: View {
 }
 
 private struct ActiveRepoTabChip: View {
+    private struct LabelID: Hashable {
+        let title: String
+        let icon: String?
+        let highlighted: Bool
+        let ahead: Int?
+        let dirty: Int?
+    }
+
     let repo: SavedRepository
     let labelFrame: CGRect?
     @Binding var pressedTab: UUID?
@@ -357,6 +365,10 @@ private struct ActiveRepoTabChip: View {
     }
 
     var body: some View {
+        let icon = store.iconPath(for: repo)
+        let highlighted = isActive || effectiveHovered
+        let labelID = LabelID(title: repo.name, icon: icon, highlighted: highlighted,
+                              ahead: summary?.aheadCount, dirty: summary?.totalDirtyCount)
         HStack(spacing: 0) {
             // Draggable & clickable label area (padding lives inside so the entire pill surface intercepts mouseDown)
             HStack(spacing: 6) {
@@ -366,7 +378,7 @@ private struct ActiveRepoTabChip: View {
                         .foregroundStyle(accent)
                 }
 
-                RepoAvatarBadge(size: 18, cornerRadius: 5, showShadow: false, imagePath: store.iconPath(for: repo))
+                RepoAvatarBadge(size: 18, cornerRadius: 5, showShadow: false, imagePath: icon)
 
                 if repo.isLinkedWorktree {
                     Image(systemName: "rectangle.stack")
@@ -377,7 +389,7 @@ private struct ActiveRepoTabChip: View {
 
                 Text(repo.name)
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(isActive || effectiveHovered ? Color.primary : GlassPalette(scheme: scheme).secondary)
+                    .foregroundStyle(highlighted ? Color.primary : GlassPalette(scheme: scheme).secondary)
                     .lineLimit(1)
 
                 if let summary, !summary.isMissing {
@@ -399,7 +411,7 @@ private struct ActiveRepoTabChip: View {
             .padding(.leading, 10)
             .padding(.trailing, isPinned ? 10 : 5)
             .padding(.vertical, 6.5)
-            .refractableLabel(in: labelFrame)
+            .refractableLabel(in: labelFrame, artworkID: labelID)
             .contentShape(Rectangle())
             .overlay {
                 TabDragSourceOverlay(

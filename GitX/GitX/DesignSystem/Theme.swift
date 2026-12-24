@@ -233,6 +233,11 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
 }
 
 private struct GlassSegmentedOptionButton: View {
+    private struct LabelID: Hashable {
+        let content: String
+        let color: Color
+    }
+
     let title: String
     let labelFrame: CGRect?
     let symbol: String?
@@ -249,7 +254,7 @@ private struct GlassSegmentedOptionButton: View {
         Button(action: action) {
             artwork
                 .foregroundStyle(labelColor)
-                .refractableLabel(in: labelFrame)
+                .refractableLabel(in: labelFrame, artworkID: LabelID(content: symbol ?? title, color: labelColor))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

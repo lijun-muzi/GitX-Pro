@@ -69,8 +69,8 @@ extension View {
 
     // Apply to pure SwiftUI artwork only. Buttons, drag sources and accessibility
     // remain live at their original coordinates through the entire transition.
-    func refractableLabel(in frame: CGRect?) -> some View {
-        modifier(RefractableLabel(frame: frame))
+    func refractableLabel(in frame: CGRect?, artworkID: some Hashable) -> some View {
+        RefractableLabel(artwork: self, frame: frame, artworkID: artworkID)
     }
 }
 
@@ -111,6 +111,13 @@ struct LensMotion {
     var direction: CGFloat {
         let speed = velocity.first.first + velocity.second.first / 2
         return min(1, max(-1, speed / 1000))
+    }
+
+    // A quick click crosses the first glyphs before the lift spring peaks.
+    // Bring the optics forward while travelling without changing the spring.
+    var opticalStrength: CGFloat {
+        let t = min(1, max(0, lift))
+        return t + abs(direction) * t * (1 - t)
     }
 
     var bounds: CGRect {
@@ -174,7 +181,7 @@ private struct SelectionMotion<Selection: Equatable>: ViewModifier {
         let target = Target(selection: selection, frame: frame, press: press, scrubbing: scrubbing, enabled: enabled)
         let moving = enabled && frame != nil && (lastFrame != nil || press != nil)
         let bounds = moving ? lens.bounds : frame ?? .zero
-        let strength = moving ? min(1, max(0, lens.lift)) : 0
+        let strength = moving ? lens.opticalStrength : 0
         content
             .coordinateSpace(name: space)
             .environment(\.navigationLens, strength > 0.045
@@ -245,6 +252,15 @@ private struct LensPill: View {
                             center: UnitPoint(x: 0.5 + 0.42 * direction, y: -0.16),
                             startRadius: 0, endRadius: 44
                         ))
+                        // A cool highlight and its warm reflection meet on the
+                        // curved ends. The straight sides stay neutral.
+                        Capsule().strokeBorder(
+                            LinearGradient(colors: [.clear, .clear, Color(red: 0.34, green: 0.65, blue: 1),
+                                                    .white, Color(red: 1, green: 0.60, blue: 0.27), .clear, .clear],
+                                           startPoint: .top, endPoint: .bottom),
+                            lineWidth: 1.15
+                        )
+                        .opacity(strength * (scheme == .dark ? 0.78 : 0.60))
                     }
                     GlassEdge(shape: Capsule(), lift: strength).opacity(0.46 + 0.18 * strength)
                 } else if contrast == .increased {
@@ -256,23 +272,25 @@ private struct LensPill: View {
     }
 }
 
-private struct RefractableLabel: ViewModifier {
+private struct RefractableLabel<Artwork: View, ArtworkID: Hashable>: View {
+    let artwork: Artwork
     let frame: CGRect?
+    let artworkID: ArtworkID
     @Environment(\.navigationLens) private var lens
     @Environment(\.displayScale) private var scale
+    @Environment(\.colorScheme) private var scheme
 
-    func body(content: Content) -> some View {
+    var body: some View {
         let covered = frame.map { lens?.frame.intersects($0) == true } ?? false
-        content
+        artwork
             .opacity(covered ? 0 : 1)
             .overlay {
                 if covered, let lens, let frame {
                     let local = lens.frame.offsetBy(dx: -frame.minX, dy: -frame.minY)
-                    Canvas { context, size in
-                        guard let artwork = context.resolveSymbol(id: 0) else { return }
-                        draw(artwork, in: &context, size: size, rect: local, height: lens.baseHeight, strength: lens.strength)
-                    } symbols: {
-                        content.tag(0)
+                    GeometryReader { proxy in
+                        LensArtwork(artwork: artwork, size: proxy.size, scale: scale, scheme: scheme,
+                                    lens: NavigationLens(frame: local, strength: lens.strength, baseHeight: lens.baseHeight))
+                            .id(artworkID)
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -280,42 +298,36 @@ private struct RefractableLabel: ViewModifier {
             }
             .animation(nil, value: covered)
     }
+}
 
-    // Reuse a single resolved symbol. Sample concentric bands only where the
-    // lens crosses artwork. Hard clip adjacent bands to avoid hairline gaps.
-    private func draw(_ artwork: GraphicsContext.ResolvedSymbol, in context: inout GraphicsContext,
-                      size: CGSize, rect: CGRect, height: CGFloat, strength: CGFloat) {
-        let bounds = CGRect(origin: .zero, size: size)
-        guard rect.intersects(bounds) else {
-            context.draw(artwork, in: bounds)
-            return
-        }
-        var outside = context
-        outside.clip(to: Capsule().path(in: rect), style: FillStyle(antialiased: false), options: .inverse)
-        outside.draw(artwork, in: bounds)
+// A short-lived, label-sized source. Reuse it during travel and discard it
+// on exit. The AppKit drag overlay and the actual button are never rasterized.
+private struct LensArtwork<Artwork: View>: View {
+    let artwork: Artwork
+    let size: CGSize
+    let scale: CGFloat
+    let scheme: ColorScheme
+    let lens: NavigationLens
+    @State private var source: LensBitmap?
 
-        let band = NavigationLens.bandWidth(height: height, strength: strength)
-        let steps = min(14, max(1, Int(ceil(band * scale * strength))))
-        for i in 0...steps {
-            let depth = CGFloat(i) * band / CGFloat(steps)
-            let inner = depth + band / CGFloat(steps)
-            let box = rect.insetBy(dx: depth, dy: depth)
-            guard box.intersects(bounds) else { break }
-            var clip = Capsule().path(in: box)
-            if i < steps {
-                clip.addPath(Capsule().path(in: rect.insetBy(dx: inner, dy: inner)))
+    private struct SourceKey: Equatable {
+        let size: CGSize
+        let scale: CGFloat
+        let scheme: ColorScheme
+    }
+
+    var body: some View {
+        Group {
+            if let image = source?.refracted(by: lens) {
+                Image(decorative: image, scale: scale)
+                    .resizable()
+            } else {
+                artwork
             }
-            var layer = context
-            layer.clip(to: clip, style: FillStyle(eoFill: true, antialiased: false))
-            // Match the undistorted glyph exactly at the seam. Pulling a
-            // second sample from the centre here would repeat strokes of CJK
-            // characters. Only composite the bands, with no per-band blur.
-            let zoom = NavigationLens.magnification(depth: depth, width: rect.width,
-                                                    height: height, strength: strength)
-            layer.translateBy(x: rect.midX, y: rect.midY)
-            layer.scaleBy(x: zoom, y: zoom)
-            layer.translateBy(x: -rect.midX, y: -rect.midY)
-            layer.draw(artwork, in: bounds)
+        }
+        .frame(width: size.width, height: size.height)
+        .onChange(of: SourceKey(size: size, scale: scale, scheme: scheme), initial: true) {
+            source = LensBitmap(artwork, size: size, scale: scale, scheme: scheme)
         }
     }
 }
