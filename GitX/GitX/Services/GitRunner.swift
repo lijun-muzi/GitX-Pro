@@ -41,11 +41,11 @@ actor GitRunner {
     private let gitExecutablePath: String?
     private let baseEnvironment: [String: String]
 
-    init() {
+    init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         let candidates = ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git"]
         self.gitExecutablePath = candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
 
-        var env = ProcessInfo.processInfo.environment
+        var env = environment
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["LC_ALL"] = "en_US.UTF-8"
         env["LANG"] = "en_US.UTF-8"

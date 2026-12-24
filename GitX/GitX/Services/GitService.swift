@@ -879,60 +879,72 @@ enum GitService {
         return commits
     }
 
-    static func commitFiles(at path: String, hash: String) async throws -> [CommitFileStat] {
-        async let numstatRes = GitRunner.shared.run(
-            args: ["show", "--numstat", "--format=", hash],
-            in: path,
-            allowFailure: true
-        )
-        async let nameStatusRes = GitRunner.shared.run(
-            args: ["show", "--name-status", "--format=", hash],
-            in: path,
-            allowFailure: true
-        )
-        let numstat = try await numstatRes
-        let nameStatus = try await nameStatusRes
+    // A merge's default combined patch hides files inherited from another parent.
+    // Compare both the summary and the patch to the first parent (empty tree at root).
+    private static let commitShow = [
+        "--literal-pathspecs", "-c", "core.quotePath=false", "show", "--format=",
+        "--no-color", "--no-ext-diff", "--no-show-signature", "--root",
+        "--diff-merges=first-parent", "--find-renames", "--submodule=short"
+    ]
 
-        var statusMap: [String: (status: String, oldPath: String?)] = [:]
-        for line in nameStatus.stdout.split(separator: "\n") {
-            let parts = line.split(separator: "\t").map(String.init)
-            guard parts.count >= 2 else { continue }
-            let st = String(parts[0].prefix(1))
-            if parts.count >= 3 {
-                statusMap[parts[2]] = (st, parts[1])
-            } else {
-                statusMap[parts[1]] = (st, nil)
-            }
-        }
-
+    static func commitFiles(at path: String, hash: String, runner: GitRunner = .shared) async throws -> [CommitFileStat] {
+        let result = try await runner.run(
+            args: commitShow + ["--raw", "--numstat", "-z", hash, "--"], in: path
+        )
+        // --raw emits the status and actual paths first. With -z, renames use
+        // separate old/new names in both sections, never "dir/{old => new}".
+        var records = result.stdout.split(separator: "\0").makeIterator()
+        var statusByPath: [String: (status: String, oldPath: String?)] = [:]
         var stats: [CommitFileStat] = []
-        for line in numstat.stdout.split(separator: "\n") {
-            let parts = line.split(separator: "\t").map(String.init)
-            guard parts.count >= 3 else { continue }
-            let additions = Int(parts[0]) ?? 0
-            let deletions = Int(parts[1]) ?? 0
-            let filePath = parts[2]
-            let info = statusMap[filePath]
+        while let record = records.next() {
+            if record.hasPrefix(":") {
+                guard let code = record.split(separator: " ").last?.first,
+                      let first = records.next() else { break }
+                if code == "R" || code == "C" {
+                    guard let destination = records.next() else { break }
+                    statusByPath[String(destination)] = (String(code), String(first))
+                } else {
+                    statusByPath[String(first)] = (String(code), nil)
+                }
+                continue
+            }
+
+            let counts = record.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard counts.count == 3 else { continue }
+            let filePath: String
+            if counts[2].isEmpty {
+                guard records.next() != nil, let destination = records.next() else { break }
+                filePath = String(destination)
+            } else {
+                filePath = String(counts[2])
+            }
+            let info = statusByPath[filePath]
             stats.append(CommitFileStat(
-                path: filePath,
-                oldPath: info?.oldPath,
-                status: info?.status ?? "M",
-                additions: additions,
-                deletions: deletions
+                path: filePath, oldPath: info?.oldPath, status: info?.status ?? "M",
+                additions: Int(counts[0]) ?? 0, deletions: Int(counts[1]) ?? 0
             ))
         }
         return stats
     }
 
-    static func commitFileDiff(at path: String, hash: String, filePath: String) async throws -> [DiffFile] {
-        let result = try await GitRunner.shared.run(
-            args: ["show", "--no-color", "--format=", "--unified=3", hash, "--", filePath],
-            in: path,
-            allowFailure: true
+    static func commitFileDiff(
+        at path: String, hash: String, filePath: String, oldPath: String? = nil, runner: GitRunner = .shared
+    ) async throws -> [DiffFile] {
+        // Both sides must survive path filtering for Git to detect a rename.
+        let paths = [oldPath, filePath].compactMap { $0 }
+        let result = try await runner.run(
+            args: commitShow + ["--unified=3", hash, "--"] + paths, in: path
         )
         let raw = result.stdout
         return await Task.detached(priority: .userInitiated) {
-            DiffParser.parse(diffText: raw)
+            let files = DiffParser.parse(diffText: raw)
+            // Diff headers can quote, escape or tab-terminate a path. Prefer
+            // the exact -z names for the single-file history preview.
+            guard files.count == 1, let file = files.first else { return files }
+            return [DiffFile(
+                oldPath: oldPath ?? filePath, newPath: filePath, isBinary: file.isBinary,
+                isTruncated: file.isTruncated, hunks: file.hunks, rawText: file.rawText
+            )]
         }.value
     }
 

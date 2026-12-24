@@ -696,7 +696,11 @@ struct HistoryView: View {
                                 .background(isSelected ? repositoryAccent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 .contentShape(Rectangle())
                                 .onTapGesture {
-                                    model.selectCommitFile(file.path)
+                                    model.selectCommitFile(file)
+                                }
+                                .help(file.path)
+                                .contextMenu {
+                                    FileCopyMenu(path: file.path, model: model, lang: lang)
                                 }
                             }
                         }
@@ -723,6 +727,7 @@ struct HistoryView: View {
                         files: model.activeDiffFiles,
                         isLoading: model.isLoadingDiff,
                         headerTitle: file.path,
+                        copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
                         mode: model.changesViewMode == .changelists ? .readOnly : (model.selectedFileIsStaged ? .staged : (file.isUntracked ? .readOnly : .unstaged)),
                         onStageHunk: { diffFile, hunk in
                             Task { await model.stageHunk(file: diffFile, hunk: hunk) }
@@ -740,7 +745,10 @@ struct HistoryView: View {
             } else {
                 DiffView(
                     files: model.selectedCommitDiffFiles,
+                    isLoading: model.isLoadingCommitDiff,
                     headerTitle: model.selectedCommitFilePath,
+                    copyMenu: model.selectedCommitFilePath.map { FileCopyMenu(path: $0, model: model, lang: lang) },
+                    loadError: model.commitDiffError,
                     mode: .readOnly
                 )
                 .padding(.leading, splitInset)
@@ -1205,6 +1213,8 @@ struct HistoryView: View {
         .actionPointer(.grabIdle)
         .draggable(file.path)
         .contextMenu {
+            FileCopyMenu(path: file.path, model: model, lang: lang)
+            Divider()
             if !list.isExcludedFromCommit {
                 Button(isChecked ? lang.t("取消勾选提交", "Exclude from Commit") : lang.t("勾选加入提交", "Include in Commit")) {
                     model.toggleFileCommitSelection(file.path, in: list)
@@ -1510,6 +1520,8 @@ struct HistoryView: View {
         .actionPointer(.grabIdle)
         .draggable(file.path)
         .contextMenu {
+            FileCopyMenu(path: file.path, model: model, lang: lang)
+            Divider()
             Button(isChecked ? lang.t("取消勾选提交", "Exclude from Commit") : lang.t("勾选加入提交", "Include in Commit")) {
                 model.toggleUnversionedFileSelection(file.path)
             }
@@ -1597,6 +1609,9 @@ struct HistoryView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             model.selectFile(file, staged: staged)
+        }
+        .contextMenu {
+            FileCopyMenu(path: file.path, model: model, lang: lang)
         }
     }
 }

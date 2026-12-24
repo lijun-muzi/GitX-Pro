@@ -164,6 +164,7 @@ struct ChangesView: View {
                             files: model.activeDiffFiles,
                             isLoading: model.isLoadingDiff,
                             headerTitle: file.path,
+                            copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
                             mode: isChangeListMode ? .readOnly : (model.selectedFileIsStaged ? .staged : (file.isUntracked ? .readOnly : .unstaged)),
                             onStageHunk: { diffFile, hunk in
                                 Task { await model.stageHunk(file: diffFile, hunk: hunk) }
@@ -743,9 +744,7 @@ struct ChangesView: View {
             onSelect: {
                 model.selectFile(file, staged: false)
             },
-            onCopyPath: {
-                model.copyToClipboard(file.path, label: lang.t("已复制路径", "Copied path"))
-            },
+            copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
             onOpenSource: {
                 model.openSourceFile(file)
             },
@@ -1067,9 +1066,7 @@ struct ChangesView: View {
             onSelect: {
                 model.selectFile(file, staged: false)
             },
-            onCopyPath: {
-                model.copyToClipboard(file.path, label: lang.t("已复制路径", "Copied path"))
-            },
+            copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
             onOpenSource: {
                 model.openSourceFile(file)
             },
@@ -1344,9 +1341,7 @@ struct ChangesView: View {
             onSelect: {
                 model.selectFile(file, staged: staged)
             },
-            onCopyPath: {
-                model.copyToClipboard(file.path, label: lang.t("已复制路径", "Copied path"))
-            }
+            copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang)
         )
     }
 
@@ -1538,7 +1533,7 @@ private struct ChangeFileRowView: View {
     let onToggleStage: () -> Void
     let onDiscard: () -> Void
     let onSelect: () -> Void
-    let onCopyPath: () -> Void
+    let copyMenu: FileCopyMenu
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
@@ -1625,12 +1620,7 @@ private struct ChangeFileRowView: View {
                 )))
             }
             entries.append(.divider())
-            entries.append(.action(GlassMenuAction(
-                title: lang.t("复制相对路径", "Copy Relative Path"),
-                icon: "link",
-                tint: Color(hex: 0x4A8EF7),
-                action: onCopyPath
-            )))
+            entries.append(contentsOf: copyMenu.glassEntries)
 
             return GlassContextMenuContent(
                 header: GlassMenuHeader(
@@ -1661,7 +1651,7 @@ private struct ChangeListFileRowView: View {
     let onCommitOnlyThisFile: () -> Void
     let onDiscard: () -> Void
     let onSelect: () -> Void
-    let onCopyPath: () -> Void
+    let copyMenu: FileCopyMenu
     let onOpenSource: () -> Void
     let onRevealInFinder: () -> Void
     let onCreatePatch: () -> Void
@@ -1862,12 +1852,7 @@ private struct ChangeListFileRowView: View {
             action: onCopyPatch
         )))
 
-        entries.append(.action(GlassMenuAction(
-            title: lang.t("复制相对路径", "Copy Relative Path"),
-            icon: "link",
-            tint: Color(hex: 0x6B7280),
-            action: onCopyPath
-        )))
+        entries.append(contentsOf: copyMenu.glassEntries)
 
         return GlassContextMenuContent(
             header: GlassMenuHeader(

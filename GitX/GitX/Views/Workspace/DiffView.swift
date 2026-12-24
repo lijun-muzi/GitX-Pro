@@ -11,6 +11,8 @@ struct DiffView: View {
     let files: [DiffFile]
     var isLoading: Bool = false
     var headerTitle: String? = nil
+    var copyMenu: FileCopyMenu? = nil
+    var loadError: String? = nil
     var mode: DiffActionMode = .readOnly
     var onStageHunk: ((DiffFile, DiffHunk) -> Void)? = nil
     var onUnstageHunk: ((DiffFile, DiffHunk) -> Void)? = nil
@@ -58,22 +60,22 @@ struct DiffView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
+                .contentShape(Rectangle())
+                .help(title)
+                .contextMenu { copyMenu }
                 GlassHairlineDivider()
             }
 
             if isLoading {
                 ProgressView(lang.t("加载 Diff...", "Loading diff..."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let loadError {
+                notice(lang.t("加载差异失败", "Could not load diff"), detail: loadError, icon: "exclamationmark.triangle")
             } else if files.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "doc.plaintext")
-                        .font(.system(size: 26))
-                        .foregroundStyle(.tertiary)
-                    Text(lang.t("没有可显示的文本差异", "No text diff to display"))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                notice(lang.t("没有可显示的文本差异", "No text diff to display"))
+            } else if files.count == 1, let file = files.first,
+                      file.hunks.isEmpty, !file.isBinary, !file.isTruncated {
+                metadataNotice(file)
             } else {
                 NativeDiffTableView(
                     files: files,
@@ -87,6 +89,44 @@ struct DiffView: View {
             }
         }
         .workspacePanel()
+    }
+
+    @ViewBuilder
+    private func metadataNotice(_ file: DiffFile) -> some View {
+        if file.rawText.contains("\nrename from "), let oldPath = file.oldPath {
+            notice(lang.t("文件已重命名，内容未变", "File renamed without content changes"),
+                   detail: "\(oldPath)\n↓\n\(file.newPath)", icon: "arrow.right.doc")
+        } else if file.rawText.contains("\nold mode ") {
+            let modes = file.rawText.split(separator: "\n").filter {
+                $0.hasPrefix("old mode ") || $0.hasPrefix("new mode ")
+            }
+            notice(lang.t("文件模式已更改", "File mode changed"), detail: modes.joined(separator: "\n"))
+        } else if file.rawText.contains("\nnew file mode ") {
+            notice(lang.t("新增空文件", "Empty file added"))
+        } else if file.rawText.contains("\ndeleted file mode ") {
+            notice(lang.t("删除空文件", "Empty file deleted"))
+        } else {
+            notice(lang.t("没有可显示的文本差异", "No text diff to display"))
+        }
+    }
+
+    private func notice(_ title: String, detail: String? = nil, icon: String = "doc.plaintext") -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 26))
+                .foregroundStyle(.tertiary)
+            Text(title).font(.system(size: 12.5))
+            if let detail {
+                Text(detail)
+                    .font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled)
+                    .help(detail)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .foregroundStyle(.secondary)
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

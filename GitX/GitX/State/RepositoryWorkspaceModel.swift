@@ -201,6 +201,8 @@ final class RepositoryWorkspaceModel {
     var selectedCommitFiles: [CommitFileStat] = []
     var selectedCommitFilePath: String?
     var selectedCommitDiffFiles: [DiffFile] = []
+    private(set) var isLoadingCommitDiff = false
+    private(set) var commitDiffError: String?
     var isLoadingHistory: Bool = false
     var hasMoreCommits: Bool = true
     private var historyLoadedOnce: Bool = false
@@ -352,6 +354,7 @@ final class RepositoryWorkspaceModel {
         conflictLoadTask?.cancel()
         commitSelectTask?.cancel()
         commitFileDiffTask?.cancel()
+        isLoadingCommitDiff = false
         worktreeStatusTask?.cancel()
     }
 
@@ -1916,8 +1919,7 @@ final class RepositoryWorkspaceModel {
             if reset {
                 if commits.isEmpty {
                     commitSelectTask?.cancel()
-                    commitFileDiffTask?.cancel()
-                    selectedCommitFilePath = nil
+                    clearCommitFileSelection()
                 }
                 if preserveSelection {
                     if wasSelectingUncommitted && !changes.isEmpty {
@@ -1935,8 +1937,6 @@ final class RepositoryWorkspaceModel {
                     } else {
                         isSelectingUncommittedInHistory = false
                         selectedCommit = nil
-                        selectedCommitFiles = []
-                        selectedCommitDiffFiles = []
                     }
                 } else if !changes.isEmpty && wasSelectingUncommitted {
                     selectUncommittedInHistory()
@@ -1945,8 +1945,6 @@ final class RepositoryWorkspaceModel {
                 } else {
                     isSelectingUncommittedInHistory = false
                     selectedCommit = nil
-                    selectedCommitFiles = []
-                    selectedCommitDiffFiles = []
                 }
             }
         } catch {
@@ -1959,19 +1957,27 @@ final class RepositoryWorkspaceModel {
         isSelectingUncommittedInHistory = true
         selectedCommit = nil
         commitSelectTask?.cancel()
-        commitFileDiffTask?.cancel()
+        clearCommitFileSelection()
         if selectedFile == nil {
             autoSelectFirstFile()
         }
     }
 
+    private func clearCommitFileSelection() {
+        commitFileDiffTask?.cancel()
+        isLoadingCommitDiff = false
+        commitDiffError = nil
+        selectedCommitFiles = []
+        selectedCommitFilePath = nil
+        selectedCommitDiffFiles = []
+    }
+
     func selectCommit(_ commit: GitCommit) {
         isSelectingUncommittedInHistory = false
         selectedCommit = commit
-        selectedCommitFilePath = nil
-        selectedCommitDiffFiles = []
         commitSelectTask?.cancel()
-        commitFileDiffTask?.cancel()
+        clearCommitFileSelection()
+        isLoadingCommitDiff = true
         commitSelectTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -1979,32 +1985,41 @@ final class RepositoryWorkspaceModel {
                 guard !Task.isCancelled else { return }
                 self.selectedCommitFiles = files
                 if let first = files.first {
-                    self.selectCommitFile(first.path)
+                    self.selectCommitFile(first)
+                } else {
+                    self.isLoadingCommitDiff = false
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                self.selectedCommitFiles = []
+                self.isLoadingCommitDiff = false
+                self.commitDiffError = error.localizedDescription
             }
         }
     }
 
-    func selectCommitFile(_ filePath: String) {
+    func selectCommitFile(_ file: CommitFileStat) {
         guard let commit = selectedCommit else { return }
-        selectedCommitFilePath = filePath
         commitFileDiffTask?.cancel()
+        selectedCommitFilePath = file.path
+        selectedCommitDiffFiles = []
+        commitDiffError = nil
+        isLoadingCommitDiff = true
         commitFileDiffTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let diff = try await GitService.commitFileDiff(
                     at: self.repository.path,
                     hash: commit.hash,
-                    filePath: filePath
+                    filePath: file.path,
+                    oldPath: file.oldPath
                 )
                 guard !Task.isCancelled else { return }
                 self.selectedCommitDiffFiles = diff
+                self.isLoadingCommitDiff = false
             } catch {
                 guard !Task.isCancelled else { return }
-                self.selectedCommitDiffFiles = []
+                self.isLoadingCommitDiff = false
+                self.commitDiffError = error.localizedDescription
             }
         }
     }
