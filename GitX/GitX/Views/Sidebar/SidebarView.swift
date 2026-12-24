@@ -24,7 +24,7 @@ struct SidebarView: View {
     @State private var sidebarRemoveTarget: SidebarRemoveWorktreeTarget?
 
     var body: some View {
-        let inset: CGFloat = glass ? 8 : 0
+        let inset: CGFloat = glass ? 7 : 0
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text("GitX-Pro")
@@ -48,7 +48,7 @@ struct SidebarView: View {
             .padding(.bottom, inset)
             .background(TitlebarDragZoomArea())
 
-            // Elevated Search Capsule with embedded ⌘K
+            // Repository filter with embedded ⌘K
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11.5, weight: .medium))
@@ -85,11 +85,11 @@ struct SidebarView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background {
-                RoundedRectangle(cornerRadius: glass ? 16 : 11, style: .continuous)
-                    .fill(glass ? Color.primary.opacity(0.06) : GitXTheme.cardSurface(scheme: scheme))
+                RoundedRectangle(cornerRadius: glass ? 10 : 11, style: .continuous)
+                    .fill(glass ? GlassPalette(scheme: scheme).surface.opacity(0.9) : GitXTheme.cardSurface(scheme: scheme))
                     .overlay {
-                        RoundedRectangle(cornerRadius: glass ? 16 : 11, style: .continuous)
-                            .strokeBorder(glass ? Color.white.opacity(0.35) : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: glass ? 10 : 11, style: .continuous)
+                            .strokeBorder(glass ? GlassPalette(scheme: scheme).border : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
                     }
                     .shadow(color: Color.black.opacity(scheme == .dark ? 0.16 : 0.03), radius: 5, x: 0, y: 2)
             }
@@ -119,6 +119,7 @@ struct SidebarView: View {
                     session.selectedDestination = .globalStats
                 }
             }
+            .navigationHighlight(session.selectedDestination, axis: .vertical)
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
 
@@ -314,6 +315,7 @@ struct SidebarView: View {
                         .padding(.vertical, 28)
                     }
                 }
+                .navigationHighlight(session.selectedDestination, axis: .vertical)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 16)
             }
@@ -378,7 +380,7 @@ struct SidebarView: View {
         }
         .background {
             if glass {
-                NavigationGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous), role: .sidebar)
+                NavigationGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), role: .sidebar)
             } else {
                 GitXTheme.sidebarBackground(scheme: scheme).ignoresSafeArea()
             }
@@ -445,13 +447,11 @@ struct SidebarView: View {
         return Button(action: action) {
             if glass {
                 HStack(spacing: 9) {
-                    Image(systemName: icon).frame(width: 18).foregroundStyle(palette.accent)
+                    Image(systemName: icon).frame(width: 18)
                     Text(title)
                     Spacer()
                     if let badge {
-                        Text(badge).monospacedDigit().font(.system(size: 11, weight: .medium))
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.primary.opacity(0.065), in: Capsule())
+                        Text(badge).monospacedDigit().font(.system(size: 12, weight: .medium))
                     }
                 }
                 .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
@@ -460,7 +460,7 @@ struct SidebarView: View {
                 .frame(height: 33)
                 .background {
                     if isSelected {
-                        NavigationGlass(shape: RoundedRectangle(cornerRadius: 12, style: .continuous), role: .selection)
+                        Color.clear.anchorPreference(key: NavigationSelectionAnchor.self, value: .bounds) { $0 }
                     }
                 }
                 .contentShape(Rectangle())
@@ -556,7 +556,7 @@ struct SidebarView: View {
         return VStack(alignment: .leading, spacing: 2) {
             SidebarHoverableRow(isSelected: isSelected, accentColor: accent) {
                 HStack(spacing: 9) {
-                    RepoAvatarBadge(name: repo.name, accentIndex: repo.accentIndex, size: glass ? 25 : 26, cornerRadius: 7, imagePath: store.iconPath(for: repo))
+                    RepoAvatarBadge(name: repo.name, accentIndex: repo.accentIndex, size: glass ? 20 : 26, cornerRadius: 7, imagePath: store.iconPath(for: repo))
                         .foregroundStyle(glass && isSelected ? accent : Color.secondary)
 
                     VStack(alignment: .leading, spacing: 1.5) {
@@ -1000,7 +1000,7 @@ private struct SidebarHoverableRow<Content: View>: View {
         content
             .background {
                 if glass && isSelected {
-                    NavigationGlass(shape: RoundedRectangle(cornerRadius: 13, style: .continuous), role: .selection)
+                    Color.clear.anchorPreference(key: NavigationSelectionAnchor.self, value: .bounds) { $0 }
                 } else if isSelected {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(GitXTheme.cardSurface(scheme: scheme))

@@ -225,6 +225,8 @@ final class RepositoryWorkspaceModel {
     // Sheets
     var showCreateBranchSheet: Bool = false
     var branchStartPoint: String?
+    var pendingBranchDeletion: BranchDeletionPlan?
+    private var preparingBranchDeletion = false
     var showSaveStashSheet: Bool = false
     var showCreateTagSheet: Bool = false
     var tagTargetHash: String?
@@ -1125,7 +1127,11 @@ final class RepositoryWorkspaceModel {
 
     // MARK: - Staging & Hunk Actions
 
-    func performAction(_ label: String, operation: @escaping () async throws -> Void) async {
+    func performAction(
+        _ label: String,
+        successMessage: ((RepositoryStatusSummary) throws -> String)? = nil,
+        operation: @escaping () async throws -> Void
+    ) async {
         isBusy = true
         busyMessage = label
         errorMessage = nil
@@ -1148,7 +1154,8 @@ final class RepositoryWorkspaceModel {
                 )
             }
             lastAutoSyncAt = Date()
-            appStore?.showToast(L10n.t("\(label)完成", "\(label) completed"))
+            let message = try successMessage?(statusSummary) ?? L10n.t("\(label)完成", "\(label) completed")
+            appStore?.showToast(message)
         } catch {
             await refreshStatusAndChanges()
             if hasConflicts {
@@ -2340,12 +2347,33 @@ final class RepositoryWorkspaceModel {
         }
     }
 
-    func checkoutBranch(_ name: String) async {
-        await performAction(L10n.t("切换至 \(name)", "Checkout \(name)")) {
-            try await GitService.checkoutBranch(at: self.repository.path, name: name)
-            await self.loadBranchesAndMeta(force: true)
-            if self.historyLoadedOnce { await self.loadHistory(reset: true) }
+    func checkoutBranch(_ branch: GitBranch) async {
+        guard !isBusy else { return }
+        await performAction(L10n.t("切换至 \(branch.name)", "Checkout \(branch.name)"), successMessage: { status in
+            let matches = branch.isRemote
+                ? status.upstream == branch.name || status.upstream == branch.shortName
+                : status.currentBranch == branch.shortName
+            guard !status.isMissing, !status.isDetachedHead, matches else {
+                throw GitService.BranchCheckoutError.unverified(branch)
+            }
+            return L10n.t("已切换至本地分支 \(status.currentBranch)", "Switched to local branch \(status.currentBranch)")
+        }) {
+            try await GitService.checkoutBranch(at: self.repository.path, branch: branch)
+            await self.refreshBranchViews()
         }
+    }
+
+    func checkoutCommit(_ hash: String) async {
+        guard !isBusy else { return }
+        await performAction(L10n.t("检出提交 \(hash.prefix(8))（游离 HEAD）", "Checkout commit \(hash.prefix(8)) (Detached HEAD)")) {
+            try await GitService.checkoutCommit(at: self.repository.path, hash: hash)
+            await self.refreshBranchViews()
+        }
+    }
+
+    private func refreshBranchViews() async {
+        await loadBranchesAndMeta(force: true)
+        if historyLoadedOnce { await loadHistory(reset: true) }
     }
 
     func createBranch(name: String, startPoint: String?, checkout: Bool) async {
@@ -2356,37 +2384,51 @@ final class RepositoryWorkspaceModel {
         }
     }
 
-    func deleteBranch(_ name: String, force: Bool = false) async {
-        await performAction(L10n.t("删除分支 \(name)", "Delete branch \(name)")) {
-            try await GitService.deleteBranch(at: self.repository.path, name: name, force: force)
-            await self.loadBranchesAndMeta(force: true)
-            if self.historyLoadedOnce { await self.loadHistory(reset: true) }
+    func requestBranchDeletion(_ request: BranchDeletionPlan.Request) async {
+        guard !isBusy, !preparingBranchDeletion, pendingBranchDeletion == nil else { return }
+        preparingBranchDeletion = true
+        defer { preparingBranchDeletion = false }
+        do {
+            let plan = try await GitService.branchDeletionPlan(at: repository.path, for: request)
+            guard !Task.isCancelled, !isBusy, plan.path == repository.path else { return }
+            guard !plan.names.isEmpty else {
+                appStore?.showToast(L10n.t("没有可清理的已合并分支", "No merged branches to clean up"))
+                return
+            }
+            pendingBranchDeletion = plan
+        } catch {
+            appStore?.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func confirmBranchDeletion(_ plan: BranchDeletionPlan, scope: BranchDeletionPlan.Scope) async {
+        guard pendingBranchDeletion?.id == plan.id, !isBusy, repository.path == plan.path,
+              let name = plan.names.first, scope == .local || plan.remoteName != nil else { return }
+        pendingBranchDeletion = nil
+        let label: String
+        if plan.isCleanup {
+            label = L10n.t("清理 \(plan.names.count) 个已合并的本地分支", "Clean up \(plan.names.count) merged local branches")
+        } else if scope == .localAndRemote, let remote = plan.remoteName {
+            label = L10n.t("删除本地分支 \(name) 和远程分支 \(remote)", "Delete local branch \(name) and remote branch \(remote)")
+        } else {
+            label = L10n.t("删除本地分支 \(name)", "Delete local branch \(name)")
+        }
+        await performAction(label) {
+            do {
+                try await GitService.deleteBranches(plan, scope: scope)
+            } catch {
+                // A remote deletion or part of a batch may have succeeded before a later failure.
+                await self.refreshBranchViews()
+                throw error
+            }
+            await self.refreshBranchViews()
         }
     }
 
     func mergeBranch(_ name: String) async {
         await performAction(L10n.t("合并分支 \(name)", "Merge branch \(name)")) {
             try await GitService.mergeBranch(at: self.repository.path, name: name)
-            await self.loadBranchesAndMeta(force: true)
-            if self.historyLoadedOnce { await self.loadHistory(reset: true) }
-        }
-    }
-
-    func cleanMergedBranches() async {
-        do {
-            let merged = try await GitService.mergedLocalBranches(at: repository.path)
-            guard !merged.isEmpty else {
-                appStore?.showToast(L10n.t("没有可清理的已合并分支", "No merged branches to clean up"))
-                return
-            }
-            for branch in merged {
-                try? await GitService.deleteBranch(at: repository.path, name: branch, force: false)
-            }
-            await loadBranchesAndMeta(force: true)
-            if historyLoadedOnce { await loadHistory(reset: true) }
-            appStore?.showToast(L10n.t("已清理 \(merged.count) 个已合并分支", "Cleaned up \(merged.count) merged branches"))
-        } catch {
-            appStore?.showToast(L10n.t("清理失败：\(error.localizedDescription)", "Cleanup failed: \(error.localizedDescription)"), isError: true)
+            await self.refreshBranchViews()
         }
     }
 

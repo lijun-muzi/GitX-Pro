@@ -45,7 +45,7 @@ struct SettingsView: View {
     var body: some View {
         ZStack {
             if glass {
-                GlassWindowBackground(accentIndex: accentIndex)
+                GlassWindowBackground()
             } else {
                 AmbientCanvasBackground(accentIndex: accentIndex)
             }

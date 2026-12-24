@@ -3,6 +3,7 @@ import Foundation
 struct GitBranch: Identifiable, Hashable, Sendable {
     var id: String { "\(isRemote ? "remote" : "local"):\(name)" }
     let name: String
+    /// Relative to refs/heads/ or refs/remotes/, even when Git disambiguates the display name.
     let shortName: String
     let isRemote: Bool
     let isCurrent: Bool

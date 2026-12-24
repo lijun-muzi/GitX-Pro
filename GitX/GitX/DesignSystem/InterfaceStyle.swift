@@ -65,14 +65,16 @@ private struct ActionPointer: ViewModifier {
 struct GlassPalette {
     let scheme: ColorScheme
 
-    var canvas: Color { scheme == .dark ? Color(hex: 0x181A1F) : .white }
-    var surface: Color { scheme == .dark ? Color(hex: 0x1E2128) : .white }
-    var sidebar: Color { Color(hex: scheme == .dark ? 0x1E2128 : 0xF6F8FB) }
-    var secondary: Color { Color(hex: scheme == .dark ? 0xBDC4D1 : 0x4B5463) }
-    var accent: Color { Color(hex: scheme == .dark ? 0x83BDFF : 0x0755BB) }
-    var selection: Color { Color(hex: scheme == .dark ? 0x213E61 : 0xE1EEFF) }
-    var border: Color { Color(hex: scheme == .dark ? 0x383B41 : 0xE7E9ED) }
-    var control: Color { Color(hex: scheme == .dark ? 0x303136 : 0xEFF1F4) }
+    var canvas: Color { scheme == .dark ? Color(hex: 0x1C1C1E) : .white }
+    var surface: Color { scheme == .dark ? Color(hex: 0x232325) : .white }
+    var sidebar: Color { Color(hex: scheme == .dark ? 0x242426 : 0xEFF0F3) }
+    var grouped: Color { Color(hex: scheme == .dark ? 0x29292C : 0xF2F3F6) }
+    var secondary: Color { Color(hex: scheme == .dark ? 0xBFC2C8 : 0x545B65) }
+    var accent: Color { Color(hex: scheme == .dark ? 0x8DC4FF : 0x0755BB) }
+    var selection: Color { Color(hex: scheme == .dark ? 0x203B58 : 0xE8F2FF) }
+    var border: Color { Color(hex: scheme == .dark ? 0x404043 : 0xE7E9ED) }
+    var control: Color { Color(hex: scheme == .dark ? 0x363638 : 0xEFF1F4) }
+    var selectedSegment: Color { scheme == .dark ? Color(hex: 0x58585B) : .white }
     static let primaryButton = Color(hex: 0x065DC5)
 }
 
@@ -95,40 +97,72 @@ private struct WindowMaterial: NSViewRepresentable {
 }
 
 struct GlassWindowBackground: View {
-    let accentIndex: Int
     @Environment(\.colorScheme) private var scheme
     @Environment(\.navigationTransparency) private var amount
 
     var body: some View {
-        let palette = GlassPalette(scheme: scheme)
-        let tint = GitXTheme.accentColor(for: accentIndex)
         ZStack {
-            if amount > 0 {
-                WindowMaterial()
-                // Keep most of the system material visible. The active folder
-                // lends its color to the sidebar and the sync controls.
-                reflection(.cyan, at: .topLeading, radius: 290, strength: 0.36)
-                reflection(tint, at: UnitPoint(x: 0.04, y: 0.37), radius: 320, strength: 0.52)
-                reflection(.pink, at: UnitPoint(x: 0.14, y: 0.88), radius: 310, strength: 0.28)
-                reflection(tint, at: UnitPoint(x: 0.58, y: 0), radius: 330, strength: 0.34)
-                reflection(.indigo, at: UnitPoint(x: 0.86, y: 0.16), radius: 250, strength: 0.29)
-            }
-            palette.canvas.opacity(1 - amount)
+            if amount > 0 { WindowMaterial() }
+            GlassPalette(scheme: scheme).canvas.opacity(1 - amount)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
+}
 
-    private func reflection(_ color: Color, at center: UnitPoint, radius: CGFloat, strength: Double) -> some View {
-        RadialGradient(colors: [color.opacity(strength), .clear], center: center,
-                       startRadius: 0, endRadius: radius)
+// Move one highlight inside each scrollable region. The labels, drag targets and
+// close buttons never participate in the animation or move with the highlight.
+struct NavigationSelectionAnchor: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
     }
 }
 
-// The reading panes use the opaque canvas. Only navigation receives this material.
+extension View {
+    func navigationHighlight(_ selection: NavigationDestination, axis: Axis) -> some View {
+        backgroundPreferenceValue(NavigationSelectionAnchor.self) { anchor in
+            if let anchor {
+                GeometryReader { proxy in
+                    NavigationHighlight(selection: selection, axis: axis, rect: proxy[anchor])
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+private struct NavigationHighlight: View {
+    let selection: NavigationDestination
+    let axis: Axis
+    let rect: CGRect
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let palette = GlassPalette(scheme: scheme)
+        let horizontal = axis == .horizontal
+        RoundedRectangle(cornerRadius: horizontal ? 9 : 10, style: .continuous)
+            .fill(horizontal ? palette.control : palette.selection)
+            .frame(width: rect.width, height: rect.height)
+            .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? nil : selection) { content, stretch in
+                content.scaleEffect(x: horizontal ? stretch : 1, y: horizontal ? 1 : stretch)
+            } keyframes: { _ in
+                CubicKeyframe(1.045, duration: 0.09)
+                CubicKeyframe(1.0, duration: 0.2)
+            }
+            .position(x: rect.midX, y: rect.midY)
+            .animation(reduceMotion ? nil : .spring(response: 0.29, dampingFraction: 0.88), value: selection)
+    }
+}
+
+/// Apply the preference only to the neutral backing. Text and symbols stay opaque.
+/// Selection and content surfaces don't add extra glass over the navigation layer.
 struct NavigationGlass<S: InsettableShape>: View {
-    enum Role { case toolbar, selection, sidebar }
+    enum Role { case toolbar, sidebar }
     let shape: S
     var role: Role = .toolbar
     @Environment(\.colorScheme) private var scheme
@@ -137,46 +171,42 @@ struct NavigationGlass<S: InsettableShape>: View {
 
     var body: some View {
         let palette = GlassPalette(scheme: scheme)
-        let dark = scheme == .dark
-        let base = role == .sidebar ? palette.sidebar : role == .selection ? palette.selection : palette.surface
-        let rim = Color.white.opacity(dark ? 0.39 : 0.96)
-        let edge = Color.black.opacity(dark ? 0.36 : 0.14)
-        ZStack {
-            if amount > 0 && role == .toolbar { toolbarMaterial }
-            // The sidebar sits directly on the window blur. Avoid a second
-            // material there, which would wash out all the incoming color.
-            shape.fill(base.opacity(role == .sidebar && amount > 0 ? 0.24 : 1 - amount))
+        let base = role == .sidebar ? palette.sidebar : palette.grouped
+        Group {
             if amount > 0 {
-                shape.fill(LinearGradient(
-                    stops: [
-                        .init(color: .white.opacity(dark ? 0.14 : 0.50), location: 0),
-                        .init(color: .clear, location: 0.39),
-                        .init(color: .clear, location: 0.82),
-                        .init(color: edge.opacity(0.21), location: 1)
-                    ],
-                    startPoint: .top, endPoint: .bottom
-                ))
+                material(base: base)
+            } else {
+                shape.fill(base)
             }
-            shape.strokeBorder(
-                LinearGradient(colors: [rim, rim.opacity(0.16), edge], startPoint: .top, endPoint: .bottom),
-                lineWidth: 1
-            )
-            shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.52 : 0.10), lineWidth: 0.5)
         }
-        .shadow(color: .black.opacity(dark ? 0.24 : 0.10), radius: role == .selection ? 2 : 6, y: 3)
+        .overlay {
+            if contrast == .increased {
+                shape.strokeBorder(Color.primary.opacity(0.5), lineWidth: 1)
+            } else if amount == 0 {
+                shape.strokeBorder(palette.border, lineWidth: 1)
+            } else {
+                shape.strokeBorder(Color.primary.opacity(scheme == .dark ? 0.12 : 0.085), lineWidth: 0.75)
+            }
+        }
+        .shadow(color: .black.opacity(amount > 0 ? 0.05 : 0), radius: 3, y: 1)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder private var toolbarMaterial: some View {
+    @ViewBuilder private func material(base: Color) -> some View {
+        let backing = shape.fill(base.opacity(1 - amount))
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            Color.clear.glassEffect(.clear, in: shape)
+            backing.glassEffect(.regular, in: shape)
         } else {
-            shape.fill(.ultraThinMaterial)
+            fallback(backing)
         }
         #else
-        shape.fill(.ultraThinMaterial)
+        fallback(backing)
         #endif
+    }
+
+    private func fallback(_ backing: some View) -> some View {
+        backing.background { shape.fill(.regularMaterial) }
     }
 }

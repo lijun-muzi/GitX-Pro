@@ -41,6 +41,7 @@ struct ActiveRepoTabBar: View {
     @State private var dropTargetTabId: UUID?
     @State private var isDropTargetedEnd = false
     @State private var isScrollingTabs = false
+    @State private var compactSwitcher = false
 
     private var openRepos: [SavedRepository] {
         let lookup = Dictionary(store.repositories.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -86,6 +87,9 @@ struct ActiveRepoTabBar: View {
                                             }
                                         }
                                     )
+                                    .scrollTransition(glass ? .interactive.threshold(.visible(0.55)) : .identity, axis: .horizontal) { tab, phase in
+                                        tab.opacity(phase.isIdentity ? 1 : 0)
+                                    }
                                     .id(repo.id)
                                 }
 
@@ -101,6 +105,7 @@ struct ActiveRepoTabBar: View {
                                         }
                                     }
                             }
+                            .navigationHighlight(session.selectedDestination, axis: .horizontal)
                             .padding(.vertical, 2)
                             .background(TabBarHoverLockOverlay())
 
@@ -180,18 +185,24 @@ struct ActiveRepoTabBar: View {
             if repos.count >= 2 {
                 PreviousRepoSwitchPill(
                     previousRepo: previousRepository(in: store.repositories),
+                    compact: glass && compactSwitcher,
                     onSwitch: {
                         store.switchToPreviousRepository(in: session)
                     }
                 )
             }
         }
+        .onGeometryChange(for: Bool.self) { geometry in
+            geometry.size.width < 740
+        } action: { compactSwitcher = $0 }
         .padding(.leading, session.isSidebarVisible ? 16 : 156)
         .padding(.trailing, 16)
         .frame(height: titlebarHeight)
         .background {
             ZStack {
-                if !glass {
+                if glass {
+                    GlassPalette(scheme: scheme).canvas.opacity(0.85)
+                } else {
                     Rectangle()
                         .fill(GitXTheme.cardSurface(scheme: scheme).opacity(scheme == .dark ? 0.55 : 0.6))
                 }
@@ -200,7 +211,7 @@ struct ActiveRepoTabBar: View {
             .overlay(alignment: .bottom) {
                 let highlighted = isDropTargetedEnd || (store.activeTabDrag?.hoveredTargetSessionId == session.id && store.activeTabDrag?.sourceSessionId != session.id)
                 Rectangle()
-                    .fill(highlighted ? Color(hex: 0x3B82F6).opacity(0.75) : glass ? .clear : GitXTheme.cardBorder(scheme: scheme))
+                    .fill(highlighted ? Color(hex: 0x3B82F6).opacity(0.75) : glass ? GlassPalette(scheme: scheme).border : GitXTheme.cardBorder(scheme: scheme))
                     .frame(height: highlighted ? 2 : 1)
                     .allowsHitTesting(false)
             }
@@ -224,6 +235,7 @@ struct ActiveRepoTabBar: View {
 private struct PreviousRepoSwitchPill: View {
     @Environment(\.isGlassUI) private var glass
     let previousRepo: SavedRepository?
+    let compact: Bool
     let onSwitch: () -> Void
 
     @Environment(AppStore.self) private var store
@@ -231,15 +243,22 @@ private struct PreviousRepoSwitchPill: View {
     @Environment(\.appLanguage) private var lang
     @State private var isHovered = false
 
+    private var switchLabel: String {
+        if let previousRepo {
+            return lang.t("切换到 \(previousRepo.name) (⌃Tab)", "Switch to \(previousRepo.name) (⌃Tab)")
+        }
+        return lang.t("在最近两个项目间快速切换 (⌃Tab)", "Switch between the two most recent repositories (⌃Tab)")
+    }
+
     var body: some View {
-        let accent = previousRepo.map { GitXTheme.accentColor(for: $0.accentIndex) } ?? Color(hex: 0x3B82F6)
+        let accent = glass ? GlassPalette(scheme: scheme).accent : previousRepo.map { GitXTheme.accentColor(for: $0.accentIndex) } ?? Color(hex: 0x3B82F6)
         Button(action: onSwitch) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.left.arrow.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(isHovered ? accent : .secondary)
 
-                if let previousRepo {
+                if let previousRepo, !compact {
                     RepoAvatarBadge(
                         name: previousRepo.name,
                         accentIndex: previousRepo.accentIndex,
@@ -290,7 +309,8 @@ private struct PreviousRepoSwitchPill: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(lang.t("在最近两个项目间快速切换 (⌃Tab)", "Switch between the two most recent repositories (⌃Tab)"))
+        .help(switchLabel)
+        .accessibilityLabel(switchLabel)
         .fixedSize(horizontal: true, vertical: false)
         .onHover { isHovered = $0 }
     }
@@ -350,7 +370,7 @@ private struct ActiveRepoTabChip: View {
 
                 Text(repo.name)
                     .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
-                    .foregroundStyle(isActive ? .primary : .secondary)
+                    .foregroundStyle(isActive ? Color.primary : glass ? GlassPalette(scheme: scheme).secondary : Color.secondary)
                     .lineLimit(1)
 
                 if let summary, !summary.isMissing {
@@ -411,9 +431,10 @@ private struct ActiveRepoTabChip: View {
         }
         .background {
             if glass && isActive {
-                NavigationGlass(shape: Capsule(), role: .selection)
+                Color.clear.anchorPreference(key: NavigationSelectionAnchor.self, value: .bounds) { $0 }
             } else if glass && effectiveHovered {
-                Capsule().fill(GitXTheme.subtleFill(scheme: scheme))
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(GitXTheme.subtleFill(scheme: scheme))
             } else if isActive {
                 Capsule(style: .continuous)
                     .fill(GitXTheme.cardSurface(scheme: scheme))

@@ -6,8 +6,6 @@ struct HistoryView: View {
         glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: model.repository.accentIndex)
     }
     @Bindable var model: RepositoryWorkspaceModel
-    @Binding var reflectedLane: Int?
-    @Environment(\.navigationTransparency) private var transparency
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
     @State private var resetTarget: (hash: String, mode: String, label: String)?
@@ -188,15 +186,6 @@ struct HistoryView: View {
             .frame(width: columns.scrollWidth, alignment: .leading)
         }
         .scrollPosition($tablePosition)
-        .onScrollGeometryChange(for: Int?.self) { geometry in
-            guard transparency > 0, geometry.contentOffset.y >= rowHeight else { return nil }
-            let uncommitted = !model.changes.isEmpty && model.historyFilter.isEmpty
-            let index = Int(geometry.contentOffset.y / rowHeight) - (uncommitted ? 1 : 0)
-            return model.graphRows.indices.contains(index) ? model.graphRows[index].colorIndex : nil
-        } action: { _, lane in
-            reflectedLane = lane
-        }
-        .onDisappear { reflectedLane = nil }
         .onScrollGeometryChange(for: CGPoint.self) { geometry in
             columns.graphOverflow > 0 ? geometry.contentOffset : .zero
         } action: { _, value in
@@ -464,7 +453,7 @@ struct HistoryView: View {
             }
             Divider()
             Button(lang.t("检出此提交 (Detached HEAD)", "Checkout Commit (Detached HEAD)")) {
-                Task { await model.checkoutBranch(row.commit.hash) }
+                Task { await model.checkoutCommit(row.commit.hash) }
             }
             Button(lang.t("Cherry-pick 到当前分支", "Cherry-pick to Current Branch")) {
                 Task { await model.cherryPick(row.commit.hash) }

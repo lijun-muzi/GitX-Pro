@@ -188,7 +188,7 @@ struct GlobalDashboardView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .frame(width: 32, height: 32)
-                    .background(palette.sidebar, in: Circle())
+                    .background(palette.grouped, in: Circle())
                     .contentShape(Circle())
             }
             .menuStyle(.button)
@@ -319,7 +319,7 @@ struct GlobalDashboardView: View {
         .padding(.vertical, 7.5)
         .background {
             Capsule(style: .continuous)
-                .fill(isGlassUI ? palette.sidebar : GitXTheme.cardSurface(scheme: scheme))
+                .fill(isGlassUI ? palette.grouped : GitXTheme.cardSurface(scheme: scheme))
                 .overlay {
                     Capsule(style: .continuous)
                         .strokeBorder(isGlassUI ? palette.border : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)

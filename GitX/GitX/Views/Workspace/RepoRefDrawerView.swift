@@ -23,15 +23,15 @@ struct RepoRefDrawerView: View {
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var worktreeTint: Color {
-        glass ? Color(hex: scheme == .dark ? 0x5EEAD4 : 0x0F766E) : Color(hex: 0x0EA5E9)
+        glass ? Color(hex: scheme == .dark ? 0x8ACBC6 : 0x336E6D) : Color(hex: 0x0EA5E9)
     }
 
     private var stashTint: Color {
-        glass ? Color(hex: scheme == .dark ? 0xFCD34D : 0xA16207) : Color(hex: 0x8B5CF6)
+        glass ? GlassPalette(scheme: scheme).secondary : Color(hex: 0x8B5CF6)
     }
 
     private var remoteTint: Color {
-        glass ? Color(hex: scheme == .dark ? 0xC4B5FD : 0x6953B8) : Color(hex: 0x3B82F6)
+        glass ? GlassPalette(scheme: scheme).secondary : Color(hex: 0x3B82F6)
     }
 
     private var tagTint: Color {
@@ -68,7 +68,7 @@ struct RepoRefDrawerView: View {
                         title: lang.t("本地分支", narrow ? "Local" : "Local Branches"),
                         icon: "arrow.triangle.branch",
                         count: results.local.count,
-                        tint: glass ? GlassPalette(scheme: scheme).accent : Color(hex: 0x10B981),
+                        tint: glass ? GlassPalette(scheme: scheme).secondary : Color(hex: 0x10B981),
                         isExpanded: $localExpanded,
                         isFirst: true,
                         addHelp: lang.t("新建分支", "New Branch")
@@ -173,7 +173,7 @@ struct RepoRefDrawerView: View {
             .onChange(of: term) { collapsedResults.removeAll() }
         }
         .frame(width: width)
-        .background { if glass { GlassPalette(scheme: scheme).sidebar.opacity(0.52) } }
+        .background { if glass { GlassPalette(scheme: scheme).grouped.opacity(0.58) } }
         .workspacePanel()
         .onAppear {
             if model.worktrees.count > 1 {
@@ -300,7 +300,7 @@ struct RepoRefDrawerView: View {
                                     .foregroundStyle(.secondary)
                                     .frame(width: 10)
                                 Image(systemName: isOpen ? "folder.fill" : "folder")
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(glass ? GlassPalette(scheme: scheme).secondary : Color.accentColor)
                                 Text(row.title)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
@@ -321,7 +321,7 @@ struct RepoRefDrawerView: View {
     }
 
     private func branchRow(_ branch: GitBranch, title: String) -> some View {
-        let occupied = (!branch.isRemote && !branch.isCurrent) ? model.worktreeByBranch[branch.name] : nil
+        let occupied = (!branch.isRemote && !branch.isCurrent) ? model.worktreeByBranch[branch.shortName] : nil
 
         return DrawerHoverRow(isActive: branch.isCurrent) {
             HStack(spacing: 6.5) {
@@ -362,7 +362,7 @@ struct RepoRefDrawerView: View {
             if let occupied {
                 Task { _ = await store.openWorktree(occupied, from: model.repository, inNewWindow: false) }
             } else if !branch.isCurrent {
-                Task { await model.checkoutBranch(branch.name) }
+                Task { await model.checkoutBranch(branch) }
             }
         }
         .contextMenu {
@@ -380,7 +380,7 @@ struct RepoRefDrawerView: View {
                 }
             } else if !branch.isCurrent {
                 Button(lang.t("切换到此分支", "Checkout Branch")) {
-                    Task { await model.checkoutBranch(branch.name) }
+                    Task { await model.checkoutBranch(branch) }
                 }
                 Button(lang.t("基于此分支新建工作树...", "New Worktree from Branch...")) {
                     model.worktreeStartPoint = nil
@@ -392,9 +392,10 @@ struct RepoRefDrawerView: View {
                 }
                 if !branch.isRemote {
                     Divider()
-                    Button(lang.t("删除分支", "Delete Branch"), role: .destructive) {
-                        Task { await model.deleteBranch(branch.name) }
+                    Button(lang.t("删除分支…", "Delete Branch…"), role: .destructive) {
+                        Task { await model.requestBranchDeletion(.branch(branch)) }
                     }
+                    .disabled(model.isBusy)
                 }
             } else {
                 Button(lang.t("基于当前新建分支...", "New Branch from Here...")) {

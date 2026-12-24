@@ -27,6 +27,169 @@ struct BranchWorkflowTests {
         #expect(Set(rows.map(\.id)).count == 6)
     }
 
+    private func demoRemoteBranch(at path: String, name: String = "hotfix/team/Demo-42") async throws -> GitBranch {
+        let git = GitRunner.shared
+        let remote = path + "/.git/demo.git"
+        try await git.run(args: ["init", "--bare", remote], in: path)
+        try await git.run(args: ["remote", "add", "demo", remote], in: path)
+        let url = try await git.run(args: ["remote", "get-url", "demo"], in: path)
+        try #require(url.stdout == remote + "\n")
+        try await git.run(args: ["push", "demo", "HEAD:refs/heads/\(name)"], in: path)
+        let branches = try await GitService.branches(at: path)
+        let results = RefDrawerResults(query: name, branches: branches, worktrees: [], stashes: [], tags: [])
+        return try #require(results.remote.first { $0.name == "demo/\(name)" })
+    }
+
+    @MainActor private func demoWorkspace(at path: String) -> (AppStore, RepositoryWorkspaceModel) {
+        let storeURL = URL(fileURLWithPath: path).appendingPathComponent(".git/demo-store")
+        let store = AppStore(persistence: RepoStorePersistence(baseDirectory: storeURL))
+        let repo = SavedRepository(name: "Demo", path: path)
+        return (store, RepositoryWorkspaceModel(repository: repo, appStore: store))
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func remoteCheckoutFromSearchAttachesHEADAndTracksSelectedBranch(alreadyDetached: Bool) async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let target = try await demoRemoteBranch(at: path)
+            try await git.run(args: ["commit", "--allow-empty", "-m", "main only"], in: path)
+            if alreadyDetached {
+                try await git.run(args: ["switch", "--detach", target.name], in: path)
+            }
+            let (store, model) = demoWorkspace(at: path)
+
+            await model.checkoutBranch(target)
+
+            #expect(model.errorMessage == nil)
+            #expect(store.toast?.isError == false)
+            #expect(store.toast?.message == L10n.t("已切换至本地分支 hotfix/team/Demo-42", "Switched to local branch hotfix/team/Demo-42"))
+            #expect(!model.statusSummary.isDetachedHead)
+            #expect(model.statusSummary.currentBranch == "hotfix/team/Demo-42")
+            #expect(model.statusSummary.upstream == target.name)
+            #expect(model.branches.first(where: \.isCurrent)?.name == "hotfix/team/Demo-42")
+            #expect(try await git.run(args: ["symbolic-ref", "HEAD"], in: path).stdout == "refs/heads/hotfix/team/Demo-42\n")
+            #expect(try await git.run(args: ["rev-parse", "--symbolic-full-name", "@{u}"], in: path).stdout == "refs/remotes/\(target.name)\n")
+            #expect(try await git.run(args: ["rev-list", "--count", "HEAD...\(target.name)"], in: path).stdout == "0\n")
+        }
+    }
+
+    @Test @MainActor func remoteCheckoutReattachesFromExplicitCommitWithoutLosingLocalCommits() async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let target = try await demoRemoteBranch(at: path, name: "topic")
+            let (store, model) = demoWorkspace(at: path)
+            try await git.run(args: ["switch", "--track", target.name], in: path)
+            try await git.run(args: ["commit", "--allow-empty", "-m", "unpushed"], in: path)
+            let tip = try await git.run(args: ["rev-parse", "HEAD"], in: path).stdout
+
+            await model.checkoutCommit(target.lastCommitHash)
+            #expect(model.statusSummary.isDetachedHead)
+            await model.checkoutBranch(target)
+            #expect(store.toast?.isError == false)
+            #expect(model.statusSummary.currentBranch == "topic")
+            #expect(model.statusSummary.upstream == target.name)
+            #expect(try await git.run(args: ["rev-parse", "HEAD"], in: path).stdout == tip)
+            let main = try #require(model.branches.first { $0.name == "main" })
+            await model.checkoutBranch(main)
+            #expect(model.statusSummary.currentBranch == "main")
+        }
+    }
+
+    @Test func remoteCheckoutUsesExactUpstreamEvenWhenRefNamesCollide() async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let target = try await demoRemoteBranch(at: path, name: "topic")
+            try await git.run(args: ["branch", "--track", "local/alias", target.name], in: path)
+            try await git.run(args: ["branch", target.name], in: path)
+            let branches = try await GitService.branches(at: path)
+            let remote = try #require(branches.first { $0.isRemote })
+            try await GitService.checkoutBranch(at: path, branch: remote)
+            #expect(try await git.run(args: ["symbolic-ref", "HEAD"], in: path).stdout == "refs/heads/local/alias\n")
+
+            try await git.run(args: ["switch", "main"], in: path)
+            try await git.run(args: ["update-ref", "-d", "refs/remotes/\(target.name)"], in: path)
+            await #expect(throws: GitService.BranchCheckoutError.self) { try await GitService.checkoutBranch(at: path, branch: remote) }
+            #expect(try await git.run(args: ["branch", "--show-current"], in: path).stdout == "main\n")
+        }
+    }
+
+    @Test @MainActor func remoteCheckoutRejectsWrongUpstreamAndOccupiedWorktree() async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let target = try await demoRemoteBranch(at: path, name: "topic")
+            let (store, model) = demoWorkspace(at: path)
+            try await git.run(args: ["remote", "add", "other", path + "/.git/demo.git"], in: path)
+            try await git.run(args: ["update-ref", "refs/remotes/other/topic", "HEAD"], in: path)
+            try await git.run(args: ["branch", "--track", "topic", "other/topic"], in: path)
+            await model.checkoutBranch(target)
+            #expect(store.toast?.isError == true)
+            #expect(model.statusSummary.currentBranch == "main")
+            #expect(try await git.run(args: ["rev-parse", "--symbolic-full-name", "topic@{u}"], in: path).stdout == "refs/remotes/other/topic\n")
+
+            try await git.run(args: ["branch", "--set-upstream-to", target.name, "topic"], in: path)
+            try await git.run(args: ["worktree", "add", ".git/occupied", "topic"], in: path)
+            await model.checkoutBranch(target)
+            #expect(store.toast?.isError == true)
+            #expect(model.statusSummary.currentBranch == "main")
+            #expect(try await git.run(args: ["symbolic-ref", "HEAD"], in: path).stdout == "refs/heads/main\n")
+        }
+    }
+
+    @Test func remoteCheckoutDoesNotGuessBetweenAliasesOrRepurposeAnUntrackedBranch() async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let target = try await demoRemoteBranch(at: path, name: "topic")
+            try await git.run(args: ["branch", "--no-track", "topic"], in: path)
+            await #expect(throws: GitService.BranchCheckoutError.self) { try await GitService.checkoutBranch(at: path, branch: target) }
+            for name in ["alias-a", "alias-b"] {
+                try await git.run(args: ["branch", "--track", name, target.name], in: path)
+            }
+            await #expect(throws: GitService.BranchCheckoutError.self) { try await GitService.checkoutBranch(at: path, branch: target) }
+            #expect(try await git.run(args: ["branch", "--show-current"], in: path).stdout == "main\n")
+            #expect(try await git.run(args: ["for-each-ref", "--format=%(upstream)", "refs/heads/topic"], in: path).stdout == "\n")
+
+            try await git.run(args: ["branch", "--set-upstream-to", target.name, "topic"], in: path)
+            try await GitService.checkoutBranch(at: path, branch: target)
+            #expect(try await git.run(args: ["branch", "--show-current"], in: path).stdout == "topic\n")
+        }
+    }
+
+    @Test @MainActor func remoteCheckoutChecksHEADBeforeShowingSuccess() async throws {
+        try await withRepository { path in
+            let target = try await demoRemoteBranch(at: path, name: "topic")
+            let (store, model) = demoWorkspace(at: path)
+            // Simulate a successful switch followed by a hook detaching HEAD at the same commit.
+            let hooks = URL(fileURLWithPath: path).appendingPathComponent(".git/hooks")
+            try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: true)
+            let hook = hooks.appendingPathComponent("post-checkout")
+            try "#!/bin/sh\ngit update-ref --no-deref HEAD \"$2\"\n".write(to: hook, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
+
+            await model.checkoutBranch(target)
+            #expect(model.statusSummary.isDetachedHead)
+            #expect(model.errorMessage != nil)
+            #expect(store.toast?.isError == true)
+        }
+    }
+
+    @Test func remoteCheckoutConflictKeepsLocalEditsAndCreatesNoBranch() async throws {
+        try await withRepository { path in
+            let git = GitRunner.shared
+            let file = URL(fileURLWithPath: path).appendingPathComponent("demo.txt")
+            try "remote".write(to: file, atomically: true, encoding: .utf8)
+            try await git.run(args: ["add", "demo.txt"], in: path)
+            try await git.run(args: ["commit", "-m", "remote content"], in: path)
+            let target = try await demoRemoteBranch(at: path, name: "topic")
+            try "main".write(to: file, atomically: true, encoding: .utf8)
+            try await git.run(args: ["commit", "-am", "main content"], in: path)
+            try "unsaved work".write(to: file, atomically: true, encoding: .utf8)
+            await #expect(throws: GitError.self) { try await GitService.checkoutBranch(at: path, branch: target) }
+            #expect(try String(contentsOf: file, encoding: .utf8) == "unsaved work")
+            #expect(try await git.run(args: ["branch", "--list", "topic"], in: path).stdout.isEmpty)
+            #expect(try await git.run(args: ["branch", "--show-current"], in: path).stdout == "main\n")
+        }
+    }
+
     @Test func drawerRespectsAvailableSpace() {
         #expect(WorkspaceLayoutMetrics.clampedRefDrawerWidth(90, workspaceWidth: 1100) == 172)
         #expect(WorkspaceLayoutMetrics.clampedRefDrawerWidth(510, workspaceWidth: 1100) == 510)

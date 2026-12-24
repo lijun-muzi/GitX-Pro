@@ -247,7 +247,6 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
     var icon: ((Option) -> String)? = nil
     var fullWidth: Bool = false
     var compact: Bool = false
-    var navigation: Bool = false
 
     @Namespace private var namespace
     @Environment(\.colorScheme) private var scheme
@@ -261,7 +260,6 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
                     isSelected: selection == option,
                     fullWidth: fullWidth,
                     compact: compact,
-                    navigation: navigation && glass,
                     namespace: namespace
                 ) {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
@@ -270,12 +268,12 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
                 }
             }
         }
-        .padding(glass ? (navigation ? 0 : 3) : (compact ? 2.5 : 4))
+        .padding(glass ? 3 : (compact ? 2.5 : 4))
         .background {
-            if glass && !navigation {
+            if glass {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(GlassPalette(scheme: scheme).control)
-            } else if !glass {
+            } else {
                 Capsule(style: .continuous)
                     .fill(scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
                     .overlay {
@@ -294,7 +292,6 @@ private struct GlassSegmentedOptionButton: View {
     let isSelected: Bool
     let fullWidth: Bool
     let compact: Bool
-    let navigation: Bool
     let namespace: Namespace.ID
     let action: () -> Void
 
@@ -304,7 +301,7 @@ private struct GlassSegmentedOptionButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: compact ? 3.5 : 5.5) {
-                if let icon, !glass || (navigation && !compact) {
+                if let icon, !glass {
                     Image(systemName: icon)
                         .font(.system(size: compact ? 9.5 : 11.5, weight: .semibold))
                 }
@@ -317,13 +314,14 @@ private struct GlassSegmentedOptionButton: View {
             .padding(.horizontal, compact ? 8 : 12.5)
             .padding(.vertical, compact ? 3.5 : 6.5)
             .background {
-                if navigation {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(isSelected ? GlassPalette(scheme: scheme).selection : (isHovered ? GitXTheme.subtleFill(scheme: scheme) : .clear))
-                } else if glass {
+                if glass && isSelected {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isSelected ? GlassPalette(scheme: scheme).surface : (isHovered ? GitXTheme.subtleFill(scheme: scheme) : .clear))
-                        .shadow(color: .black.opacity(isSelected ? 0.09 : 0), radius: 2, y: 1)
+                        .fill(GlassPalette(scheme: scheme).selectedSegment)
+                        .shadow(color: .black.opacity(0.09), radius: 2, y: 1)
+                        .matchedGeometryEffect(id: "pill-active", in: namespace)
+                } else if glass && isHovered {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(GitXTheme.subtleFill(scheme: scheme))
                 } else if isSelected {
                     Capsule(style: .continuous)
                         .fill(scheme == .dark ? Color.white.opacity(0.16) : Color.white)
@@ -342,9 +340,8 @@ private struct GlassSegmentedOptionButton: View {
     }
 
     private var labelColor: Color {
-        if navigation {
-            let palette = GlassPalette(scheme: scheme)
-            return isSelected ? palette.accent : isHovered ? .primary : palette.secondary
+        if glass {
+            return isSelected || isHovered ? .primary : GlassPalette(scheme: scheme).secondary
         }
         return isSelected ? (scheme == .dark ? .white : .primary) : (isHovered ? .primary.opacity(0.85) : .secondary)
     }
@@ -985,7 +982,7 @@ struct HeroKPITile: View {
         .padding(.vertical, 11)
         .background {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(glass ? palette.sidebar : Color.white.opacity(0.18))
+                .fill(glass ? palette.grouped : Color.white.opacity(0.18))
                 .overlay {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .strokeBorder(glass ? .clear : Color.white.opacity(0.26), lineWidth: 1)
@@ -1075,11 +1072,9 @@ struct RepoAvatarBadge: View {
                     y: showShadow ? 2 : 0
                 )
         } else if glass {
-            Image(systemName: size <= 18 ? "folder" : "folder.fill")
-                .font(.system(size: min(26, size * 0.84), weight: .medium))
+            Image(systemName: "folder")
+                .font(.system(size: min(23, size * 0.75), weight: .medium))
                 .symbolRenderingMode(.monochrome)
-                .foregroundStyle(size <= 18 ? AnyShapeStyle(.primary) : AnyShapeStyle(GitXTheme.accentGradient(for: accentIndex)))
-                .shadow(color: .black.opacity(showShadow ? 0.09 : 0), radius: 1, y: 1)
                 .frame(width: size, height: size)
         } else {
             ZStack {

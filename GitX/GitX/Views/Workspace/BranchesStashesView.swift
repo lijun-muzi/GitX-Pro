@@ -44,11 +44,12 @@ struct BranchesStashesView: View {
                     switch model.branchesSubTab {
                     case .branches:
                         Button {
-                            Task { await model.cleanMergedBranches() }
+                            Task { await model.requestBranchDeletion(.merged) }
                         } label: {
-                            Label(lang.t("清理已合并分支", "Clean Merged"), systemImage: "sparkles")
+                            Label(lang.t("清理已合并分支…", "Clean Merged…"), systemImage: "sparkles")
                         }
                         .buttonStyle(GlassSecondaryButtonStyle(size: isCompact ? .compact : .regular))
+                        .disabled(model.isBusy)
 
                         Button {
                             model.branchStartPoint = nil
@@ -157,7 +158,7 @@ struct BranchesStashesView: View {
     }
 
     private func branchRow(_ branch: GitBranch) -> some View {
-        let occupied = (!branch.isRemote && !branch.isCurrent) ? model.worktreeByBranch[branch.name] : nil
+        let occupied = (!branch.isRemote && !branch.isCurrent) ? model.worktreeByBranch[branch.shortName] : nil
 
         return HoverableListSurface(isHighlighted: branch.isCurrent, cornerRadius: 11) {
             HStack(spacing: 10) {
@@ -204,7 +205,7 @@ struct BranchesStashesView: View {
                         .buttonStyle(GlassSecondaryButtonStyle(tint: Color(hex: 0x0EA5E9), size: .compact))
                     } else {
                         Button(lang.t("切换", "Checkout")) {
-                            Task { await model.checkoutBranch(branch.name) }
+                            Task { await model.checkoutBranch(branch) }
                         }
                         .buttonStyle(GlassSecondaryButtonStyle(size: .compact))
                     }
@@ -225,16 +226,17 @@ struct BranchesStashesView: View {
                         model.showCreateWorktreeSheet = true
                     }
 
-                    if !branch.isRemote {
+                    if !branch.isRemote && occupied == nil {
                         GlassCircleIconButton(
                             symbol: "trash",
                             size: 26,
                             iconSize: 11,
                             isDestructive: true,
-                            help: lang.t("删除本地分支", "Delete Local Branch")
+                            help: lang.t("删除分支…", "Delete Branch…")
                         ) {
-                            Task { await model.deleteBranch(branch.name) }
+                            Task { await model.requestBranchDeletion(.branch(branch)) }
                         }
+                        .disabled(model.isBusy)
                     }
                 } else {
                     GlassCircleIconButton(
@@ -259,7 +261,7 @@ struct BranchesStashesView: View {
                 }
             } else if !branch.isCurrent {
                 Button(lang.t("切换到此分支", "Checkout Branch")) {
-                    Task { await model.checkoutBranch(branch.name) }
+                    Task { await model.checkoutBranch(branch) }
                 }
             }
             Button(lang.t("基于此分支新建工作树...", "New Worktree from Branch...")) {
@@ -271,11 +273,12 @@ struct BranchesStashesView: View {
                 Button(lang.t("合并到当前分支", "Merge into Current Branch")) {
                     Task { await model.mergeBranch(branch.name) }
                 }
-                if !branch.isRemote {
+                if !branch.isRemote && occupied == nil {
                     Divider()
-                    Button(lang.t("删除本地分支", "Delete Local Branch"), role: .destructive) {
-                        Task { await model.deleteBranch(branch.name) }
+                    Button(lang.t("删除分支…", "Delete Branch…"), role: .destructive) {
+                        Task { await model.requestBranchDeletion(.branch(branch)) }
                     }
+                    .disabled(model.isBusy)
                 }
             }
         }

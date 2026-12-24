@@ -6,6 +6,29 @@ import Testing
 
 @MainActor
 struct InterfaceStyleTests {
+    @Test(arguments: [ColorScheme.light, .dark])
+    func navigationLabelsStayLegibleOnNeutralSurfaces(scheme: ColorScheme) {
+        let palette = GlassPalette(scheme: scheme)
+        var environment = EnvironmentValues()
+        environment.colorScheme = scheme
+
+        func luminance(_ color: Color) -> Float {
+            let rgb = color.resolve(in: environment)
+            return 0.2126 * rgb.linearRed + 0.7152 * rgb.linearGreen + 0.0722 * rgb.linearBlue
+        }
+
+        func contrast(_ text: Color, on background: Color) -> Float {
+            let a = luminance(text)
+            let b = luminance(background)
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+
+        for background in [palette.canvas, palette.sidebar, palette.control, palette.selection, palette.grouped] {
+            #expect(contrast(palette.secondary, on: background) >= 4.5)
+        }
+        #expect(contrast(palette.accent, on: palette.selection) >= 4.5)
+    }
+
     @Test func transparencyMigratesWithoutResettingOtherPreferences() throws {
         for (input, expected) in [("", 40), (",\"glassTransparency\":\"invalid\"", 40),
                                   (",\"glassTransparency\":-20", 0), (",\"glassTransparency\":105", 75),

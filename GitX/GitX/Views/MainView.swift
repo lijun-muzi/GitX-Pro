@@ -21,7 +21,7 @@ struct MainView: View {
 
         ZStack {
             if glass {
-                GlassWindowBackground(accentIndex: activeAccentIndex)
+                GlassWindowBackground()
             } else {
                 AmbientCanvasBackground(accentIndex: activeAccentIndex)
             }

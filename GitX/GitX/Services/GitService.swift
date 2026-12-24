@@ -957,17 +957,18 @@ enum GitService {
         for line in result.stdout.split(separator: "\n") {
             let fields = line.split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
             guard fields.count >= 8 else { continue }
-            let shortName = fields[0]
+            let displayName = fields[0]
             let fullRef = fields[1]
-            if shortName.hasSuffix("/HEAD") { continue }
+            if displayName.hasSuffix("/HEAD") { continue }
             let isRemote = fullRef.hasPrefix("refs/remotes/")
+            let shortName = String(fullRef.dropFirst(isRemote ? "refs/remotes/".count : "refs/heads/".count))
             let isCurrent = fields[2].trimmingCharacters(in: .whitespaces) == "*"
             let upstream = fields[3].isEmpty ? nil : fields[3]
             let track = fields[4]
             let (ahead, behind) = parseTrackCounts(track)
             let ts = TimeInterval(fields[7])
             list.append(GitBranch(
-                name: shortName,
+                name: displayName,
                 shortName: shortName,
                 isRemote: isRemote,
                 isCurrent: isCurrent,
@@ -1000,8 +1001,92 @@ enum GitService {
         return (ahead, behind)
     }
 
-    static func checkoutBranch(at path: String, name: String) async throws {
-        try await GitRunner.shared.run(args: ["checkout", name], in: path)
+    struct BranchCheckoutError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+
+        static func unverified(_ branch: GitBranch) -> Self {
+            Self(message: L10n.t(
+                "未能确认已切换至 \(branch.name)，请检查当前分支和上游。",
+                "Could not verify checkout of \(branch.name). Check the current branch and upstream."
+            ))
+        }
+    }
+
+    /// Read live refs so a stale drawer row cannot select a deleted or retargeted branch.
+    private static func trackingBranch(at path: String, remote: String) async throws -> String? {
+        let target = "refs/remotes/\(remote)"
+        let refs = try await GitRunner.shared.run(
+            args: ["for-each-ref", "--format=%(refname)%09%(upstream)%09%(symref)", "refs/heads", target],
+            in: path
+        )
+        var foundRemote = false
+        var locals: [String: String] = [:]
+        for line in refs.stdout.split(separator: "\n") {
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard fields.count == 3, fields[2].isEmpty else { continue } // Exclude symbolic refs.
+            if fields[0] == target {
+                foundRemote = true
+            } else if fields[0].hasPrefix("refs/heads/") {
+                locals[String(fields[0].dropFirst("refs/heads/".count))] = String(fields[1])
+            }
+        }
+        guard foundRemote else {
+            throw BranchCheckoutError(message: L10n.t(
+                "找不到远程分支 \(remote)，请刷新分支列表。", "Remote branch \(remote) is missing. Refresh the branch list."
+            ))
+        }
+        let defaultName = String(remote.split(separator: "/", maxSplits: 1).last ?? "")
+        if locals[defaultName] == target { return defaultName }
+        let matches = locals.filter { $0.value == target }
+        if matches.count == 1 { return matches.first?.key }
+        guard matches.isEmpty else {
+            throw BranchCheckoutError(message: L10n.t(
+                "多个本地分支跟踪 \(remote)，请从本地分支中选择。",
+                "Multiple local branches track \(remote). Choose one from Local Branches."
+            ))
+        }
+        guard locals[defaultName] == nil else {
+            throw BranchCheckoutError(message: L10n.t(
+                "本地分支 \(defaultName) 未跟踪 \(remote)。请从本地分支中选择，或使用其他名称新建分支。",
+                "Local branch \(defaultName) does not track \(remote). Select it under Local Branches or create a branch with a different name."
+            ))
+        }
+        return nil
+    }
+
+    static func checkoutBranch(at path: String, branch: GitBranch) async throws {
+        let git = GitRunner.shared
+        var args = ["switch", "--no-guess", "--no-overwrite-ignore"]
+        let localName: String?
+        if branch.isRemote {
+            localName = try await trackingBranch(at: path, remote: branch.shortName)
+        } else {
+            localName = branch.shortName
+        }
+        if let localName {
+            args += ["--", localName]
+        } else {
+            // Let Git derive the new branch name from the remote's fetch refspec.
+            args += ["--track", "--", "refs/remotes/\(branch.shortName)"]
+        }
+        try await git.run(args: args, in: path)
+
+        // A detached checkout can have the right commit and exit code. Verify the refs themselves.
+        var verify = ["rev-parse", "--symbolic-full-name", "HEAD"]
+        if branch.isRemote { verify.append("@{upstream}") }
+        let result = try await git.run(args: verify, in: path, allowFailure: true)
+        let refs = result.stdout.split(separator: "\n").map(String.init)
+        let expectedHead = localName.map { "refs/heads/\($0)" }
+        guard result.succeeded, let head = refs.first, head.hasPrefix("refs/heads/"),
+              expectedHead == nil || head == expectedHead,
+              !branch.isRemote || refs.last == "refs/remotes/\(branch.shortName)" else {
+            throw BranchCheckoutError.unverified(branch)
+        }
+    }
+
+    static func checkoutCommit(at path: String, hash: String) async throws {
+        try await GitRunner.shared.run(args: ["switch", "--detach", "--no-overwrite-ignore", "--", hash], in: path)
     }
 
     static func createBranch(at path: String, name: String, startPoint: String? = nil, checkout: Bool = true) async throws {
@@ -1013,27 +1098,11 @@ enum GitService {
     }
 
     static func deleteBranch(at path: String, name: String, force: Bool = false) async throws {
-        try await GitRunner.shared.run(args: ["branch", force ? "-D" : "-d", name], in: path)
+        try await GitRunner.shared.run(args: ["branch", force ? "-D" : "-d", "--", name], in: path)
     }
 
     static func mergeBranch(at path: String, name: String) async throws {
         try await GitRunner.shared.run(args: ["merge", name], in: path)
-    }
-
-    static func mergedLocalBranches(at path: String) async throws -> [String] {
-        let result = try await GitRunner.shared.run(
-            args: ["branch", "--merged", "--format=%(refname:short)"],
-            in: path,
-            allowFailure: true
-        )
-        guard result.succeeded else { return [] }
-        let current = try? await GitRunner.shared.run(args: ["rev-parse", "--abbrev-ref", "HEAD"], in: path)
-        let currentName = current?.stdout.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let protected = Set(["main", "master", "develop", currentName])
-        return result.stdout
-            .split(separator: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !protected.contains($0) }
     }
 
     // MARK: - Tags

@@ -3,7 +3,6 @@ import SwiftUI
 
 struct RepositoryWorkspaceView: View {
     @Environment(\.isGlassUI) private var glass
-    @Environment(\.navigationTransparency) private var transparency
     @Bindable var model: RepositoryWorkspaceModel
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -11,7 +10,6 @@ struct RepositoryWorkspaceView: View {
     @State private var showGitFlow = false
     @AppStorage("workspace.refDrawerWidth") private var preferredDrawerWidth = 0.0
     @State private var drawerTranslation: CGFloat = 0
-    @State private var reflectedLane: Int?
     @State private var confirmForcePush = false
     @State private var confirmAbortDialog: GlassConfirmDialogData? = nil
 
@@ -27,11 +25,7 @@ struct RepositoryWorkspaceView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
                     .padding(.bottom, 10)
-                    .background {
-                        if glass && transparency > 0 {
-                            headerReflection
-                        }
-                    }
+                    .background { if glass { GlassPalette(scheme: scheme).canvas } }
                     .overlay(alignment: .bottom) { if glass { Divider() } }
 
                 workspaceBody(workspaceWidth: workspaceWidth)
@@ -45,6 +39,10 @@ struct RepositoryWorkspaceView: View {
         }
         .sheet(isPresented: $model.showCreateBranchSheet) {
             CreateBranchSheet(model: model)
+        }
+        .sheet(item: $model.pendingBranchDeletion) { plan in
+            BranchDeletionSheet(model: model, plan: plan)
+                .id(plan.id)
         }
         .sheet(isPresented: $model.showSaveStashSheet) {
             SaveStashSheet(model: model)
@@ -161,7 +159,7 @@ struct RepositoryWorkspaceView: View {
                                 if model.selectedTab == .changes {
                                     ChangesView(model: model)
                                 } else {
-                                    HistoryView(model: model, reflectedLane: $reflectedLane)
+                                    HistoryView(model: model)
                                 }
                             }
                             .frame(minWidth: 0, maxWidth: .infinity)
@@ -212,22 +210,6 @@ struct RepositoryWorkspaceView: View {
             .zIndex(1)
     }
 
-    // Reflect only diffuse lane color, never the scrolling text or its hit area.
-    private var headerReflection: some View {
-        let canvas = GlassPalette(scheme: scheme).canvas
-        return ZStack {
-            LinearGradient(colors: [.clear, canvas.opacity(0.12), canvas.opacity(0.86)],
-                           startPoint: .top, endPoint: .bottom)
-            if let reflectedLane, model.selectedTab == .history {
-                RadialGradient(colors: [GitXTheme.graphLaneColor(reflectedLane).opacity(0.43 * transparency), .clear],
-                               center: UnitPoint(x: 0.31, y: 1.25), startRadius: 0, endRadius: 210)
-            }
-        }
-        .animation(.easeOut(duration: 0.18), value: reflectedLane)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
     private func workspaceHeader(density: WorkspaceHeaderDensity) -> some View {
         let isCompact = density != .regular
         let iconOnlySecondaryActions = density == .minimal
@@ -253,7 +235,7 @@ struct RepositoryWorkspaceView: View {
                         HStack(spacing: 6) {
                             HStack(spacing: 6) {
                                 Text(repository.name)
-                                    .font(.system(size: glass ? (isCompact ? 17 : 20) : (isCompact ? 15 : 16), weight: .bold, design: glass ? .default : .rounded))
+                                    .font(.system(size: glass ? (isCompact ? 17 : 20) : (isCompact ? 15 : 16), weight: glass ? .semibold : .bold, design: glass ? .default : .rounded))
                                     .lineLimit(1)
                                     .truncationMode(.tail)
 
@@ -307,7 +289,7 @@ struct RepositoryWorkspaceView: View {
                                             if let occupied {
                                                 Task { _ = await store.openWorktree(occupied, from: repository, inNewWindow: false) }
                                             } else if !branch.isCurrent {
-                                                Task { await model.checkoutBranch(branch.name) }
+                                                Task { await model.checkoutBranch(branch) }
                                             }
                                         } label: {
                                             HStack {
@@ -384,8 +366,7 @@ struct RepositoryWorkspaceView: View {
                         return tab.title(in: lang)
                     },
                     icon: { $0.icon },
-                    compact: isCompact,
-                    navigation: true
+                    compact: isCompact
                 )
 
                 if model.selectedTab == .changes || model.selectedTab == .history {
@@ -450,50 +431,52 @@ struct RepositoryWorkspaceView: View {
     private func workspaceActions(density: WorkspaceHeaderDensity) -> some View {
         let isCompact = density != .regular
         let spacing: CGFloat = isCompact ? 1 : 2
-        let groupSpacing: CGFloat = isCompact ? 8 : 12
-        return HStack(spacing: glass ? groupSpacing : isCompact ? 6 : 8) {
+        return HStack(spacing: glass ? spacing : (isCompact ? 6 : 8)) {
             if glass {
-                actionGroup(spacing: spacing) { syncActions(density: density) }
-                actionGroup(spacing: spacing) { branchActions(density: density) }
+                syncActions(density: density)
+                branchActions(density: density)
+                Divider().frame(height: 16).padding(.horizontal, 3)
+                repositoryActions(isCompact: isCompact)
             } else {
                 actionGroup(spacing: spacing) {
                     syncActions(density: density)
                     branchActions(density: density)
                 }
-            }
-            actionGroup(spacing: isCompact ? 0 : 1) {
-                WorkspaceIconPillButton(symbol: "folder", compact: isCompact, help: lang.t("在 Finder 中显示", "Reveal in Finder")) {
-                    store.openInFinder(repository)
-                }
-                WorkspaceIconPillButton(symbol: "terminal", compact: isCompact, help: lang.t("在终端中打开", "Open in Terminal")) {
-                    store.openInTerminal(repository)
-                }
-                WorkspaceIconPillButton(symbol: "globe", compact: isCompact, help: lang.t("在浏览器中打开远程仓库", "Open Remote in Browser")) {
-                    store.openRemoteInBrowser(repository)
-                }
-                if glass { Divider().frame(height: 16).padding(.horizontal, 2) }
-                WorkspaceIconPillButton(symbol: "gearshape", compact: isCompact, help: lang.t("仓库设置", "Repository Settings")) {
-                    model.showRepoSettingsSheet = true
-                }
-                WorkspaceIconPillButton(symbol: "arrow.clockwise", compact: isCompact, help: lang.t("刷新仓库状态", "Refresh Repository Status")) {
-                    Task { await model.refreshAll() }
+                actionGroup(spacing: isCompact ? 0 : 1) {
+                    repositoryActions(isCompact: isCompact)
                 }
             }
+        }
+        .padding(.horizontal, glass ? 5 : 0)
+        .frame(minHeight: glass ? 36 : nil)
+        .background {
+            if glass { NavigationGlass(shape: Capsule()) }
+        }
+    }
+
+    @ViewBuilder private func repositoryActions(isCompact: Bool) -> some View {
+        WorkspaceIconPillButton(symbol: "folder", compact: isCompact, help: lang.t("在 Finder 中显示", "Reveal in Finder")) {
+            store.openInFinder(repository)
+        }
+        WorkspaceIconPillButton(symbol: "terminal", compact: isCompact, help: lang.t("在终端中打开", "Open in Terminal")) {
+            store.openInTerminal(repository)
+        }
+        WorkspaceIconPillButton(symbol: "globe", compact: isCompact, help: lang.t("在浏览器中打开远程仓库", "Open Remote in Browser")) {
+            store.openRemoteInBrowser(repository)
+        }
+        WorkspaceIconPillButton(symbol: "gearshape", compact: isCompact, help: lang.t("仓库设置", "Repository Settings")) {
+            model.showRepoSettingsSheet = true
+        }
+        WorkspaceIconPillButton(symbol: "arrow.clockwise", compact: isCompact, help: lang.t("刷新仓库状态", "Refresh Repository Status")) {
+            Task { await model.refreshAll() }
         }
     }
 
     private func actionGroup<Content: View>(spacing: CGFloat, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: spacing, content: content)
-            .padding(.horizontal, glass ? 5 : 3)
+            .padding(.horizontal, 3)
             .padding(.vertical, 3)
-            .frame(minHeight: glass ? 40 : nil)
-            .background {
-                if glass {
-                    NavigationGlass(shape: Capsule())
-                } else {
-                    toolbarGroupBackground
-                }
-            }
+            .background { toolbarGroupBackground }
     }
 
     @ViewBuilder private func syncActions(density: WorkspaceHeaderDensity) -> some View {
@@ -533,11 +516,9 @@ struct RepositoryWorkspaceView: View {
             }
         }
 
-        if !glass {
-            Divider()
-                .frame(height: 16)
-                .padding(.horizontal, isCompact ? 2.5 : 4)
-        }
+        Divider()
+            .frame(height: 16)
+            .padding(.horizontal, isCompact ? 2.5 : 4)
 
         WorkspaceToolbarPillButton(
             title: lang.t("抓取", "Fetch"),
@@ -692,6 +673,21 @@ struct RepositoryWorkspaceView: View {
 
 // MARK: - Unified Workspace Toolbar Components
 
+private struct WorkspaceHoverBackground<S: Shape>: View {
+    let shape: S
+    @Environment(\.isGlassUI) private var glass
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if glass {
+            shape.fill(GitXTheme.subtleFill(scheme: scheme))
+        } else {
+            shape.fill(Color.white.opacity(scheme == .dark ? 0.12 : 0.95))
+                .shadow(color: .black.opacity(scheme == .dark ? 0.2 : 0.06), radius: 4, y: 1)
+        }
+    }
+}
+
 private struct WorkspaceToolbarPillButton: View {
     @Environment(\.isGlassUI) private var glass
     let title: String
@@ -702,13 +698,12 @@ private struct WorkspaceToolbarPillButton: View {
     let action: () -> Void
 
     @State private var isHovered = false
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: compact ? 4 : 5) {
                 Image(systemName: icon)
-                    .font(.system(size: glass ? 14 : compact ? 11 : 11.5, weight: glass ? .medium : .semibold))
+                    .font(.system(size: glass ? 12.5 : compact ? 11 : 11.5, weight: glass ? .medium : .semibold))
                 if !iconOnly {
                     Text(title)
                         .font(.system(size: compact ? 11.5 : 12, weight: .medium))
@@ -721,9 +716,7 @@ private struct WorkspaceToolbarPillButton: View {
             .frame(height: glass ? 34 : compact ? 28 : 30)
             .background {
                 if isHovered {
-                    Capsule(style: .continuous)
-                        .fill(scheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.95))
-                        .shadow(color: Color.black.opacity(scheme == .dark ? 0.2 : 0.06), radius: 4, x: 0, y: 1)
+                    WorkspaceHoverBackground(shape: Capsule(style: .continuous))
                 }
             }
             .contentShape(Capsule())
@@ -756,11 +749,12 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let accent = glass ? GlassPalette(scheme: scheme).accent : Color(hex: 0x2563EB)
         HStack(spacing: 0) {
             Button(action: primaryAction) {
                 HStack(spacing: compact ? 4 : 5) {
                     Image(systemName: icon)
-                        .font(.system(size: glass ? 14 : compact ? 11 : 11.5, weight: glass ? .medium : .semibold))
+                        .font(.system(size: glass ? 12.5 : compact ? 11 : 11.5, weight: glass ? .medium : .semibold))
                     if !iconOnly {
                         Text(title)
                             .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
@@ -791,7 +785,7 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(isHighlighted ? Color(hex: 0x2563EB) : Color.secondary)
+                    .foregroundStyle(isHighlighted ? accent : Color.secondary)
                     .frame(width: compact ? 16 : 19, height: glass ? 34 : compact ? 28 : 30)
                     .contentShape(Rectangle())
             }
@@ -800,20 +794,13 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
             .accessibilityLabel(lang.t("\(title)选项", "\(title) options"))
             .fixedSize()
         }
-        .foregroundStyle(isHighlighted ? Color(hex: 0x2563EB) : Color.primary.opacity(0.88))
+        .foregroundStyle(isHighlighted ? accent : Color.primary.opacity(0.88))
         .background {
-            Capsule(style: .continuous)
-                .fill(
-                    isHighlighted
-                        ? Color(hex: 0x3B82F6).opacity(isHovered ? 0.2 : 0.14)
-                        : (isHovered ? (scheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.95)) : Color.clear)
-                )
-                .shadow(
-                    color: (isHovered && !isHighlighted) ? Color.black.opacity(scheme == .dark ? 0.2 : 0.06) : Color.clear,
-                    radius: 4,
-                    x: 0,
-                    y: 1
-                )
+            if isHighlighted {
+                Capsule().fill(Color(hex: 0x3B82F6).opacity(isHovered ? 0.2 : 0.14))
+            } else if isHovered {
+                WorkspaceHoverBackground(shape: Capsule())
+            }
         }
         .opacity(disabled ? 0.5 : 1)
         .actionPointer()
@@ -835,14 +822,12 @@ private struct WorkspaceIconPillButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: glass ? 14 : compact ? 12 : 12.5, weight: .medium))
-                .foregroundStyle(isHovered || glass ? Color.primary : Color.secondary)
-                .frame(width: glass ? (compact ? 29 : 34) : (compact ? 27 : 30), height: glass ? 34 : compact ? 28 : 30)
+                .font(.system(size: glass ? 12.5 : compact ? 12 : 12.5, weight: .medium))
+                .foregroundStyle(isHovered ? Color.primary : glass ? GlassPalette(scheme: scheme).secondary : Color.secondary)
+                .frame(width: glass ? (compact ? 28 : 31) : (compact ? 27 : 30), height: glass ? 34 : compact ? 28 : 30)
                 .background {
                     if isHovered {
-                        Circle()
-                            .fill(scheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.95))
-                            .shadow(color: Color.black.opacity(scheme == .dark ? 0.2 : 0.06), radius: 4, x: 0, y: 1)
+                        WorkspaceHoverBackground(shape: Circle())
                     }
                 }
                 .contentShape(Circle())
