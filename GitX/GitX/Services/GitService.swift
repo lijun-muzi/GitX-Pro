@@ -315,13 +315,22 @@ enum GitService {
 
     // MARK: - Diff & Staging
 
+    // Keep UTF-8 readable in copied patches and AI input without changing user config.
+    private static let diffCommand = ["--literal-pathspecs", "-c", "core.quotePath=false", "diff"]
+
+    private static func newFileHeader(_ path: String) -> String {
+        let a = DiffParser.patchPath("a/" + path)
+        let b = DiffParser.patchPath("b/" + path)
+        return "diff --git \(a) \(b)\nnew file mode 100644\n--- /dev/null\n+++ \(b)"
+    }
+
     static func diff(at path: String, file: GitFileChange, staged: Bool) async throws -> [DiffFile] {
         if file.isUntracked && !staged {
             return await Task.detached(priority: .userInitiated) {
                 diffUntracked(at: path, filePath: file.path)
             }.value
         }
-        var args = ["diff", "--no-color", "--unified=3"]
+        var args = diffCommand + ["--no-color", "--unified=3"]
         if staged {
             args.append("--cached")
         }
@@ -388,7 +397,7 @@ enum GitService {
     }
 
     static func stagedDiffRaw(at path: String, maxChars: Int = 12_000) async throws -> String {
-        let result = try await GitRunner.shared.run(args: ["diff", "--cached", "--no-color"], in: path)
+        let result = try await GitRunner.shared.run(args: diffCommand + ["--cached", "--no-color"], in: path)
         if result.stdout.count > maxChars {
             return String(result.stdout.prefix(maxChars)) + L10n.t("\n... (diff 已截断)", "\n... (diff truncated)")
         }
@@ -416,7 +425,7 @@ enum GitService {
         let hasHead = await hasHeadCommit(at: path)
         if hasHead {
             let result = try await GitRunner.shared.run(
-                args: ["diff", "HEAD", "--no-color", "--unified=3", "--", file.path],
+                args: diffCommand + ["HEAD", "--no-color", "--unified=3", "--", file.path],
                 in: path,
                 allowFailure: true
             )
@@ -431,7 +440,7 @@ enum GitService {
 
         // Unborn branch (no HEAD yet): prefer cached diff, otherwise preview file content as added.
         let cachedResult = try await GitRunner.shared.run(
-            args: ["diff", "--cached", "--no-color", "--unified=3", "--", file.path],
+            args: diffCommand + ["--cached", "--no-color", "--unified=3", "--", file.path],
             in: path,
             allowFailure: true
         )
@@ -454,7 +463,7 @@ enum GitService {
         var chunks: [String] = []
         if !trackedPaths.isEmpty {
             let hasHead = await hasHeadCommit(at: path)
-            var args = ["diff"]
+            var args = diffCommand
             args.append(hasHead ? "HEAD" : "--cached")
             args.append(contentsOf: ["--no-color", "--"])
             args.append(contentsOf: trackedPaths)
@@ -479,7 +488,7 @@ enum GitService {
                     var lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
                     if lines.last == "" { lines.removeLast() }
                     let addedLines = lines.map { "+\($0)" }.joined(separator: "\n")
-                    let header = "diff --git a/\(file.path) b/\(file.path)\nnew file mode 100644\n--- /dev/null\n+++ b/\(file.path)\n@@ -0,0 +1,\(lines.count) @@\n"
+                    let header = newFileHeader(file.path) + "\n@@ -0,0 +1,\(lines.count) @@\n"
                     sections.append(header + addedLines)
                 }
                 return sections.joined(separator: "\n")
@@ -504,7 +513,7 @@ enum GitService {
         var chunks: [String] = []
         if !trackedPaths.isEmpty {
             let hasHead = await hasHeadCommit(at: path)
-            var args = ["diff"]
+            var args = diffCommand
             args.append(hasHead ? "HEAD" : "--cached")
             args.append(contentsOf: ["--no-color", "--binary", "--"])
             args.append(contentsOf: trackedPaths)
@@ -532,15 +541,13 @@ enum GitService {
                         lines.removeLast()
                     }
                     if lines.isEmpty {
-                        sections.append(
-                            "diff --git a/\(file.path) b/\(file.path)\nnew file mode 100644\n--- /dev/null\n+++ b/\(file.path)"
-                        )
+                        sections.append(newFileHeader(file.path))
                     } else {
                         var addedLines = lines.map { "+\($0)" }.joined(separator: "\n")
                         if !hadTrailingNewline {
                             addedLines += "\n\\ No newline at end of file"
                         }
-                        let header = "diff --git a/\(file.path) b/\(file.path)\nnew file mode 100644\n--- /dev/null\n+++ b/\(file.path)\n@@ -0,0 +1,\(lines.count) @@\n"
+                        let header = newFileHeader(file.path) + "\n@@ -0,0 +1,\(lines.count) @@\n"
                         sections.append(header + addedLines)
                     }
                 }

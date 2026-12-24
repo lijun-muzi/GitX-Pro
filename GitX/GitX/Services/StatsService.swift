@@ -291,7 +291,7 @@ enum StatsService {
 
     private static func fetchHotFiles(at path: String) async -> [HotFileStat] {
         guard let result = try? await GitRunner.shared.run(
-            args: ["log", "-n", "300", "--name-only", "--format="],
+            args: ["log", "-n", "300", "--name-only", "-z", "--format=", "--no-show-signature"],
             in: path,
             allowFailure: true
         ), result.succeeded else {
@@ -299,10 +299,9 @@ enum StatsService {
         }
 
         var counts: [String: Int] = [:]
-        for line in result.stdout.split(separator: "\n") {
-            let file = line.trimmingCharacters(in: .whitespaces)
-            guard !file.isEmpty else { continue }
-            counts[file, default: 0] += 1
+        // -z emits literal paths. Whitespace and newlines may be part of the filename.
+        for path in result.stdout.split(separator: "\0") {
+            counts[String(path), default: 0] += 1
         }
         return counts
             .sorted { $0.value > $1.value }

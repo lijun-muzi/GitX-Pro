@@ -3,6 +3,90 @@ import Testing
 @testable import GitX
 
 struct CommitFileDiffTests {
+    @Test(arguments: [true, false])
+    func hotFilesKeepExactNamesAndCounts(quotePath: Bool) async throws {
+        try await withDemo { demo in
+            try await demo.git("config", "--local", "core.quotePath", String(quotePath))
+            let paths = ["文档/中文 说明.md", "README.md", "前后.md", " 前后.md ",
+                         "目录/换\n行\t表.md", "目录/\"原文\"\\344.md"]
+            for path in paths { try demo.write("start\n", to: path) }
+            try await demo.commit("Add examples")
+            try demo.write("edited\n", to: paths[0])
+            try await demo.commit("Update one file")
+
+            let stats = await StatsService.loadSingleRepoStats(for: SavedRepository(name: "Demo", path: demo.root.path))
+            #expect(stats.hotFiles.map(\.path).sorted() == paths.sorted())
+            #expect(stats.hotFiles.first == HotFileStat(path: paths[0], changeCount: 2))
+            #expect(stats.hotFiles.dropFirst().allSatisfy { $0.changeCount == 1 })
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func workingAndStashedPathsSurvivePatchRoundTrip(quotePath: Bool) async throws {
+        try await withDemo { demo in
+            try await demo.git("config", "--local", "core.quotePath", String(quotePath))
+            let path = "文档/中文 \"说明\"\\344\t一\n二.md"
+            try demo.write("before\n", to: path)
+            try await demo.commit("Add file")
+            try demo.write("after\n", to: path)
+            let root = demo.root.path
+            let status = try await GitService.workingChanges(at: root)
+            let change = try #require(status.changes.first)
+            #expect(change.path == path)
+            let diff = try await GitService.diff(at: root, file: change, staged: false)
+            let file = try #require(diff.first)
+            #expect(file.oldPath == path && file.newPath == path)
+            let hunk = try #require(file.hunks.first)
+            try await GitService.stageHunk(at: root, filePath: file.newPath, oldPath: file.oldPath, hunk: hunk)
+            let staged = try await GitService.diff(at: root, file: change, staged: true)
+            #expect(staged.first?.newPath == path)
+            try await demo.git("stash", "push", "-m", "Demo")
+            let stash = try await GitService.stashDiff(at: root, ref: "stash@{0}")
+            #expect(stash.first?.newPath == path)
+        }
+    }
+
+    @Test func exportedAndPromptDiffsKeepChinesePathsAndLiteralContent() async throws {
+        try await withDemo { demo in
+            let root = demo.root.path
+            let tracked = "说明/中文 版本.md"
+            let added = "说明/新增\"示例\"\n记录.md"
+            let content = #"literal \344\270\255"#
+            try demo.write("before\n", to: tracked)
+            try await demo.commit("Initial document")
+            try demo.write(content + "\n", to: tracked)
+            try demo.write("new\n", to: added)
+            let changes = try await GitService.workingChanges(at: root).changes
+            let patch = try await GitService.generatePatch(at: root, files: changes)
+            let prompt = try await GitService.diffRawForFiles(at: root, files: changes)
+            for text in [patch, prompt] {
+                #expect(text.contains(tracked))
+                let files = DiffParser.parse(diffText: text)
+                #expect(files.map(\.newPath).sorted() == [tracked, added].sorted())
+                #expect(files.first?.hunks.first?.lines.last?.content == content)
+            }
+            // Check against the clean Demo index without changing it.
+            try await demo.runner.run(args: ["apply", "--cached", "--check"], in: root, stdinData: Data(patch.utf8))
+        }
+    }
+
+    @Test func quotedAndUnquotedHeadersWithoutHunks() async throws {
+        try await withDemo { demo in
+            let old = "旧 文件.md", new = "新 文件.md", binary = "文档/图片 示例.bin"
+            try demo.write("body\n", to: old)
+            try demo.write("binary\0before", to: binary)
+            try await demo.commit("Add manual and image")
+            try await demo.git("mv", "--", old, new)
+            try demo.write("binary\0after", to: binary)
+            for value in ["true", "false"] {
+                let raw = try await demo.git("-c", "core.quotePath=\(value)", "diff", "--find-renames", "HEAD")
+                let files = DiffParser.parse(diffText: raw)
+                #expect(files.contains { $0.oldPath == old && $0.newPath == new })
+                #expect(files.contains { $0.newPath == binary && $0.isBinary })
+            }
+        }
+    }
+
     @Test func copyActionsUseTheClickedPathEvenWhenTheFileIsGone() async throws {
         try await withDemo { demo in
             await MainActor.run {

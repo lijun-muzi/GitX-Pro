@@ -90,6 +90,15 @@ enum DiffParser {
                 continue
             }
 
+            // A pure rename/copy has no ---/+++ lines. These headers have no a/ or b/ prefix.
+            if hunkHeader == nil, line.hasPrefix("rename ") || line.hasPrefix("copy ") {
+                let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+                guard parts.count == 3 else { continue }
+                if parts[1] == "from" { currentOldPath = decodePath(String(parts[2])) }
+                if parts[1] == "to" { currentNewPath = decodePath(String(parts[2])) }
+                continue
+            }
+
             if line.hasPrefix("--- ") && hunkHeader == nil {
                 let path = stripDiffPrefix(String(line.dropFirst(4)), prefix: "a/")
                 if path != "/dev/null" {
@@ -179,11 +188,12 @@ enum DiffParser {
 
     /// Generates a valid unified diff patch for a single hunk suitable for `git apply`.
     static func buildHunkPatch(filePath: String, oldPath: String? = nil, hunk: DiffHunk) -> String {
-        let aPath = oldPath ?? filePath
+        let aPath = patchPath("a/" + (oldPath ?? filePath))
+        let bPath = patchPath("b/" + filePath)
         var lines: [String] = []
-        lines.append("diff --git a/\(aPath) b/\(filePath)")
-        lines.append("--- a/\(aPath)")
-        lines.append("+++ b/\(filePath)")
+        lines.append("diff --git \(aPath) \(bPath)")
+        lines.append("--- \(aPath)")
+        lines.append("+++ \(bPath)")
         lines.append(hunk.header)
 
         for line in hunk.lines {
@@ -269,21 +279,78 @@ enum DiffParser {
     }
 
     private static func parseGitHeaderPaths(_ line: String) -> (old: String?, new: String?) {
-        let rest = String(line.dropFirst("diff --git ".count))
-        let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return (nil, rest) }
+        let rest = line.dropFirst("diff --git ".count)
+        // Spaces alone do not trigger Git quoting. For same-path binary/mode
+        // changes even " b/" can be part of the name, so prefer the midpoint.
+        let middle = rest.index(rest.startIndex, offsetBy: rest.count / 2)
+        let separator: String.Index
+        if rest[middle...].hasPrefix(" b/") || rest[middle...].hasPrefix(" \"b/") {
+            separator = middle
+        } else if let split = rest.range(of: " \"b/") ?? rest.range(of: " b/") ?? rest.range(of: " ") {
+            separator = split.lowerBound
+        } else {
+            return (nil, String(rest))
+        }
         return (
-            stripDiffPrefix(parts[0], prefix: "a/"),
-            stripDiffPrefix(parts[1], prefix: "b/")
+            stripDiffPrefix(String(rest[..<separator]), prefix: "a/"),
+            stripDiffPrefix(String(rest[separator...].dropFirst()), prefix: "b/")
         )
     }
 
     private static func stripDiffPrefix(_ path: String, prefix: String) -> String {
-        var cleaned = path.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-        if cleaned.hasPrefix(prefix) {
-            cleaned = String(cleaned.dropFirst(prefix.count))
+        // Git appends a tab to ---/+++ paths containing a space.
+        let cleaned = decodePath(path.hasSuffix("\t") ? String(path.dropLast()) : path)
+        return cleaned.hasPrefix(prefix) ? String(cleaned.dropFirst(prefix.count)) : cleaned
+    }
+
+    // Git quotes paths using C escapes. Octal sequences encode UTF-8 bytes,
+    // not Unicode scalars. Never unescape an unquoted path or a hunk body.
+    private static func decodePath(_ path: String) -> String {
+        guard path.first == "\"", path.last == "\"", path.utf8.count >= 2 else { return path }
+        var input = path.utf8.dropFirst().dropLast().makeIterator()
+        var bytes: [UInt8] = []
+        while let byte = input.next() {
+            guard byte == UInt8(ascii: "\\") else {
+                bytes.append(byte)
+                continue
+            }
+            guard let escape = input.next() else { return path }
+            switch Unicode.Scalar(escape) {
+            case "\"", "\\": bytes.append(escape)
+            case "a": bytes.append(7)
+            case "b": bytes.append(8)
+            case "t": bytes.append(9)
+            case "n": bytes.append(10)
+            case "v": bytes.append(11)
+            case "f": bytes.append(12)
+            case "r": bytes.append(13)
+            case "0"..."3":
+                let zero = UInt8(ascii: "0")
+                let octal = zero...UInt8(ascii: "7")
+                guard let second = input.next(), let third = input.next(),
+                      octal.contains(second), octal.contains(third) else { return path }
+                bytes.append((escape - zero) * 64 + (second - zero) * 8 + (third - zero))
+            default: return path
+            }
         }
-        return cleaned
+        return String(bytes: bytes, encoding: .utf8) ?? path
+    }
+
+    /// Encode literal paths only when writing a new patch for git apply.
+    static func patchPath(_ path: String) -> String {
+        let special = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: " \"\\"))
+        guard path.rangeOfCharacter(from: special) != nil else { return path }
+        var result = "\""
+        for scalar in path.unicodeScalars {
+            switch scalar {
+            case "\"", "\\":
+                result.append("\\")
+                result.unicodeScalars.append(scalar)
+            case "\0"..."\u{1f}", "\u{7f}": result += String(format: "\\%03o", scalar.value)
+            default: result.unicodeScalars.append(scalar)
+            }
+        }
+        return result + "\""
     }
 
     private static func parseHunkHeader(_ header: String) -> (oldStart: Int, oldCount: Int, newStart: Int, newCount: Int)? {

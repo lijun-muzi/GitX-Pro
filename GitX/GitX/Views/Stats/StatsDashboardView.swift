@@ -342,6 +342,7 @@ struct StatsDashboardView: View {
                                 .frame(width: geo.size.width * CGFloat(file.changeCount) / CGFloat(maxCount))
                         }
                     }
+                    .help(file.path)
                 }
             }
         }
