@@ -77,7 +77,8 @@ actor GitRunner {
         stdinData: Data? = nil,
         allowFailure: Bool = false,
         executableOverride: String? = nil,
-        extraEnvironment: [String: String] = [:]
+        extraEnvironment: [String: String] = [:],
+        consumeStdout: (@Sendable (FileHandle) throws -> Void)? = nil
     ) async throws -> GitCommandResult {
         guard let executable = executableOverride ?? gitExecutablePath else {
             throw GitError.gitNotFound
@@ -116,9 +117,16 @@ actor GitRunner {
                 let errBox = DataBox()
                 let group = DispatchGroup()
 
+                // A short-lived command can exit before its pipe readers are registered.
+                group.enter()
+                defer { group.leave() }
                 process.terminationHandler = { terminatedProcess in
                     // Wait until both pipes have been drained to EOF before reading buffers.
                     group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+                        if let error = outBox.error {
+                            continuation.resume(throwing: error)
+                            return
+                        }
                         let stdoutStr = String(data: outBox.data, encoding: .utf8)
                             ?? String(decoding: outBox.data, as: UTF8.self)
                         let stderrStr = String(data: errBox.data, encoding: .utf8)
@@ -141,7 +149,9 @@ actor GitRunner {
                 }
 
                 do {
+                    try Task.checkCancellation()
                     try process.run()
+                    if Task.isCancelled, process.isRunning { process.terminate() }
                 } catch {
                     continuation.resume(throwing: error)
                     return
@@ -150,8 +160,19 @@ actor GitRunner {
                 // Drain stdout and stderr concurrently to avoid 64KB pipe buffer deadlocks.
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
-                    outBox.data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                    group.leave()
+                    defer { group.leave() }
+                    let reader = stdoutPipe.fileHandleForReading
+                    if let consumeStdout {
+                        do {
+                            try consumeStdout(reader)
+                        } catch {
+                            outBox.error = error
+                            try? reader.close()
+                            if process.isRunning { process.terminate() }
+                        }
+                    } else {
+                        outBox.data = reader.readDataToEndOfFile()
+                    }
                 }
 
                 group.enter()
@@ -177,4 +198,5 @@ actor GitRunner {
 
 private final class DataBox: @unchecked Sendable {
     var data = Data()
+    var error: Error?
 }

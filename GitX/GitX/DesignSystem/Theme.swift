@@ -241,15 +241,17 @@ extension View {
 
 struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
     @Environment(\.isGlassUI) private var glass
-    @Environment(\.navigationTransparency) private var transparency
-    @Environment(\.colorSchemeContrast) private var contrast
     let options: [Option]
     @Binding var selection: Option
     let label: (Option) -> String
     var icon: ((Option) -> String)? = nil
     var fullWidth: Bool = false
     var compact: Bool = false
-    var isNavigation: Bool = false
+
+    @Environment(\.isEnabled) private var enabled
+    @GestureState private var touch: DragGesture.Value?
+    @State private var held: Option.ID?
+    @State private var frames: [Option.ID: CGRect] = [:]
 
     @Namespace private var namespace
     @Environment(\.colorScheme) private var scheme
@@ -259,27 +261,36 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
             ForEach(options) { option in
                 GlassSegmentedOptionButton(
                     title: label(option),
+                    labelFrame: frames[option.id],
                     icon: icon?(option),
                     isSelected: selection == option,
                     fullWidth: fullWidth,
                     compact: compact,
-                    isNavigation: isNavigation,
                     namespace: namespace
                 ) {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                        selection = option
-                    }
+                    choose(option)
                 }
+                .onGeometryChange(for: CGRect.self) { geometry in
+                    geometry.frame(in: .named(namespace))
+                } action: { rect in
+                    frames[option.id] = rect
+                }
+                .onDisappear { frames[option.id] = nil }
             }
         }
-        .navigationHighlight(selection, style: .segment)
-        .padding(glass ? 3 : (compact ? 2.5 : 4))
+        .navigationHighlight(selection, in: namespace, frame: glass ? frames[selection.id] : nil, press: pressRect)
+        .contentShape(Rectangle())
+        .simultaneousGesture(scrub, isEnabled: glass && enabled)
+        .task(id: pendingHold) {
+            held = nil
+            guard let target = pendingHold else { return }
+            do { try await Task.sleep(for: .seconds(NavigationLens.holdTime)) } catch { return }
+            held = target
+        }
+        .glassTrack()
+        .padding(glass ? 0 : (compact ? 2.5 : 4))
         .background {
-            if glass {
-                let translucent = isNavigation && contrast != .increased
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(GlassPalette(scheme: scheme).control.opacity(translucent ? 1 - transparency * 0.55 : 1))
-            } else {
+            if !glass {
                 Capsule(style: .continuous)
                     .fill(scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
                     .overlay {
@@ -289,16 +300,57 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
             }
         }
     }
+
+    private func choose(_ option: Option) {
+        guard enabled, option != selection else { return }
+        if glass {
+            selection = option
+        } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) { selection = option }
+        }
+    }
+
+    private var pendingHold: Option.ID? {
+        guard let touch, let target = NavigationLens.target(at: touch.startLocation, in: frames),
+              target != selection.id else { return nil }
+        return target
+    }
+
+    private var pressRect: CGRect? {
+        guard let touch, let start = NavigationLens.target(at: touch.startLocation, in: frames),
+              var rect = frames[start] else { return nil }
+        if abs(touch.translation.width) >= 4 {
+            let x = touch.location.x
+            let trackEnd = frames.values.map(\.maxX).max() ?? rect.maxX
+            rect.origin.x = min(max(0, x - rect.width / 2), max(0, trackEnd - rect.width))
+        } else if start != selection.id && held != start {
+            return nil
+        }
+        return rect
+    }
+
+    // Buttons keep keyboard, accessibility and ordinary click handling. Only a
+    // horizontal scrub commits a different item when the pointer is released.
+    private var scrub: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(namespace))
+            .updating($touch) { value, state, _ in state = value }
+            .onEnded { value in
+                guard abs(value.translation.width) >= 4,
+                      let id = NavigationLens.target(at: value.location, in: frames),
+                      let target = options.first(where: { $0.id == id }) else { return }
+                choose(target)
+            }
+    }
 }
 
 private struct GlassSegmentedOptionButton: View {
     @Environment(\.isGlassUI) private var glass
     let title: String
+    let labelFrame: CGRect?
     let icon: String?
     let isSelected: Bool
     let fullWidth: Bool
     let compact: Bool
-    let isNavigation: Bool
     let namespace: Namespace.ID
     let action: () -> Void
 
@@ -313,30 +365,21 @@ private struct GlassSegmentedOptionButton: View {
                         .font(.system(size: compact ? 9.5 : 11.5, weight: .semibold))
                 }
                 Text(title)
-                    .font(.system(size: glass ? (compact ? 11.5 : 12.5) : (compact ? 10.5 : 12), weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: glass ? (compact ? 11.5 : 12.5) : (compact ? 10.5 : 12), weight: glass || isSelected ? .semibold : .medium))
                     .lineLimit(1)
             }
             .foregroundStyle(labelColor)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .padding(.horizontal, compact ? 8 : 12.5)
             .padding(.vertical, compact ? 3.5 : 6.5)
+            .refractableLabel(in: labelFrame)
             .background {
-                if glass && isSelected && isNavigation {
-                    Color.clear.anchorPreference(key: NavigationSelectionAnchor.self, value: .bounds) { $0 }
-                } else if glass && isSelected {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(GlassPalette(scheme: scheme).selectedSegment)
-                        .shadow(color: .black.opacity(0.09), radius: 2, y: 1)
-                        .matchedGeometryEffect(id: "pill-active", in: namespace)
-                } else if glass && isHovered {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(GitXTheme.subtleFill(scheme: scheme))
-                } else if isSelected {
+                if !glass && isSelected {
                     Capsule(style: .continuous)
                         .fill(scheme == .dark ? Color.white.opacity(0.16) : Color.white)
                         .shadow(color: Color.black.opacity(scheme == .dark ? 0.25 : 0.08), radius: 5, x: 0, y: 2)
                         .matchedGeometryEffect(id: "pill-active", in: namespace)
-                } else if isHovered {
+                } else if !glass && isHovered {
                     Capsule(style: .continuous)
                         .fill(GitXTheme.subtleFill(scheme: scheme))
                 }
@@ -344,6 +387,7 @@ private struct GlassSegmentedOptionButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .actionPointer()
         .onHover { isHovered = $0 }
     }

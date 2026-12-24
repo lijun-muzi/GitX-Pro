@@ -53,6 +53,48 @@ struct InterfaceStyleTests {
         #expect(alpha.suffix(6).allSatisfy { $0 == 0 })
     }
 
+    @Test func glassLensKeepsItsCenterAndReturnsToTheOriginalBounds() {
+        let item = CGRect(x: 164, y: 4, width: 100, height: 32)
+        #expect(NavigationLens.expanded(item, lift: 0) == item)
+        #expect(NavigationLens.expanded(item, lift: -0.1) == item)
+        let moving = NavigationLens.expanded(item, lift: 1)
+        #expect(moving.midX == item.midX)
+        #expect(moving.midY == item.midY)
+        #expect(abs(moving.width - 112) < 0.001)
+        #expect(abs(moving.height - 43.2) < 0.001)
+    }
+
+    @Test func refractionTapersFromRimWithoutBendingTheCenterAtRest() {
+        let h: CGFloat = 32
+        #expect(NavigationLens.sampleInset(depth: 0, height: h, strength: 0) == 0)
+        let band = NavigationLens.bandWidth(height: h, strength: 1)
+        let samples = (0...24).map {
+            NavigationLens.sampleInset(depth: CGFloat($0) / 24 * band, height: h, strength: 1)
+        }
+        #expect(samples[0] > 0)
+        #expect(samples.last == 0)
+        for (outer, inner) in zip(samples, samples.dropFirst()) {
+            #expect(outer >= inner && inner >= 0)
+        }
+    }
+
+    @Test func scrubbingUsesRealItemEdgesAndCancelsOutsideTheTrack() {
+        let frames = [
+            "long": CGRect(x: 0, y: 0, width: 180, height: 28),
+            "short": CGRect(x: 184, y: 0, width: 48, height: 28)
+        ]
+        func target(_ x: CGFloat, _ y: CGFloat = 14) -> String? {
+            NavigationLens.target(at: CGPoint(x: x, y: y), in: frames)
+        }
+        #expect(target(177) == "long")
+        #expect(target(181) == "long")
+        #expect(target(183) == "short")
+        #expect(target(212) == "short")
+        #expect(target(-1) == nil)
+        #expect(target(236) == nil)
+        #expect(target(80, 40) == nil)
+    }
+
     @Test func transparencyMigratesWithoutResettingOtherPreferences() throws {
         for (input, expected) in [("", 40), (",\"glassTransparency\":\"invalid\"", 40),
                                   (",\"glassTransparency\":-20", 0), (",\"glassTransparency\":105", 75),

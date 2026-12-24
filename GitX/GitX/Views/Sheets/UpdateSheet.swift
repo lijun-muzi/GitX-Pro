@@ -10,15 +10,29 @@ struct UpdateSheet: View {
     private var updater: AppUpdater { store.updater }
 
     var body: some View {
-        GlassSheetContainer(accentIndex: headerAccentIndex) {
-            headerView
-        } content: {
-            contentView
-        } footer: {
-            footerView
+        if case .upToDate = updater.phase {
+            VStack(spacing: 20) {
+                headerView
+                footerView
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 24)
+            .padding(.bottom, 20)
+            .frame(width: 420)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(AmbientCanvasBackground(accentIndex: headerAccentIndex))
+            .onExitCommand { dismiss() }
+        } else {
+            GlassSheetContainer(accentIndex: headerAccentIndex) {
+                headerView
+            } content: {
+                contentView
+            } footer: {
+                footerView
+            }
+            .frame(width: 520, height: sheetHeight)
+            .interactiveDismissDisabled(isInstalling)
         }
-        .frame(width: 520, height: sheetHeight)
-        .interactiveDismissDisabled(isInstalling)
     }
 
     private var isInstalling: Bool {
@@ -82,7 +96,7 @@ struct UpdateSheet: View {
         case .checking:
             return lang.t("发现新版本后会自动安装并重启 GitX-Pro", "New releases install automatically and restart GitX-Pro.")
         case .upToDate(let current):
-            return lang.t("当前版本 GitX-Pro v\(current) 为最新正式版", "GitX-Pro v\(current) is the latest release")
+            return "GitX-Pro v\(current)"
         case .available(let release):
             var parts = ["v\(updater.currentVersionString) → v\(release.version.normalizedString)"]
             if release.assetSize > 0 {
@@ -148,17 +162,8 @@ struct UpdateSheet: View {
                     .foregroundStyle(.secondary)
             }
 
-        case .upToDate(let current):
-            centeredStatusCard {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(Color(hex: 0x10B981))
-                Text(lang.t("当前版本 v\(current) 已是最新", "You're running the latest version (v\(current))"))
-                    .font(.system(size: 13.5, weight: .semibold))
-                Text(lang.t("暂无需要安装的更新", "No updates available at this time."))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
+        case .upToDate:
+            EmptyView()
 
         case .available(let release):
             VStack(alignment: .leading, spacing: 10) {
@@ -204,37 +209,40 @@ struct UpdateSheet: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
         case .downloading(_, let written, let total):
-            let fraction = total > 0 ? min(1.0, max(0.0, Double(written) / Double(total))) : 0
+            let progress = UpdateDownloadProgress(written: written, total: total)
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text(lang.t("下载进度", "Download Progress"))
+                    Text(progress.status(language: lang))
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
-                    Text(total > 0 ? "\(Int((fraction * 100).rounded()))%" : formattedBytes(written))
-                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color(hex: 0x4A8EF7))
+                    if let percent = progress.percent {
+                        Text(percent)
+                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color.accentColor)
+                    }
                 }
 
-                if total > 0 {
-                    ProgressView(value: fraction)
-                        .progressViewStyle(.linear)
-                        .tint(Color(hex: 0x4A8EF7))
-                } else {
-                    ProgressView()
-                        .progressViewStyle(.linear)
+                Group {
+                    if let fraction = progress.fraction {
+                        ProgressView(value: fraction)
+                            .progressViewStyle(DownloadBarStyle())
+                    } else {
+                        ProgressView().progressViewStyle(.linear)
+                    }
                 }
+                .frame(height: 16)
+                .accessibilityLabel(progress.status(language: lang))
 
                 HStack {
-                    Text(total > 0
-                         ? "\(formattedBytes(written)) / \(formattedBytes(total))"
-                         : formattedBytes(written))
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    if let size = progress.sizeDescription(language: lang) {
+                        Text(size)
+                            .monospacedDigit()
+                    }
                     Spacer()
-                    Text(lang.t("下载完成后自动校验完整性", "Will verify integrity automatically"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                    Text(lang.t("下载完成后自动校验完整性", "Integrity is checked after download"))
                 }
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
             }
             .glassCard(cornerRadius: 14, padding: 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -392,7 +400,7 @@ struct UpdateSheet: View {
                     Button {
                         updater.openDownloadedInstaller()
                     } label: {
-                        Label(lang.t("打开安装包 (.dmg)", "Open Installer (.dmg)"), systemImage: "arrow.up.forward.square")
+                        Label(lang.t("打开安装包", "Open Installer"), systemImage: "arrow.up.forward.square")
                     }
                     .buttonStyle(GlassPrimaryButtonStyle(accentIndex: 1, size: .regular))
                     .keyboardShortcut(.defaultAction)
@@ -436,8 +444,11 @@ struct UpdateSheet: View {
 
             case .idle, .checking, .upToDate:
                 Spacer()
-                Button(lang.t("好", "OK")) {
+                Button {
                     dismiss()
+                } label: {
+                    Text(lang.t("好", "OK"))
+                        .frame(minWidth: 50)
                 }
                 .buttonStyle(GlassPrimaryButtonStyle(accentIndex: headerAccentIndex, size: .regular))
                 .keyboardShortcut(.defaultAction)
@@ -455,5 +466,53 @@ struct UpdateSheet: View {
 
     private func formattedBytes(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+// The native linear indicator eases towards its target and can lag behind
+// short transfers. Size the fill from the same sample as the percentage.
+private struct DownloadBarStyle: ProgressViewStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        GeometryReader { track in
+            Capsule().fill(.quaternary)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(Color.accentColor)
+                        .frame(width: track.size.width * (configuration.fractionCompleted ?? 0))
+                }
+        }
+        .frame(height: 8)
+    }
+}
+
+struct UpdateDownloadProgress {
+    let written: Int64
+    let total: Int64
+
+    // Use the system's indeterminate bar until we have both a byte and a size.
+    var fraction: Double? {
+        guard written > 0, total > 0 else { return nil }
+        return min(1, Double(written) / Double(total))
+    }
+
+    var percent: String? {
+        guard let fraction else { return nil }
+        if written >= total { return "100%" }
+        if fraction < 0.01 { return "<1%" }
+        return "\(Int(Double(written) * 100 / Double(total)))%"
+    }
+
+    func status(language: AppLanguage) -> String {
+        written > 0 ? language.t("下载进度", "Download Progress") : language.t("正在连接…", "Connecting…")
+    }
+
+    func sizeDescription(language: AppLanguage) -> String? {
+        func size(_ value: Int64) -> String {
+            ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+        }
+        if written <= 0 {
+            return total > 0 ? language.t("安装包 \(size(total))", "Installer \(size(total))") : nil
+        }
+        if total <= 0 { return language.t("已下载 \(size(written))", "\(size(written)) downloaded") }
+        return "\(size(written)) / \(size(total))"
     }
 }

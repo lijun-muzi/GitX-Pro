@@ -363,8 +363,7 @@ struct RepositoryWorkspaceView: View {
                         return tab.title(in: lang)
                     },
                     icon: { $0.icon },
-                    compact: isCompact,
-                    isNavigation: true
+                    compact: isCompact
                 )
 
                 if model.selectedTab == .changes || model.selectedTab == .history {

@@ -75,6 +75,8 @@ struct GlassPalette {
     var border: Color { Color(hex: scheme == .dark ? 0x404043 : 0xE7E9ED) }
     var control: Color { Color(hex: scheme == .dark ? 0x363638 : 0xEFF1F4) }
     var selectedSegment: Color { scheme == .dark ? Color(hex: 0x58585B) : .white }
+    var restingPill: Color { scheme == .dark ? Color(hex: 0x404040) : .white }
+    var segmentTrack: Color { scheme == .dark ? .white.opacity(0.08) : .black.opacity(0.05) }
     static let primaryButton = Color(hex: 0x065DC5)
 }
 
@@ -200,9 +202,6 @@ private struct NavigationSurface<S: InsettableShape>: ViewModifier {
                         shape.strokeBorder(contrast == .increased ? Color.primary.opacity(0.5) : palette.border,
                                            lineWidth: 1)
                             .allowsHitTesting(false)
-                    } else if role != .floating {
-                        GlassEdge(shape: shape)
-                            .opacity(role == .sidebar ? 0.55 : 1)
                     }
                 }
         } else {
@@ -236,6 +235,12 @@ private struct NavigationSurface<S: InsettableShape>: ViewModifier {
             shape.fill(.thinMaterial)
                 .background(base.opacity(opacity), in: shape)
                 .shadow(color: .black.opacity(0.08), radius: 4, y: 1.5)
+        }
+        .overlay {
+            // Native glass already has a rim. Only the material fallback needs one.
+            if role != .floating && contrast != .increased {
+                GlassEdge(shape: shape).opacity(role == .sidebar ? 0.55 : 1)
+            }
         }
     }
 }

@@ -1178,6 +1178,67 @@ struct ChangeListTests {
 }
 
 struct AppUpdateServiceTests {
+    @Test func streamsBinaryDownloadAndReportsBytesBeforeCompletion() async throws {
+        let demo = FileManager.default.temporaryDirectory.appendingPathComponent("UpdateDemo-\(UUID())")
+        try FileManager.default.createDirectory(at: demo, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: demo) }
+        let destination = demo.appendingPathComponent("Demo.zip")
+        var data = Data(repeating: 0xff, count: 240_000)
+        data.append(contentsOf: [0x00, 0x1b, 0x0d, 0x0a])
+        let (updates, progress) = AsyncStream<Int64>.makeStream()
+
+        // A local binary producer exercises exactly the same pipe as gh, offline.
+        let result = try await GitRunner.shared.run(
+            args: [], in: demo.path, stdinData: data, executableOverride: "/bin/cat"
+        ) { input in
+            try AppUpdateService.writeDownload(from: input, to: destination) { written in
+                progress.yield(written)
+            }
+        }
+        progress.finish()
+        var counts = [Int64]()
+        for await count in updates { counts.append(count) }
+        #expect(result.stdout.isEmpty)
+        #expect(try Data(contentsOf: destination) == data)
+        #expect(counts.count >= 2)
+        #expect((counts.first ?? 0) > 0)
+        #expect(counts.last == Int64(data.count))
+        #expect(zip(counts, counts.dropFirst()).allSatisfy { $0 < $1 })
+    }
+
+    @Test func downloadWriteFailureDoesNotReplaceAnExistingFile() async throws {
+        let demo = FileManager.default.temporaryDirectory.appendingPathComponent("UpdateDemo-\(UUID())")
+        try FileManager.default.createDirectory(at: demo, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: demo) }
+        let destination = demo.appendingPathComponent("Demo.zip")
+        let original = Data("original".utf8)
+        try original.write(to: destination)
+        await #expect(throws: CocoaError.self) {
+            _ = try await GitRunner.shared.run(args: ["sample"], in: demo.path, executableOverride: "/bin/echo") { input in
+                try AppUpdateService.writeDownload(from: input, to: destination) { _ in
+                    Issue.record("A failed write must not report progress")
+                }
+            }
+        }
+        #expect(try Data(contentsOf: destination) == original)
+    }
+
+    @Test func downloadProgressDistinguishesConnectingAndUnknownSizes() {
+        let waiting = UpdateDownloadProgress(written: 0, total: 6_000_000)
+        #expect(waiting.fraction == nil)
+        #expect(waiting.percent == nil)
+        #expect(waiting.status(language: .zhHans) == "正在连接…")
+        #expect(waiting.sizeDescription(language: .en)?.contains("Zero") == false)
+        let unknown = UpdateDownloadProgress(written: 4096, total: -1)
+        #expect(unknown.fraction == nil)
+        #expect(unknown.sizeDescription(language: .zhHans)?.contains("已下载") == true)
+        #expect(UpdateDownloadProgress(written: 1, total: 5000).percent == "<1%")
+        #expect(UpdateDownloadProgress(written: 1, total: 4).percent == "25%")
+        #expect(UpdateDownloadProgress(written: 29, total: 100).percent == "29%")
+        #expect(UpdateDownloadProgress(written: 999, total: 1000).percent == "99%")
+        #expect(UpdateDownloadProgress(written: 1000, total: 1000).percent == "100%")
+    }
+
     @Test func parsesAndComparesSemanticVersions() throws {
         let v011 = try #require(AppVersion("v0.1.1"))
         let v011Plain = try #require(AppVersion("0.1.1"))

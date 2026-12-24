@@ -120,7 +120,7 @@ struct SidebarView: View {
                     session.selectedDestination = .globalStats
                 }
             }
-            .navigationHighlight(session.selectedDestination, style: .sidebar)
+            .sidebarHighlight(session.selectedDestination)
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
 
@@ -316,7 +316,7 @@ struct SidebarView: View {
                         .padding(.vertical, 28)
                     }
                 }
-                .navigationHighlight(session.selectedDestination, style: .sidebar)
+                .sidebarHighlight(session.selectedDestination)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 16)
             }

@@ -42,6 +42,15 @@ struct ActiveRepoTabBar: View {
     @State private var isDropTargetedEnd = false
     @State private var isScrollingTabs = false
     @State private var compactSwitcher = false
+    @Namespace private var tabSpace
+    @State private var tabFrames: [UUID: CGRect] = [:]
+    @State private var pressedTab: UUID?
+    @State private var tabStripOverflows = false
+
+    private var selectedFrame: CGRect? {
+        guard glass, case let .repository(id) = session.selectedDestination else { return nil }
+        return tabFrames[id]
+    }
 
     private var openRepos: [SavedRepository] {
         let lookup = Dictionary(store.repositories.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -61,12 +70,13 @@ struct ActiveRepoTabBar: View {
 
     var body: some View {
         let repos = openRepos
+        let stripHeight = glass ? 40.0 : tabStripHeight
         HStack(spacing: 8) {
             GeometryReader { scrollGeo in
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 0) {
-                            HStack(spacing: 5) {
+                            HStack(spacing: glass ? 4 : 5) {
                                 ForEach(repos) { repo in
                                     let isCustomInsertBefore =
                                         store.activeTabDrag?.hoveredTargetSessionId == session.id &&
@@ -76,6 +86,8 @@ struct ActiveRepoTabBar: View {
 
                                     ActiveRepoTabChip(
                                         repo: repo,
+                                        labelFrame: tabFrames[repo.id],
+                                        pressedTab: $pressedTab,
                                         summary: store.statusSummaries[repo.id],
                                         isActive: session.selectedDestination == .repository(repo.id),
                                         isPinned: session.pinnedTabRepoIds.contains(repo.id),
@@ -90,31 +102,47 @@ struct ActiveRepoTabBar: View {
                                     .scrollTransition(glass ? .interactive.threshold(.visible(0.55)) : .identity, axis: .horizontal) { tab, phase in
                                         tab.opacity(phase.isIdentity ? 1 : 0)
                                     }
+                                    .onGeometryChange(for: CGRect.self) { proxy in
+                                        proxy.frame(in: .named(tabSpace))
+                                    } action: { rect in
+                                        tabFrames[repo.id] = rect
+                                    }
+                                    .onDisappear { tabFrames[repo.id] = nil }
                                     .id(repo.id)
                                 }
-
-                                // Trailing indicator marker when appending at the end
-                                Color.clear
-                                    .frame(width: 12, height: 28)
-                                    .overlay(alignment: .leading) {
-                                        if isDropTargetedEnd || isCustomDragAppendingAtEnd {
-                                            Capsule()
-                                                .fill(Color(hex: 0x3B82F6))
-                                                .frame(width: 2.5, height: 18)
-                                                .padding(.leading, 2)
-                                        }
-                                    }
                             }
-                            .navigationHighlight(session.selectedDestination, style: .tab)
-                            .padding(.vertical, 2)
+                            .navigationHighlight(session.selectedDestination, in: tabSpace, frame: selectedFrame,
+                                                 press: pressedTab.flatMap { tabFrames[$0] })
+                            .glassTrack(visible: !repos.isEmpty)
+                            .padding(.vertical, glass ? 0 : 2)
                             .background(TabBarHoverLockOverlay())
 
+                            // Trailing indicator marker when appending at the end
+                            Color.clear
+                                .frame(width: 12, height: 28)
+                                .overlay(alignment: .leading) {
+                                    if isDropTargetedEnd || isCustomDragAppendingAtEnd {
+                                        Capsule()
+                                            .fill(Color(hex: 0x3B82F6))
+                                            .frame(width: 2.5, height: 18)
+                                            .padding(.leading, 2)
+                                    }
+                                }
+
                             TitlebarDragZoomArea()
-                                .frame(minWidth: 0, maxWidth: .infinity, minHeight: tabStripHeight, maxHeight: tabStripHeight)
+                                .frame(minWidth: 0, maxWidth: .infinity, minHeight: stripHeight, maxHeight: stripHeight)
                         }
-                        .frame(minWidth: max(0, scrollGeo.size.width), minHeight: tabStripHeight, alignment: .leading)
+                        .frame(minWidth: max(0, scrollGeo.size.width), minHeight: stripHeight, alignment: .leading)
                     }
-                    .frame(height: tabStripHeight)
+                    .scrollClipDisabled(glass)
+                    .frame(height: stripHeight)
+                    .clipShape(RoundedRectangle(cornerRadius: glass ? stripHeight / 2 : 0)
+                        .inset(by: glass && !tabStripOverflows ? -7 : 0))
+                    .onScrollGeometryChange(for: Bool.self) { geometry in
+                        geometry.contentSize.width > geometry.containerSize.width + 0.5
+                    } action: { _, overflows in
+                        tabStripOverflows = overflows
+                    }
                     .contentShape(Rectangle())
                     .onScrollPhaseChange { _, newPhase in
                         let scrolling = (newPhase != .idle)
@@ -180,7 +208,7 @@ struct ActiveRepoTabBar: View {
                     )
                 }
             }
-            .frame(height: tabStripHeight)
+            .frame(height: stripHeight)
 
             if repos.count >= 2 {
                 PreviousRepoSwitchPill(
@@ -209,7 +237,7 @@ struct ActiveRepoTabBar: View {
             .overlay(alignment: .bottom) {
                 let highlighted = isDropTargetedEnd || (store.activeTabDrag?.hoveredTargetSessionId == session.id && store.activeTabDrag?.sourceSessionId != session.id)
                 Rectangle()
-                    .fill(highlighted ? Color(hex: 0x3B82F6).opacity(0.75) : glass ? Color.primary.opacity(0.05) : GitXTheme.cardBorder(scheme: scheme))
+                    .fill(highlighted ? Color(hex: 0x3B82F6).opacity(0.75) : glass ? .clear : GitXTheme.cardBorder(scheme: scheme))
                     .frame(height: highlighted ? 2 : 1)
                     .allowsHitTesting(false)
             }
@@ -316,6 +344,8 @@ private struct PreviousRepoSwitchPill: View {
 private struct ActiveRepoTabChip: View {
     @Environment(\.isGlassUI) private var glass
     let repo: SavedRepository
+    let labelFrame: CGRect?
+    @Binding var pressedTab: UUID?
     let summary: RepositoryStatusSummary?
     let isActive: Bool
     let isPinned: Bool
@@ -366,8 +396,8 @@ private struct ActiveRepoTabChip: View {
                 }
 
                 Text(repo.name)
-                    .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
-                    .foregroundStyle(isActive ? Color.primary : glass ? GlassPalette(scheme: scheme).secondary : Color.secondary)
+                    .font(.system(size: 12.5, weight: glass || isActive ? .semibold : .medium))
+                    .foregroundStyle(isActive || (glass && effectiveHovered) ? Color.primary : glass ? GlassPalette(scheme: scheme).secondary : Color.secondary)
                     .lineLimit(1)
 
                 if let summary, !summary.isMissing {
@@ -389,6 +419,7 @@ private struct ActiveRepoTabChip: View {
             .padding(.leading, 10)
             .padding(.trailing, isPinned ? 10 : 5)
             .padding(.vertical, 6.5)
+            .refractableLabel(in: labelFrame)
             .contentShape(Rectangle())
             .overlay {
                 TabDragSourceOverlay(
@@ -397,6 +428,9 @@ private struct ActiveRepoTabChip: View {
                     previewTitle: repo.name,
                     accentColor: accent,
                     store: store,
+                    onHold: { down in
+                        if glass { pressedTab = down ? repo.id : nil }
+                    },
                     onTap: {
                         store.openRepository(repo.id, in: session)
                     },
@@ -427,12 +461,7 @@ private struct ActiveRepoTabChip: View {
             }
         }
         .background {
-            if glass && isActive {
-                Color.clear.anchorPreference(key: NavigationSelectionAnchor.self, value: .bounds) { $0 }
-            } else if glass && effectiveHovered {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(GitXTheme.subtleFill(scheme: scheme))
-            } else if isActive {
+            if !glass && isActive {
                 Capsule(style: .continuous)
                     .fill(GitXTheme.cardSurface(scheme: scheme))
                     .overlay {
@@ -445,7 +474,7 @@ private struct ActiveRepoTabChip: View {
                         x: 0,
                         y: 1
                     )
-            } else if effectiveHovered {
+            } else if !glass && effectiveHovered {
                 Capsule(style: .continuous)
                     .fill(GitXTheme.subtleFill(scheme: scheme))
                     .overlay {
@@ -819,6 +848,7 @@ private struct TabDragSourceOverlay: NSViewRepresentable {
     let previewTitle: String
     let accentColor: Color
     let store: AppStore
+    let onHold: (Bool) -> Void
     let onTap: () -> Void
     let onTearOff: (UUID, NSPoint) -> Void
 
@@ -835,6 +865,7 @@ private struct TabDragSourceOverlay: NSViewRepresentable {
         nsView.previewTitle = previewTitle
         nsView.accentColor = accentColor
         nsView.store = store
+        nsView.onHold = onHold
         nsView.onTap = onTap
         nsView.onTearOff = onTearOff
     }
@@ -847,6 +878,7 @@ private final class TabDragSourceNSView: NSView {
     var previewTitle: String = ""
     var accentColor: Color = Color(hex: 0x3B82F6)
     weak var store: AppStore?
+    var onHold: ((Bool) -> Void)?
     var onTap: (() -> Void)?
     var onTearOff: ((UUID, NSPoint) -> Void)?
 
@@ -883,7 +915,15 @@ private final class TabDragSourceNSView: NSView {
         var lastScreenPoint = NSEvent.mouseLocation
         var activeGhostPanel: TabDragGhostPanel?
 
+        // trackEvents runs a nested loop. Cancel the hold as soon as a real
+        // tab drag takes over so that the lens never follows a tear-off.
+        let hold = Timer(timeInterval: NavigationLens.holdTime, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onHold?(true) }
+        }
+        RunLoop.main.add(hold, forMode: .eventTracking)
         defer {
+            hold.invalidate()
+            onHold?(false)
             activeGhostPanel?.dismiss()
             activeGhostPanel = nil
             store?.activeTabDrag = nil
@@ -916,6 +956,8 @@ private final class TabDragSourceNSView: NSView {
                     let distance = hypot(currentLocal.x - startInWindow.x, currentLocal.y - startInWindow.y)
                     guard distance > 5 else { return }
                     didBeginDrag = true
+                    hold.invalidate()
+                    self.onHold?(false)
                     let (resolution, state, badgeText, badgeColor) = self.evaluateTarget(at: screenPoint)
                     lastResolution = resolution
                     self.store?.activeTabDrag = state

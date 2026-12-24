@@ -403,7 +403,9 @@ enum AppUpdateService {
     // MARK: - Private GitHub Releases
 
     // gh owns authentication. Never put a token in the bundle, logs or download URLs.
-    private static func github(_ args: [String]) async throws -> GitCommandResult {
+    private static func github(
+        _ args: [String], consumeStdout: (@Sendable (FileHandle) throws -> Void)? = nil
+    ) async throws -> GitCommandResult {
         let paths = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
         guard let gh = paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             throw AppUpdateError.githubUnavailable
@@ -411,7 +413,8 @@ enum AppUpdateService {
         try Task.checkCancellation()
         let result = try await GitRunner.shared.run(
             args: args, in: NSHomeDirectory(), allowFailure: true, executableOverride: gh,
-            extraEnvironment: ["GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GH_HOST": "github.com"]
+            extraEnvironment: ["GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GH_HOST": "github.com"],
+            consumeStdout: consumeStdout
         )
         try Task.checkCancellation()
         guard result.succeeded else { throw AppUpdateError.githubUnavailable }
@@ -427,20 +430,37 @@ enum AppUpdateService {
         _ release: AppReleaseInfo, to destinationURL: URL,
         onProgress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> URL {
-        let monitor = Task {
-            while !Task.isCancelled {
-                if let size = try? destinationURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                    onProgress(Int64(size), release.assetSize)
-                }
-                try? await Task.sleep(for: .milliseconds(200))
-            }
-        }
-        defer { monitor.cancel() }
+        // Keep gh authentication, but stream the binary directly to the staging
+        // file so progress reflects successful writes, even on short downloads.
         _ = try await github([
             "release", "download", release.tagName, "--repo", "github.com/\(repository)",
-            "--pattern", release.assetName, "--output", destinationURL.path
-        ])
+            "--pattern", release.assetName, "--output", "-"
+        ]) { input in
+            try writeDownload(from: input, to: destinationURL) { written in
+                onProgress(written, release.assetSize)
+            }
+        }
         return destinationURL
+    }
+
+    static func writeDownload(from input: FileHandle, to destination: URL, onProgress: (Int64) -> Void) throws {
+        try Data().write(to: destination, options: .withoutOverwriting)
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+        var written: Int64 = 0
+        var reported: Int64 = 0
+        var lastReport = ContinuousClock.now
+        while let chunk = try input.read(upToCount: 64 * 1024), !chunk.isEmpty {
+            try output.write(contentsOf: chunk)
+            written += Int64(chunk.count)
+            let now = ContinuousClock.now
+            if reported == 0 || now - lastReport >= .milliseconds(60) {
+                onProgress(written)
+                reported = written
+                lastReport = now
+            }
+        }
+        if written > reported { onProgress(written) }
     }
 
     // MARK: - Pre-quit Staging
@@ -817,15 +837,10 @@ final class AppUpdater {
                     to: destinationURL,
                     onProgress: { [weak self] written, expected in
                         Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            if self.activeStagingDir == stagingDir, case .downloading = self.phase {
-                                let effectiveTotal = expected > 0 ? expected : release.assetSize
-                                self.phase = .downloading(
-                                    release: release,
-                                    bytesWritten: written,
-                                    totalBytes: effectiveTotal
-                                )
-                            }
+                            guard let self, self.activeStagingDir == stagingDir,
+                                  case .downloading(_, let previous, _) = self.phase,
+                                  written > previous else { return }
+                            self.phase = .downloading(release: release, bytesWritten: written, totalBytes: expected)
                         }
                     }
                 )

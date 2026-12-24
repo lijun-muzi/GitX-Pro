@@ -70,8 +70,7 @@ struct SettingsView: View {
                         options: SettingsTab.allCases,
                         selection: $selectedTab,
                         label: { $0.title(in: lang) },
-                        icon: { $0.icon },
-                        isNavigation: true
+                        icon: { $0.icon }
                     )
                     .fixedSize()
                 }
