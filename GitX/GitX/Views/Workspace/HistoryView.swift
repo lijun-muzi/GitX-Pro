@@ -13,6 +13,7 @@ struct HistoryView: View {
     @State private var hoveredInlineDropUnversioned = false
 
     private let rowHeight: CGFloat = 34
+    private let splitInset: CGFloat = 8
     private static let columnKey = "history.columnWidths"
     @State private var widths = UserDefaults.standard.dictionary(forKey: columnKey) as? [String: CGFloat] ?? [:]
     @State private var graphPan: CGFloat = 0
@@ -98,13 +99,14 @@ struct HistoryView: View {
                 VSplitView {
                     historyTable(columns)
                         .workspacePanel()
+                        .padding(.bottom, glass ? splitInset : 0)
                         .padding(.horizontal, 16)
                         .frame(minHeight: min(240, paneHeight), idealHeight: 360)
 
                     // Bottom: Commit Detail & File Diff
                     commitDetailPane(width: max(0, historyWidth - 32))
                         .padding(.horizontal, 16)
-                        .padding(.top, 8)
+                        .padding(.top, splitInset)
                         .padding(.bottom, 14)
                         .frame(minHeight: min(220, paneHeight))
                 }
@@ -707,13 +709,14 @@ struct HistoryView: View {
                 }
             }
             .workspacePanel(padding: 12)
+            .padding(.trailing, glass ? splitInset : 0)
             .frame(minWidth: WorkspaceLayoutMetrics.historyDetailLeftMinWidth, idealWidth: glass ? min(480, max(200, width * 0.35)) : 300, maxWidth: 480)
 
             // Right: Conflict Resolver or Diff
             if model.isSelectingUncommittedInHistory, let file = model.selectedFile {
                 if file.isConflicted {
                     ConflictResolverView(model: model, file: file)
-                        .padding(.leading, 8)
+                        .padding(.leading, splitInset)
                         .frame(minWidth: WorkspaceLayoutMetrics.historyDetailRightMinWidth)
                 } else {
                     DiffView(
@@ -731,7 +734,7 @@ struct HistoryView: View {
                             Task { await model.discardHunk(file: diffFile, hunk: hunk) }
                         }
                     )
-                    .padding(.leading, 8)
+                    .padding(.leading, splitInset)
                     .frame(minWidth: WorkspaceLayoutMetrics.historyDetailRightMinWidth)
                 }
             } else {
@@ -740,7 +743,7 @@ struct HistoryView: View {
                     headerTitle: model.selectedCommitFilePath,
                     mode: .readOnly
                 )
-                .padding(.leading, 8)
+                .padding(.leading, splitInset)
                 .frame(minWidth: WorkspaceLayoutMetrics.historyDetailRightMinWidth)
             }
         }

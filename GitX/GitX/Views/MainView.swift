@@ -8,12 +8,14 @@ struct MainView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.appLanguage) private var lang
     @State private var sidebarWidth: CGFloat = 272
+    @State private var toolbarHeight: CGFloat = 52
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var bindableStore = store
         @Bindable var bindableSession = session
         @Bindable var bindableUpdater = store.updater
+        let titlebarHeight: CGFloat = glass ? toolbarHeight : 48
 
         ZStack {
             AmbientCanvasBackground(accentIndex: activeAccentIndex)
@@ -31,7 +33,7 @@ struct MainView: View {
 
                 HStack(spacing: 0) {
                     if session.isSidebarVisible {
-                        SidebarView()
+                        SidebarView(titlebarHeight: titlebarHeight)
                             .frame(width: effectiveSidebarWidth, height: totalHeight)
                             .clipped()
                             .overlay(alignment: .trailing) {
@@ -50,7 +52,7 @@ struct MainView: View {
 
                     VStack(spacing: 0) {
                         if !session.openTabRepoIds.isEmpty {
-                            ActiveRepoTabBar()
+                            ActiveRepoTabBar(titlebarHeight: titlebarHeight)
                         }
 
                         ZStack {
@@ -70,10 +72,10 @@ struct MainView: View {
                                 }
                             }
                             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                            .padding(.top, session.openTabRepoIds.isEmpty ? 48 : 0)
+                            .padding(.top, session.openTabRepoIds.isEmpty ? titlebarHeight : 0)
                             .overlay(alignment: .top) {
                                 if session.openTabRepoIds.isEmpty {
-                                    TitlebarDragZoomArea().frame(height: 48)
+                                    TitlebarDragZoomArea().frame(height: titlebarHeight)
                                 }
                             }
 
@@ -95,9 +97,9 @@ struct MainView: View {
                 }
                 .frame(width: totalWidth, height: totalHeight, alignment: .leading)
                 .overlay(alignment: .topLeading) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: glass ? 6 : 8) {
                         GlassCircleIconButton(
-                            symbol: "sidebar.left", size: 30, iconSize: 12.5, useCardSurface: true,
+                            symbol: "sidebar.left", size: glass ? 28 : 30, iconSize: 12.5, useCardSurface: true,
                             help: session.isSidebarVisible
                                 ? lang.t("收起侧边栏 (⌘\\)", "Hide Sidebar (⌘\\)")
                                 : lang.t("展开侧边栏 (⌘\\)", "Show Sidebar (⌘\\)")
@@ -107,15 +109,15 @@ struct MainView: View {
                             }
                         }
                         GlassCircleIconButton(
-                            symbol: "gearshape", size: 30, iconSize: 12.5, useCardSurface: true,
+                            symbol: "gearshape", size: glass ? 28 : 30, iconSize: 12.5, useCardSurface: true,
                             help: lang.t("设置 (⌘,)", "Settings (⌘,)")
                         ) {
                             openWindow(id: "settings-window")
                             NSApp.activate(ignoringOtherApps: true)
                         }
                     }
-                    .frame(height: 48)
-                    .padding(.leading, 78)
+                    .frame(height: titlebarHeight)
+                    .padding(.leading, glass ? 82 : 78)
                 }
             }
             .ignoresSafeArea(edges: .top)
@@ -164,6 +166,19 @@ struct MainView: View {
             }
         }
         .background(WindowAccessor(sessionId: session.id, store: store))
+        // Let AppKit inset the traffic lights for a unified toolbar. The interactive
+        // controls stay in the shared tab row, including when the sidebar is hidden.
+        .toolbar {
+            if glass {
+                ToolbarItem(placement: .principal) {
+                    Spacer().frame(width: 0, height: 0)
+                }
+            }
+        }
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { height in
+            if glass, (44...60).contains(height) { toolbarHeight = height }
+        }
         .sheet(isPresented: session.isPrimary ? $bindableStore.showCloneSheet : .constant(false)) {
             CloneRepoSheet()
         }

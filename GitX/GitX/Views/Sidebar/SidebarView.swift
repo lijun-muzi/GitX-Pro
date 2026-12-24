@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SidebarView: View {
+    let titlebarHeight: CGFloat
     @Environment(\.isGlassUI) private var glass
     @Environment(AppStore.self) private var store
     @Environment(WindowSession.self) private var session
@@ -23,6 +24,7 @@ struct SidebarView: View {
     @State private var sidebarRemoveTarget: SidebarRemoveWorktreeTarget?
 
     var body: some View {
+        let inset: CGFloat = glass ? 7 : 0
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text("Git-Pro")
@@ -41,8 +43,9 @@ struct SidebarView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.leading, glass ? 146 : 156)
-            .frame(height: glass ? 41 : 48)
+            .padding(.leading, (glass ? 150 : 156) - inset)
+            .frame(height: titlebarHeight - 2 * inset)
+            .padding(.bottom, inset)
             .background(TitlebarDragZoomArea())
 
             // Elevated Search Capsule with embedded ⌘K
@@ -374,12 +377,12 @@ struct SidebarView: View {
         }
         .background {
             if glass {
-                NavigationGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous), sidebar: true)
+                NavigationGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), sidebar: true)
             } else {
                 GitXTheme.sidebarBackground(scheme: scheme).ignoresSafeArea()
             }
         }
-        .padding(glass ? 7 : 0)
+        .padding(inset)
         .sheet(item: $sidebarRemoveTarget) { target in
             RemoveWorktreeSheet(model: target.model, worktree: target.worktree)
         }

@@ -27,6 +27,7 @@ struct GitXApp: App {
             .frame(minWidth: 1020, minHeight: 680)
         }
         .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 1320, height: 840)
         .commands {
             if let store { workspaceCommands(store, lang: lang) }
@@ -44,6 +45,7 @@ struct GitXApp: App {
             }
         }
         .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 1180, height: 780)
 
         Window(lang.t("设置", "Settings"), id: "settings-window") {

@@ -28,6 +28,7 @@ enum TabDragPayload {
 }
 
 struct ActiveRepoTabBar: View {
+    let titlebarHeight: CGFloat
     @Environment(AppStore.self) private var store
     @Environment(WindowSession.self) private var session
     @Environment(\.colorScheme) private var scheme
@@ -184,7 +185,7 @@ struct ActiveRepoTabBar: View {
         }
         .padding(.leading, session.isSidebarVisible ? 16 : 156)
         .padding(.trailing, 16)
-        .frame(height: 48)
+        .frame(height: titlebarHeight)
         .background {
             ZStack {
                 Rectangle()
