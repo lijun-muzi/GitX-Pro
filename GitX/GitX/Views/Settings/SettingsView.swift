@@ -16,6 +16,7 @@ struct SettingsView: View {
 
     private enum SettingsTab: String, CaseIterable, Identifiable {
         case general
+        case git
         case ai
 
         var id: String { rawValue }
@@ -23,6 +24,7 @@ struct SettingsView: View {
         var icon: String {
             switch self {
             case .general: return "gearshape.fill"
+            case .git: return "key.fill"
             case .ai: return "sparkles"
             }
         }
@@ -30,6 +32,7 @@ struct SettingsView: View {
         func title(in lang: AppLanguage) -> String {
             switch self {
             case .general: return lang.t("通用", "General")
+            case .git: return lang.t("Git 与 SSH", "Git & SSH")
             case .ai: return lang.t("AI 助手", "AI Assistant")
             }
         }
@@ -82,6 +85,8 @@ struct SettingsView: View {
                         case .general:
                             generalContent
                                 .transition(.opacity.combined(with: .offset(y: 4)))
+                        case .git:
+                            GitAccessSettings()
                         case .ai:
                             aiContent
                                 .transition(.opacity.combined(with: .offset(y: 4)))
@@ -91,6 +96,9 @@ struct SettingsView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 20)
                 }
+                .id(selectedTab)
+                .clipped()
+                .contentShape(Rectangle())
             }
             .ignoresSafeArea(edges: .top)
         }
@@ -235,11 +243,20 @@ struct SettingsView: View {
 
             // Card 2: Git Environment
             VStack(alignment: .leading, spacing: 14) {
-                SettingsCardHeader(
-                    title: lang.t("Git 环境", "Git Environment"),
-                    icon: "terminal.fill",
-                    tint: Color(hex: 0x39B87A)
-                )
+                HStack {
+                    SettingsCardHeader(
+                        title: lang.t("Git 环境", "Git Environment"),
+                        icon: "terminal.fill",
+                        tint: Color(hex: 0x39B87A)
+                    )
+                    Spacer()
+                    Button {
+                        selectedTab = .git
+                    } label: {
+                        Label(lang.t("全局身份与 SSH 密钥", "Git Identity & SSH Keys"), systemImage: "key")
+                    }
+                    .buttonStyle(GlassSecondaryButtonStyle(size: .compact))
+                }
 
                 HStack(spacing: 12) {
                     Text(lang.t("Git 路径", "Git Path"))
@@ -648,7 +665,7 @@ struct SettingsView: View {
 
 // MARK: - Reusable Theme Components
 
-private struct SettingsCardHeader: View {
+struct SettingsCardHeader: View {
     let title: String
     let icon: String
     let tint: Color
@@ -671,7 +688,7 @@ private struct SettingsCardHeader: View {
     }
 }
 
-private struct SettingsInputRow<Field: View>: View {
+struct SettingsInputRow<Field: View>: View {
     let label: String
     @ViewBuilder let field: Field
     @Environment(\.colorScheme) private var scheme
