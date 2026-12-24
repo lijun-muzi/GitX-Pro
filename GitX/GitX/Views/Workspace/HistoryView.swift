@@ -1144,6 +1144,13 @@ struct HistoryView: View {
         }
     }
 
+    @ViewBuilder
+    private func workingFileMenu(_ file: GitFileChange) -> some View {
+        FileCopyMenu(path: file.path, model: model, lang: lang)
+        Divider()
+        SourceFileMenu(file: file, model: model, lang: lang)
+    }
+
     private func inlineChangeListFileRow(
         _ file: GitFileChange,
         in list: ChangeList,
@@ -1212,7 +1219,7 @@ struct HistoryView: View {
         .actionPointer(.grabIdle)
         .draggable(file.path)
         .contextMenu {
-            FileCopyMenu(path: file.path, model: model, lang: lang)
+            workingFileMenu(file)
             Divider()
             if !list.isExcludedFromCommit {
                 Button(isChecked ? lang.t("取消勾选提交", "Exclude from Commit") : lang.t("勾选加入提交", "Include in Commit")) {
@@ -1519,7 +1526,7 @@ struct HistoryView: View {
         .actionPointer(.grabIdle)
         .draggable(file.path)
         .contextMenu {
-            FileCopyMenu(path: file.path, model: model, lang: lang)
+            workingFileMenu(file)
             Divider()
             Button(isChecked ? lang.t("取消勾选提交", "Exclude from Commit") : lang.t("勾选加入提交", "Include in Commit")) {
                 model.toggleUnversionedFileSelection(file.path)
@@ -1609,7 +1616,7 @@ struct HistoryView: View {
             model.selectFile(file, staged: staged)
         }
         .contextMenu {
-            FileCopyMenu(path: file.path, model: model, lang: lang)
+            workingFileMenu(file)
         }
     }
 }

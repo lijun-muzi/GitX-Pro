@@ -3,6 +3,8 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
+private let tabStripHeight: CGFloat = 36
+
 enum TabDragPayload {
     private static let prefix = "gitx-tab:"
 
@@ -102,11 +104,11 @@ struct ActiveRepoTabBar: View {
                             .background(TabBarHoverLockOverlay())
 
                             TitlebarDragZoomArea()
-                                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 36, maxHeight: 36)
+                                .frame(minWidth: 0, maxWidth: .infinity, minHeight: tabStripHeight, maxHeight: tabStripHeight)
                         }
-                        .frame(minWidth: max(0, scrollGeo.size.width), minHeight: 36, alignment: .leading)
+                        .frame(minWidth: max(0, scrollGeo.size.width), minHeight: tabStripHeight, alignment: .leading)
                     }
-                    .frame(height: 36)
+                    .frame(height: tabStripHeight)
                     .contentShape(Rectangle())
                     .onScrollPhaseChange { _, newPhase in
                         let scrolling = (newPhase != .idle)
@@ -172,7 +174,7 @@ struct ActiveRepoTabBar: View {
                     )
                 }
             }
-            .frame(height: 36)
+            .frame(height: tabStripHeight)
 
             if repos.count >= 2 {
                 PreviousRepoSwitchPill(
@@ -705,6 +707,7 @@ private struct TabBarHoverLockOverlay: NSViewRepresentable {
 private final class TabBarHoverLockNSView: NSView {
     private weak var trackedWindow: NSWindow?
     private var trackingArea: NSTrackingArea?
+    private var wheelMonitor: Any?
 
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -747,6 +750,36 @@ private final class TabBarHoverLockNSView: NSView {
             TabDragCoordinator.shared.cleanupBar(view: self, in: trackedWindow)
             trackedWindow = window
         }
+
+        // One monitor covers tab labels, close buttons and gaps without intercepting clicks or drags.
+        if window != nil, wheelMonitor == nil {
+            wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                self?.scrollTabs(with: event) == true ? nil : event
+            }
+        } else if window == nil, let wheelMonitor {
+            NSEvent.removeMonitor(wheelMonitor)
+            self.wheelMonitor = nil
+        }
+    }
+
+    private func scrollTabs(with event: NSEvent) -> Bool {
+        // Leave horizontal input, trackpad gestures and their momentum to the native scroll view.
+        guard let window, event.window === window,
+              event.scrollingDeltaX == 0, event.scrollingDeltaY != 0,
+              event.phase.isEmpty, event.momentumPhase.isEmpty,
+              event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
+              let scroll = enclosingScrollView, !scroll.isHiddenOrHasHiddenAncestor,
+              scroll.visibleRect.contains(scroll.convert(event.locationInWindow, from: nil)) else { return false }
+
+        let clip = scroll.contentView
+        guard clip.documentRect.width > clip.bounds.width else { return false }
+        // Discrete wheels report lines. Precise wheels already report points in the user's scroll direction.
+        let distance = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : tabStripHeight)
+        let target = clip.constrainBoundsRect(clip.bounds.offsetBy(dx: -distance, dy: 0))
+        guard target.minX != clip.bounds.minX else { return false }
+        clip.scroll(to: target.origin)
+        scroll.reflectScrolledClipView(clip)
+        return true
     }
 }
 

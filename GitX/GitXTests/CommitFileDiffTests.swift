@@ -1,8 +1,150 @@
+import AppKit
 import Foundation
 import Testing
 @testable import GitX
 
 struct CommitFileDiffTests {
+    @Test func contextGapsKeepBothLineNumbersAndTheOriginalHunks() async throws {
+        try await withDemo { demo in
+            let path = "源 文件.swift"
+            let original = (1...140).map { "示例 \($0)" }
+            try demo.write(original.joined(separator: "\n"), to: path)
+            try await demo.commit("Base")
+            var edited = original
+            edited.removeSubrange(95...96)
+            edited.insert("插入", at: 16)
+            try demo.write(edited.joined(separator: "\n"), to: path)
+            let root = demo.root.path
+            let changes = try await GitService.workingChanges(at: root)
+            let file = try #require(changes.changes.first)
+            let diff = try await GitService.diff(at: root, file: file, staged: false)
+            let preview = try #require(diff.first)
+            try #require(preview.hunks.count == 2)
+            #expect(preview.additionsCount == 1 && preview.deletionsCount == 2)
+            #expect(preview.contextGaps[0]?.lines.count == 13)
+            let middle = try #require(preview.contextGaps[1])
+            #expect(middle.oldStart == 20 && middle.newStart == 21)
+            #expect(middle.lines == Array(original[19..<92]))
+            #expect(preview.contextGaps[2]?.lines.last == original.last)
+
+            var rows: [DiffLine] = []
+            for index in 0...preview.hunks.count {
+                if let gap = preview.contextGaps[index] {
+                    rows += gap.lines.indices.map { gap.line(at: $0) }
+                }
+                if index < preview.hunks.count { rows += preview.hunks[index].lines }
+            }
+            #expect(rows.compactMap(\.oldLineNumber) == Array(1...original.count))
+            #expect(rows.compactMap(\.newLineNumber) == Array(1...edited.count))
+            #expect(rows.filter { $0.oldLineNumber != nil }.map(\.content) == original)
+            #expect(rows.filter { $0.newLineNumber != nil }.map(\.content) == edited)
+
+            let first = preview.hunks[0]
+            try await GitService.stageHunk(at: root, filePath: path, oldPath: path, hunk: first)
+            let staged = try await GitService.diff(at: root, file: file, staged: true)
+            #expect(staged.first?.deletionsCount == 0)
+            let stagedHunk = try #require(staged.first?.hunks.first)
+            try await GitService.unstageHunk(at: root, filePath: path, oldPath: path, hunk: stagedHunk)
+            try await GitService.discardHunk(at: root, filePath: path, oldPath: path, hunk: first)
+            let remaining = try await GitService.diffAgainstHead(at: root, file: file)
+            #expect(remaining.first?.additionsCount == 0 && remaining.first?.deletionsCount == 2)
+        }
+    }
+
+    @Test func contextFollowsEachGitSnapshotEvenWhenTheWorkingFileDiffers() async throws {
+        try await withDemo { demo in
+            let path = "演示 文档.md"
+            let second = "notes.md"
+            let base = (1...90).map { "行 \($0)\n" }
+            try demo.write(base.joined(), to: path)
+            try demo.write(base.joined().replacingOccurrences(of: "行 ", with: "Note "), to: second)
+            try await demo.commit("Baseline")
+            var index = base
+            index[44] = "已暂存\n"
+            try demo.write(index.joined(), to: path)
+            try await demo.git("add", "--", path)
+            var working = index
+            working[9] = "工作区\n"
+            try demo.write(working.joined(), to: path)
+            let root = demo.root.path
+            let status = try await GitService.workingChanges(at: root)
+            let file = try #require(status.changes.first)
+            let staged = try await GitService.diff(at: root, file: file, staged: true)
+            let unstaged = try await GitService.diff(at: root, file: file, staged: false)
+            #expect(staged.first?.contextGaps[0]?.lines.contains("行 10") == true)
+            #expect(unstaged.first?.contextGaps[1]?.lines.contains("已暂存") == true)
+
+            try await demo.git("commit", "-m", "Index only")
+            let hash = try await demo.git("rev-parse", "HEAD")
+            try demo.write("edited\n" + base.dropFirst().joined().replacingOccurrences(of: "行 ", with: "Note "), to: second)
+            try await demo.git("stash", "push", "-m", "Demo stash")
+            try demo.write("subsequent change\n", to: path)
+            let history = try await GitService.commitFileDiff(at: root, hash: hash, filePath: path, runner: demo.runner)
+            #expect(history.first?.contextGaps[0]?.lines.contains("行 10") == true)
+            let stash = try await GitService.stashDiff(at: root, ref: "stash@{0}")
+            #expect(stash.first { $0.newPath == path }?.contextGaps[1]?.lines.contains("已暂存") == true)
+            #expect(stash.first { $0.newPath == second }?.contextGaps[1]?.lines.last == "Note 90")
+        }
+    }
+
+    @Test func contextHandlesCRLFEmptyLinesAndTruncatedPreviews() async throws {
+        try await withDemo { demo in
+            let path = "line endings.txt"
+            let original = "a\r\n\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh\r\ni\r\nj\r\n"
+            try await demo.git("config", "--local", "core.autocrlf", "false")
+            try demo.write(original, to: path)
+            try await demo.commit("CRLF")
+            try demo.write(original.replacingOccurrences(of: "f", with: "changed"), to: path)
+            let status = try await GitService.workingChanges(at: demo.root.path)
+            let file = try #require(status.changes.first)
+            let diff = try await GitService.diffAgainstHead(at: demo.root.path, file: file)
+            let preview = try #require(diff.first)
+            #expect(preview.contextGaps[0]?.lines == ["a\r", "\r"])
+            #expect(preview.contextGaps[1]?.lines == ["j\r"])
+            #expect(DiffPreview.contextGaps(for: preview, original: "wrong version").isEmpty)
+            let truncated = try #require(DiffParser.parse(diffText: preview.rawText, maxLines: 2).first)
+            #expect(truncated.isTruncated)
+            #expect(DiffPreview.contextGaps(for: truncated, original: original).isEmpty)
+        }
+    }
+
+    @Test func longPathSelectionKeepsTheClickedEndAndCopiesOriginalText() async throws {
+        try await withDemo { demo in
+            let path = "文档/演示 目录/very/long/path/to/example/SelectedFile.swift"
+            try demo.write("example\n", to: path)
+            await MainActor.run {
+                let viewport = SelectableFilePath.Viewport(frame: NSRect(x: 0, y: 0, width: 220, height: 16))
+                let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+                viewport.configure(path, font: font, color: .labelColor)
+                let text = viewport.text
+                #expect(text.isSelectable && !text.isEditable)
+                #expect(text.frame.width == viewport.bounds.width)
+                #expect(viewport.intrinsicContentSize.width > text.frame.width)
+
+                text.revealPath(at: NSPoint(x: 215, y: 8))
+                #expect(viewport.bounds.minX > 0)
+                #expect(viewport.bounds.maxX == text.frame.maxX)
+                let board = NSPasteboard.withUniqueName()
+                defer { board.releaseGlobally() }
+                for fragment in ["SelectedFile", "演示 目录", path] {
+                    text.setSelectedRange((path as NSString).range(of: fragment))
+                    // A refresh of the same diff must not clear the user's selection.
+                    viewport.configure(path, font: font, color: .labelColor)
+                    #expect(text.writeSelection(to: board, types: text.writablePasteboardTypes))
+                    #expect(board.string(forType: .string) == fragment)
+                }
+
+                text.collapse()
+                text.revealPath(at: NSPoint(x: 5, y: 8))
+                #expect(viewport.bounds.minX == 0)
+                text.selectAll(nil)
+                viewport.configure("Other.md", font: font, color: .labelColor)
+                #expect(text.selectedRange().length == 0)
+                #expect(text.string == "Other.md")
+            }
+        }
+    }
+
     @Test(arguments: [true, false])
     func hotFilesKeepExactNamesAndCounts(quotePath: Bool) async throws {
         try await withDemo { demo in
@@ -83,6 +225,40 @@ struct CommitFileDiffTests {
                 let files = DiffParser.parse(diffText: raw)
                 #expect(files.contains { $0.oldPath == old && $0.newPath == new })
                 #expect(files.contains { $0.newPath == binary && $0.isBinary })
+            }
+        }
+    }
+
+    @Test func sourceFileActionsUseTheClickedWorkingTreePath() async throws {
+        try await withDemo { demo in
+            let old = "示例/旧名称.swift"
+            let renamed = "示例/新 名称.swift"
+            let untracked = "示例/未跟踪 文件.swift"
+            try demo.write("// Demo\n", to: old)
+            try await demo.commit("Add example")
+            try await demo.git("mv", "--", old, renamed)
+            try demo.write("// New file\n", to: untracked)
+
+            let changes = try await GitService.workingChanges(at: demo.root.path).changes
+            let first = try #require(changes.first { $0.isStaged && $0.path == renamed })
+            let second = try #require(changes.first { $0.isUntracked && $0.path == untracked })
+            try await MainActor.run {
+                var opened: [String] = []
+                var revealed: [String] = []
+                for file in [second, first] {
+                    let menu = SourceFileMenu(file: file, lang: .zhHans,
+                                              open: { opened.append($0.path) },
+                                              reveal: { revealed.append($0.path) })
+                    let actions = menu.glassEntries.compactMap { entry -> GlassMenuAction? in
+                        guard case .action(let action) = entry else { return nil }
+                        return action
+                    }
+                    try #require(actions.map(\.title) == ["打开源文件", "在 Finder 中显示"])
+                    actions[0].action()
+                    #expect(opened.last == file.path && revealed.last != file.path)
+                    actions[1].action()
+                    #expect(revealed.last == file.path)
+                }
             }
         }
     }

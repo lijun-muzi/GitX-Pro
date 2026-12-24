@@ -745,12 +745,7 @@ struct ChangesView: View {
                 model.selectFile(file, staged: false)
             },
             copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
-            onOpenSource: {
-                model.openSourceFile(file)
-            },
-            onRevealInFinder: {
-                model.revealSourceFileInFinder(file)
-            },
+            sourceMenu: SourceFileMenu(file: file, model: model, lang: lang),
             onCreatePatch: {
                 Task { await model.exportPatch(for: [file], defaultName: file.fileName) }
             },
@@ -1067,12 +1062,7 @@ struct ChangesView: View {
                 model.selectFile(file, staged: false)
             },
             copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
-            onOpenSource: {
-                model.openSourceFile(file)
-            },
-            onRevealInFinder: {
-                model.revealSourceFileInFinder(file)
-            },
+            sourceMenu: SourceFileMenu(file: file, model: model, lang: lang),
             onCreatePatch: {
                 Task { await model.exportPatch(for: [file], defaultName: file.fileName) }
             },
@@ -1341,7 +1331,8 @@ struct ChangesView: View {
             onSelect: {
                 model.selectFile(file, staged: staged)
             },
-            copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang)
+            copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
+            sourceMenu: SourceFileMenu(file: file, model: model, lang: lang)
         )
     }
 
@@ -1534,6 +1525,7 @@ private struct ChangeFileRowView: View {
     let onDiscard: () -> Void
     let onSelect: () -> Void
     let copyMenu: FileCopyMenu
+    let sourceMenu: SourceFileMenu
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
@@ -1621,6 +1613,8 @@ private struct ChangeFileRowView: View {
             }
             entries.append(.divider())
             entries.append(contentsOf: copyMenu.glassEntries)
+            entries.append(.divider())
+            entries.append(contentsOf: sourceMenu.glassEntries)
 
             return GlassContextMenuContent(
                 header: GlassMenuHeader(
@@ -1652,8 +1646,7 @@ private struct ChangeListFileRowView: View {
     let onDiscard: () -> Void
     let onSelect: () -> Void
     let copyMenu: FileCopyMenu
-    let onOpenSource: () -> Void
-    let onRevealInFinder: () -> Void
+    let sourceMenu: SourceFileMenu
     let onCreatePatch: () -> Void
     let onCopyPatch: () -> Void
     let onMoveToList: (UUID) -> Void
@@ -1822,19 +1815,7 @@ private struct ChangeListFileRowView: View {
 
         entries.append(.divider())
 
-        entries.append(.action(GlassMenuAction(
-            title: lang.t("打开源文件", "Open Source File"),
-            icon: "arrow.up.forward.app",
-            tint: Color(hex: 0x4A8EF7),
-            action: onOpenSource
-        )))
-
-        entries.append(.action(GlassMenuAction(
-            title: lang.t("在 Finder 中显示", "Reveal in Finder"),
-            icon: "folder",
-            tint: Color(hex: 0x32B5AD),
-            action: onRevealInFinder
-        )))
+        entries.append(contentsOf: sourceMenu.glassEntries)
 
         entries.append(.divider())
 

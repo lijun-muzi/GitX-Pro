@@ -43,6 +43,19 @@ struct DiffHunk: Identifiable, Hashable, Sendable {
     let lines: [DiffLine]
 }
 
+/// Preview-only rows. They never enter a hunk, a patch or the +/- totals.
+struct DiffContextGap: Hashable, Sendable {
+    let oldStart: Int
+    let newStart: Int
+    let lines: [String]
+
+    func line(at offset: Int) -> DiffLine {
+        DiffLine(id: -(oldStart + offset), kind: .context,
+                 oldLineNumber: oldStart + offset, newLineNumber: newStart + offset,
+                 content: lines[offset])
+    }
+}
+
 struct DiffFile: Identifiable, Hashable, Sendable {
     var id: String { "\(oldPath ?? "")->\(newPath)" }
     let oldPath: String?
@@ -51,6 +64,8 @@ struct DiffFile: Identifiable, Hashable, Sendable {
     let isTruncated: Bool
     let hunks: [DiffHunk]
     let rawText: String
+    /// Keyed by the following hunk's array index. hunks.count denotes the trailing gap.
+    var contextGaps: [Int: DiffContextGap] = [:]
 
     var additionsCount: Int {
         hunks.reduce(0) { total, hunk in

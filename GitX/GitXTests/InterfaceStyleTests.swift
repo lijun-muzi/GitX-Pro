@@ -166,9 +166,6 @@ struct InterfaceStyleTests {
             window.contentView = host
             host.layoutSubtreeIfNeeded()
 
-            func descendants(_ view: NSView) -> [NSView] {
-                [view] + view.subviews.flatMap(descendants)
-            }
             let views = descendants(host)
             let page = try #require(views.compactMap { $0 as? NSScrollView }.max { $0.bounds.height < $1.bounds.height })
             let frame = try #require(host.superview)
@@ -180,6 +177,138 @@ struct InterfaceStyleTests {
                 #expect(frame.hitTest(frame.convert(center, from: nil)) === tab)
             }
         }
+    }
+
+    @Test(arguments: [InterfaceStyle.classic, .glass])
+    func mouseWheelScrollsOnlyTheOverflowingTabStrip(style: InterfaceStyle) async throws {
+        try await withDemo { persistence, alpha, beta in
+            let store = AppStore(persistence: persistence)
+            store.settings.autoRefreshEnabled = false
+            store.settings.autoCheckUpdates = false
+            store.repositories = [alpha, beta]
+            let session = WindowSession(
+                isPrimary: false, selectedDestination: .repository(alpha.id),
+                openTabRepoIds: [alpha.id, beta.id]
+            )
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 240, height: 100),
+                styleMask: .borderless, backing: .buffered, defer: false
+            )
+            window.isRestorable = false
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let host = NSHostingView(rootView: ActiveRepoTabBar(titlebarHeight: 52)
+                .environment(store).environment(session).interfaceStyle(style))
+            host.sizingOptions = []
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+
+            let tab = try #require(descendants(host).first { $0.identifier?.rawValue == "repository-tab-\(alpha.id)" })
+            let clip = try #require(tab.enclosingScrollView?.contentView)
+            let limit = clip.documentRect.maxX - clip.bounds.width
+            try #require(limit > 0)
+            let center = clip.convert(NSPoint(x: clip.bounds.midX, y: clip.bounds.midY), to: nil)
+            @MainActor func wheel(_ delta: CGFloat, at point: NSPoint, precise: Bool = false) {
+                let event = TabWheelEvent()
+                event.target = window
+                event.point = point
+                event.delta = delta
+                event.precise = precise
+                NSApplication.shared.sendEvent(event)
+            }
+            wheel(-1, at: .zero)
+            #expect(clip.bounds.minX == 0)
+            wheel(-1, at: center)
+            #expect(clip.bounds.minX > 0)
+            let firstStep = clip.bounds.minX
+            wheel(-5, at: center, precise: true)
+            #expect(clip.bounds.minX == firstStep + 5)
+            wheel(-100, at: center)
+            #expect(clip.bounds.minX == limit)
+            wheel(100, at: center)
+            #expect(clip.bounds.minX == 0)
+
+            window.setContentSize(NSSize(width: 800, height: 100))
+            host.layoutSubtreeIfNeeded()
+            #expect(clip.documentRect.width <= clip.bounds.width)
+            wheel(-1, at: center)
+            #expect(clip.bounds.minX == 0)
+            #expect(session.selectedDestination == .repository(alpha.id))
+        }
+    }
+
+    @Test(arguments: [InterfaceStyle.classic, .glass])
+    func diffDisclosureKeepsSelectionAndExpandsEachGapIndependently(style: InterfaceStyle) async throws {
+        try await withDemo { _, demo, _ in
+            let path = "sample.txt"
+            let original = (1...330).map { "line \($0)" }.joined(separator: "\n")
+            try original.write(to: URL(fileURLWithPath: demo.path).appendingPathComponent(path), atomically: true, encoding: .utf8)
+            let patch = """
+            diff --git a/sample.txt b/sample.txt
+            --- a/sample.txt
+            +++ b/sample.txt
+            @@ -1 +1 @@
+            -line 1
+            +first
+            @@ -75 +75 @@
+            -line 75
+            +second
+            """
+            var file = try #require(DiffParser.parse(diffText: patch).first)
+            file.contextGaps = DiffPreview.contextGaps(for: file, original: original)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 360),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isRestorable = false
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let host = NSHostingView(rootView: DiffView(files: [file]).interfaceStyle(style))
+            host.sizingOptions = []
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            let table = try #require(descendants(host).compactMap { $0 as? NSTableView }.first)
+            @MainActor func click(row: Int, show count: Int) throws {
+                table.scrollRowToVisible(row)
+                host.layoutSubtreeIfNeeded()
+                let view = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+                let button = try #require(descendants(view).compactMap { $0 as? NSButton }.first { !$0.isHidden && $0.tag == count })
+                button.performClick(nil)
+                host.layoutSubtreeIfNeeded()
+            }
+            try #require(table.numberOfRows == 8)
+            table.selectRowIndexes(IndexSet(integer: 6), byExtendingSelection: false)
+            try click(row: 3, show: 73)
+            #expect(table.selectedRow == 79)
+            try click(row: 80, show: 50)
+            #expect(table.numberOfRows == 131)
+            try click(row: 3, show: 0)
+            #expect(table.selectedRow == 6)
+            #expect(table.numberOfRows == 58)
+            try click(row: 7, show: 255)
+            #expect(table.numberOfRows == 263)
+            try click(row: 7, show: 0)
+            #expect(table.numberOfRows == 8)
+        }
+    }
+
+    // NSEvent(cgEvent:) has no target window for an offscreen view.
+    private final class TabWheelEvent: NSEvent, @unchecked Sendable {
+        weak var target: NSWindow?
+        var point = NSPoint.zero
+        var delta: CGFloat = 0
+        var precise = false
+        override var type: NSEvent.EventType { .scrollWheel }
+        override var window: NSWindow? { target }
+        override var locationInWindow: NSPoint { point }
+        override var scrollingDeltaY: CGFloat { delta }
+        override var scrollingDeltaX: CGFloat { 0 }
+        override var hasPreciseScrollingDeltas: Bool { precise }
+        override var phase: NSEvent.Phase { [] }
+        override var momentumPhase: NSEvent.Phase { [] }
+        override var modifierFlags: NSEvent.ModifierFlags { [] }
+    }
+
+    private func descendants(_ view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap(descendants)
     }
 
     private func withDemo(

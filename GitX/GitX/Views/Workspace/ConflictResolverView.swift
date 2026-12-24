@@ -102,10 +102,7 @@ struct ConflictResolverView: View {
                 .frame(width: 19, height: 19)
                 .background(Color(hex: 0xEF4444), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
 
-            Text(file.path)
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .lineLimit(1)
-                .truncationMode(.middle)
+            SelectableFilePath(path: file.path, copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang))
 
             StatusBadgePill(
                 text: conflictFile?.isBinary == true ? lang.t("二进制", "Binary") : conflictKind.code,

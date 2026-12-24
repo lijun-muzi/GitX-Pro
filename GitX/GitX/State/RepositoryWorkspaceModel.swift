@@ -2399,7 +2399,10 @@ final class RepositoryWorkspaceModel {
 
     func selectStash(_ stash: GitStash) async {
         selectedStash = stash
-        selectedStashDiffFiles = (try? await GitService.stashDiff(at: repository.path, ref: stash.ref)) ?? []
+        selectedStashDiffFiles = []
+        let files = try? await GitService.stashDiff(at: repository.path, ref: stash.ref)
+        guard !Task.isCancelled, selectedStash == stash else { return }
+        selectedStashDiffFiles = files ?? []
     }
 
     func applyStash(_ stash: GitStash) async {

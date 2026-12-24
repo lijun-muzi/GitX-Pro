@@ -330,17 +330,14 @@ enum GitService {
                 diffUntracked(at: path, filePath: file.path)
             }.value
         }
-        var args = diffCommand + ["--no-color", "--unified=3"]
+        var args = diffCommand + ["--no-color", "--unified=3", "--full-index"]
         if staged {
             args.append("--cached")
         }
         args.append("--")
         args.append(file.path)
         let result = try await GitRunner.shared.run(args: args, in: path, allowFailure: true)
-        let raw = result.stdout
-        return await Task.detached(priority: .userInitiated) {
-            DiffParser.parse(diffText: raw)
-        }.value
+        return await DiffPreview.parse(result.stdout, at: path)
     }
 
     static func diffUntracked(at path: String, filePath: String) -> [DiffFile] {
@@ -425,30 +422,22 @@ enum GitService {
         let hasHead = await hasHeadCommit(at: path)
         if hasHead {
             let result = try await GitRunner.shared.run(
-                args: diffCommand + ["HEAD", "--no-color", "--unified=3", "--", file.path],
+                args: diffCommand + ["HEAD", "--no-color", "--unified=3", "--full-index", "--", file.path],
                 in: path,
                 allowFailure: true
             )
-            let raw = result.stdout
-            if !raw.isEmpty {
-                return await Task.detached(priority: .userInitiated) {
-                    DiffParser.parse(diffText: raw)
-                }.value
-            }
-            return []
+            return await DiffPreview.parse(result.stdout, at: path)
         }
 
         // Unborn branch (no HEAD yet): prefer cached diff, otherwise preview file content as added.
         let cachedResult = try await GitRunner.shared.run(
-            args: diffCommand + ["--cached", "--no-color", "--unified=3", "--", file.path],
+            args: diffCommand + ["--cached", "--no-color", "--unified=3", "--full-index", "--", file.path],
             in: path,
             allowFailure: true
         )
         let cachedRaw = cachedResult.stdout
         if !cachedRaw.isEmpty {
-            return await Task.detached(priority: .userInitiated) {
-                DiffParser.parse(diffText: cachedRaw)
-            }.value
+            return await DiffPreview.parse(cachedRaw, at: path)
         }
         return await Task.detached(priority: .userInitiated) {
             diffUntracked(at: path, filePath: file.path)
@@ -940,19 +929,16 @@ enum GitService {
         // Both sides must survive path filtering for Git to detect a rename.
         let paths = [oldPath, filePath].compactMap { $0 }
         let result = try await runner.run(
-            args: commitShow + ["--unified=3", hash, "--"] + paths, in: path
+            args: commitShow + ["--unified=3", "--full-index", hash, "--"] + paths, in: path
         )
-        let raw = result.stdout
-        return await Task.detached(priority: .userInitiated) {
-            let files = DiffParser.parse(diffText: raw)
-            // Diff headers can quote, escape or tab-terminate a path. Prefer
-            // the exact -z names for the single-file history preview.
-            guard files.count == 1, let file = files.first else { return files }
-            return [DiffFile(
-                oldPath: oldPath ?? filePath, newPath: filePath, isBinary: file.isBinary,
-                isTruncated: file.isTruncated, hunks: file.hunks, rawText: file.rawText
-            )]
-        }.value
+        let files = await DiffPreview.parse(result.stdout, at: path, runner: runner)
+        // Prefer the exact -z names for the single-file history preview.
+        guard files.count == 1, let file = files.first else { return files }
+        return [DiffFile(
+            oldPath: oldPath ?? filePath, newPath: filePath, isBinary: file.isBinary,
+            isTruncated: file.isTruncated, hunks: file.hunks, rawText: file.rawText,
+            contextGaps: file.contextGaps
+        )]
     }
 
     // MARK: - Branches
@@ -1160,14 +1146,11 @@ enum GitService {
 
     static func stashDiff(at path: String, ref: String) async throws -> [DiffFile] {
         let result = try await GitRunner.shared.run(
-            args: ["stash", "show", "-p", "--no-color", ref],
+            args: ["stash", "show", "-p", "--no-color", "--full-index", ref],
             in: path,
             allowFailure: true
         )
-        let raw = result.stdout
-        return await Task.detached(priority: .userInitiated) {
-            DiffParser.parse(diffText: raw)
-        }.value
+        return await DiffPreview.parse(result.stdout, at: path)
     }
 
     // MARK: - Remotes & Local Config

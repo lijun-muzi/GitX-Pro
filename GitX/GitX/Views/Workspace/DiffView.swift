@@ -36,10 +36,7 @@ struct DiffView: View {
                     Image(systemName: "doc.text")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
-                    Text(title)
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    SelectableFilePath(path: title, copyMenu: copyMenu)
                     Spacer()
                     if totalAdditions > 0 {
                         Text("+\(totalAdditions)")
@@ -137,6 +134,7 @@ private enum DiffTableRow {
     case truncationNotice
     case fileBanner(String)
     case hunkHeader(DiffFile, DiffHunk)
+    case contextGap(DiffContextGap, shown: Int)
     case codeLine(DiffLine)
 
     var height: CGFloat {
@@ -145,6 +143,7 @@ private enum DiffTableRow {
         case .truncationNotice: return 28
         case .fileBanner: return 26
         case .hunkHeader: return 34
+        case .contextGap: return 26
         case .codeLine: return 22
         }
     }
@@ -272,7 +271,8 @@ private struct NativeDiffTableView: NSViewRepresentable {
 
         tableView.delegate = context.coordinator
         tableView.dataSource = context.coordinator
-        tableView.copyHandler = { [weak coordinator = context.coordinator] in
+        tableView.copyHandler = { [weak coordinator = context.coordinator, weak tableView] in
+            guard let tableView else { return }
             coordinator?.copySelectedLines(from: tableView)
         }
 
@@ -285,7 +285,6 @@ private struct NativeDiffTableView: NSViewRepresentable {
         context.coordinator.column = column
         context.coordinator.observeResize()
 
-        updateCoordinatorData(context.coordinator, tableView: tableView)
         return scrollView
     }
 
@@ -295,43 +294,37 @@ private struct NativeDiffTableView: NSViewRepresentable {
         coordinator.onUnstageHunk = onUnstageHunk
         coordinator.onDiscardHunk = onDiscardHunk
 
-        let identity = computeIdentity(files: files, mode: mode, isDark: isDark, language: language)
-        if coordinator.lastIdentity != identity, let tableView = coordinator.tableView {
+        guard let tableView = coordinator.tableView else { return }
+        let restyle = coordinator.isDark != isDark || coordinator.glass != glass || coordinator.language != language
+        coordinator.isDark = isDark
+        coordinator.glass = glass
+        coordinator.language = language
+        let identity = computeIdentity()
+        if coordinator.lastIdentity != identity {
+            coordinator.lastIdentity = identity
             updateCoordinatorData(coordinator, tableView: tableView)
+        } else if restyle {
+            tableView.reloadData()
         }
     }
 
-    private func computeIdentity(files: [DiffFile], mode: DiffActionMode, isDark: Bool, language: AppLanguage) -> String {
+    private func computeIdentity() -> Int {
         var hasher = Hasher()
         hasher.combine(mode)
-        hasher.combine(isDark)
-        hasher.combine(glass)
-        hasher.combine(language.rawValue)
-        hasher.combine(files.count)
         for file in files {
             hasher.combine(file.id)
             hasher.combine(file.isBinary)
             hasher.combine(file.isTruncated)
-            hasher.combine(file.hunks.count)
-            for hunk in file.hunks {
-                hasher.combine(hunk.header)
-                hasher.combine(hunk.lines.count)
-                if let first = hunk.lines.first {
-                    hasher.combine(first.kind)
-                    hasher.combine(first.content.hashValue)
-                }
-                if let last = hunk.lines.last {
-                    hasher.combine(last.kind)
-                    hasher.combine(last.content.hashValue)
-                }
-            }
+            // The full-index header distinguishes different snapshots with identical hunk boundaries.
+            hasher.combine(file.rawText)
+            hasher.combine(file.contextGaps.count)
+            if file.rawText.isEmpty { hasher.combine(file.hunks) }
         }
-        return "\(hasher.finalize())"
+        return hasher.finalize()
     }
 
     private func updateCoordinatorData(_ coordinator: Coordinator, tableView: NSTableView) {
         var flattened: [DiffTableRow] = []
-        var maxChars = 60
         let showFileBanners = files.count > 1
 
         for file in files {
@@ -345,25 +338,24 @@ private struct NativeDiffTableView: NSViewRepresentable {
             if file.isTruncated {
                 flattened.append(.truncationNotice)
             }
-            for hunk in file.hunks {
-                flattened.append(.hunkHeader(file, hunk))
-                for line in hunk.lines {
-                    let len = min(line.content.count, DiffRenderCache.maxDisplayLineLength + 16)
-                    if len > maxChars { maxChars = len }
-                    flattened.append(.codeLine(line))
+            for (index, hunk) in file.hunks.enumerated() {
+                if let gap = file.contextGaps[index] {
+                    flattened.append(.contextGap(gap, shown: 0))
                 }
+                flattened.append(.hunkHeader(file, hunk))
+                flattened.append(contentsOf: hunk.lines.map(DiffTableRow.codeLine))
+            }
+            if let gap = file.contextGaps[file.hunks.count] {
+                flattened.append(.contextGap(gap, shown: 0))
             }
         }
 
         coordinator.rows = flattened
         coordinator.mode = mode
-        coordinator.isDark = isDark
-        coordinator.glass = glass
-        coordinator.language = language
-        coordinator.contentWidth = DiffRenderCache.gutterWidth + 24 + CGFloat(maxChars) * DiffRenderCache.charAdvance + 36
-        coordinator.lastIdentity = computeIdentity(files: files, mode: mode, isDark: isDark, language: language)
-        coordinator.syncColumnWidth()
+        coordinator.updateContentWidth()
+        tableView.deselectAll(nil)
         tableView.reloadData()
+        tableView.scroll(.zero)
     }
 
     // MARK: - Coordinator
@@ -375,7 +367,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
         var glass = false
         var language: AppLanguage = .zhHans
         var contentWidth: CGFloat = 600
-        var lastIdentity: String = ""
+        var lastIdentity: Int?
 
         var onStageHunk: ((DiffFile, DiffHunk) -> Void)?
         var onUnstageHunk: ((DiffFile, DiffHunk) -> Void)?
@@ -411,6 +403,42 @@ private struct NativeDiffTableView: NSViewRepresentable {
             }
         }
 
+        func updateContentWidth() {
+            let longest = rows.reduce(60) { width, row in
+                guard case .codeLine(let line) = row else { return width }
+                return max(width, min(line.content.utf8.count, DiffRenderCache.maxDisplayLineLength + 16))
+            }
+            contentWidth = DiffRenderCache.gutterWidth + 60 + CGFloat(longest) * DiffRenderCache.charAdvance
+            syncColumnWidth()
+        }
+
+        func setContextLines(_ count: Int, in cell: NSTableCellView) {
+            guard let tableView, let scrollView else { return }
+            let row = tableView.row(for: cell)
+            guard rows.indices.contains(row), case let .contextGap(gap, shown) = rows[row],
+                  (0...gap.lines.count).contains(count), shown != count else { return }
+
+            let clip = scrollView.contentView
+            let origin = clip.bounds.origin
+            let start = row + 1
+            var selection = tableView.selectedRowIndexes
+            rows[row] = .contextGap(gap, shown: count)
+            if count > shown {
+                let extra = (shown..<count).lazy.map { DiffTableRow.codeLine(gap.line(at: $0)) }
+                rows.insert(contentsOf: extra, at: start + shown)
+            } else {
+                rows.removeSubrange((start + count)..<(start + shown))
+                selection.remove(integersIn: (start + count)..<(start + shown))
+            }
+            selection.shift(startingAt: start + shown, by: count - shown)
+            updateContentWidth()
+            tableView.reloadData()
+            tableView.selectRowIndexes(selection, byExtendingSelection: false)
+            // Keep the disclosure under the pointer, even if a scrollbar appeared.
+            clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+            scrollView.reflectScrolledClipView(clip)
+        }
+
         func numberOfRows(in tableView: NSTableView) -> Int {
             rows.count
         }
@@ -430,6 +458,16 @@ private struct NativeDiffTableView: NSViewRepresentable {
             if glass { palette.lineNumberText = NSColor(GlassPalette(scheme: isDark ? .dark : .light).secondary) }
 
             switch item {
+            case let .contextGap(gap, shown):
+                let id = NSUserInterfaceItemIdentifier("DiffContextCell")
+                let cell = tableView.makeView(withIdentifier: id, owner: nil) as? DiffContextCellView ?? DiffContextCellView()
+                cell.identifier = id
+                cell.configure(total: gap.lines.count, shown: shown, language: language) { [weak self, weak cell] count in
+                    guard let cell else { return }
+                    self?.setContextLines(count, in: cell)
+                }
+                return cell
+
             case let .codeLine(line):
                 let id = NSUserInterfaceItemIdentifier("DiffLineCell")
                 let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? DiffLineCellView) ?? {
@@ -465,7 +503,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
                     v.identifier = id
                     return v
                 }()
-                cell.configure(text: path, color: palette.secondaryText, background: palette.bannerBG, monospaced: true)
+                cell.configure(text: path, color: palette.secondaryText, background: palette.bannerBG, isFilePath: true)
                 return cell
 
             case .truncationNotice:
@@ -478,8 +516,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
                 cell.configure(
                     text: language.t("文件差异过大，已自动截断预览以保证流畅滚动（完整补丁操作不受影响）", "Diff preview truncated for smooth scrolling (full patch operations unaffected)"),
                     color: palette.warningText,
-                    background: palette.warningText.withAlphaComponent(0.08),
-                    monospaced: false
+                    background: palette.warningText.withAlphaComponent(0.08)
                 )
                 return cell
 
@@ -490,7 +527,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
                     v.identifier = id
                     return v
                 }()
-                cell.configure(text: language.t("二进制文件，暂不预览文本 Diff", "Binary file — text diff preview unavailable"), color: palette.secondaryText, background: .clear, monospaced: false)
+                cell.configure(text: language.t("二进制文件，暂不预览文本 Diff", "Binary file — text diff preview unavailable"), color: palette.secondaryText, background: .clear)
                 return cell
             }
         }
@@ -528,6 +565,7 @@ private final class DiffTableView: NSTableView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         let row = self.row(at: point)
+        if row >= 0, delegate?.tableView?(self, shouldSelectRow: row) == false { return nil }
         if row >= 0 && !selectedRowIndexes.contains(row) {
             selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
@@ -654,6 +692,89 @@ private final class DiffLineCellView: NSTableCellView {
     }
 }
 
+// MARK: - Unchanged lines
+
+private final class DiffContextCellView: NSTableCellView {
+    private let chevron = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+    private let toggle = NSButton()
+    private let step = NSButton()
+    private let all = NSButton()
+    private var onChange: ((Int) -> Void)?
+    private var hovered = false { didSet { needsDisplay = true } }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        label.font = DiffRenderCache.uiFont
+        label.textColor = .secondaryLabelColor
+        chevron.contentTintColor = .secondaryLabelColor
+        for view in [chevron, label, toggle, step, all] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+            view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+        }
+        // The transparent button covers the gutter, label and the empty part of the row.
+        for button in [toggle, step, all] {
+            button.isBordered = false
+            button.font = DiffRenderCache.uiFont
+            button.contentTintColor = .controlAccentColor
+            button.target = self
+            button.action = #selector(changeContext(_:))
+        }
+        toggle.title = ""
+        toggle.isTransparent = true
+        NSLayoutConstraint.activate([
+            toggle.leadingAnchor.constraint(equalTo: leadingAnchor),
+            toggle.trailingAnchor.constraint(equalTo: trailingAnchor),
+            toggle.heightAnchor.constraint(equalTo: heightAnchor),
+            step.heightAnchor.constraint(equalTo: heightAnchor),
+            all.heightAnchor.constraint(equalTo: heightAnchor),
+            chevron.centerXAnchor.constraint(equalTo: leadingAnchor, constant: (DiffRenderCache.gutterWidth - 10) / 2),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DiffRenderCache.gutterWidth + 12),
+            step.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 16),
+            all.leadingAnchor.constraint(equalTo: step.trailingAnchor, constant: 12)
+        ])
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
+                                       owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(total: Int, shown: Int, language: AppLanguage, onChange: @escaping (Int) -> Void) {
+        self.onChange = onChange
+        let collapsed = shown == 0
+        chevron.image = NSImage(systemSymbolName: collapsed ? "chevron.down" : "chevron.up", accessibilityDescription: nil)
+        label.stringValue = collapsed
+            ? language.t("展开 \(total) 行未修改代码", "Show \(total) unchanged \(total == 1 ? "line" : "lines")")
+            : language.t("收起 \(shown) 行", "Collapse \(shown) \(shown == 1 ? "line" : "lines")")
+        toggle.tag = collapsed ? total : 0
+        toggle.setAccessibilityLabel(label.stringValue)
+        let remaining = total - shown
+        step.isHidden = total <= 200 || remaining <= 50
+        step.title = language.t(collapsed ? "展开 50 行" : "再展开 50 行", collapsed ? "Show 50 lines" : "Show 50 more")
+        step.tag = min(shown + 50, total)
+        all.isHidden = collapsed || remaining == 0
+        all.title = language.t("展开剩余 \(remaining) 行", "Show remaining \(remaining)")
+        all.tag = total
+        hovered = false
+    }
+
+    @objc private func changeContext(_ sender: NSButton) { onChange?(sender.tag) }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        (hovered ? NSColor.controlAccentColor.withAlphaComponent(0.10) : NSColor.labelColor.withAlphaComponent(0.045)).setFill()
+        bounds.fill()
+    }
+}
+
 // MARK: - Hunk Header Cell View
 
 private final class DiffHunkHeaderCellView: NSTableCellView {
@@ -771,12 +892,11 @@ private final class DiffHunkHeaderCellView: NSTableCellView {
 // MARK: - Notice / File Banner Cell View
 
 private final class DiffNoticeCellView: NSTableCellView {
-    private let label = NSTextField(labelWithString: "")
+    private let label = SelectableFilePath.Viewport(frame: .zero)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        label.lineBreakMode = .byTruncatingMiddle
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
@@ -790,10 +910,9 @@ private final class DiffNoticeCellView: NSTableCellView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(text: String, color: NSColor, background: NSColor, monospaced: Bool) {
+    func configure(text: String, color: NSColor, background: NSColor, isFilePath: Bool = false) {
         layer?.backgroundColor = background.cgColor
-        label.stringValue = text
-        label.textColor = color
-        label.font = monospaced ? DiffRenderCache.monoBoldFont : DiffRenderCache.uiFont
+        label.text.isSelectable = isFilePath
+        label.configure(text, font: isFilePath ? DiffRenderCache.monoBoldFont : DiffRenderCache.uiFont, color: color)
     }
 }

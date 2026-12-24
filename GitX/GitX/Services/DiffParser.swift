@@ -4,7 +4,10 @@ enum DiffParser {
     static func parse(diffText: String, maxLines: Int = 6000) -> [DiffFile] {
         guard !diffText.isEmpty else { return [] }
 
-        let rawLines = diffText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // Git delimits records with LF. Swift treats CRLF as one Character, so split
+        // on bytes to keep each original CR in the hunk for git apply.
+        let rawLines = diffText.utf8.split(separator: 10, omittingEmptySubsequences: false)
+            .map { String(decoding: $0, as: UTF8.self) }
         var files: [DiffFile] = []
 
         var currentOldPath: String?
