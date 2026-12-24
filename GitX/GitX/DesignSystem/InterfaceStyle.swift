@@ -111,102 +111,140 @@ struct GlassWindowBackground: View {
     }
 }
 
-// Move one highlight inside each scrollable region. The labels, drag targets and
-// close buttons never participate in the animation or move with the highlight.
-struct NavigationSelectionAnchor: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
-extension View {
-    func navigationHighlight(_ selection: NavigationDestination, axis: Axis) -> some View {
-        backgroundPreferenceValue(NavigationSelectionAnchor.self) { anchor in
-            if let anchor {
-                GeometryReader { proxy in
-                    NavigationHighlight(selection: selection, axis: axis, rect: proxy[anchor])
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-        }
-    }
-}
-
-private struct NavigationHighlight: View {
-    let selection: NavigationDestination
-    let axis: Axis
-    let rect: CGRect
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let palette = GlassPalette(scheme: scheme)
-        let horizontal = axis == .horizontal
-        RoundedRectangle(cornerRadius: horizontal ? 9 : 10, style: .continuous)
-            .fill(horizontal ? palette.control : palette.selection)
-            .frame(width: rect.width, height: rect.height)
-            .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? nil : selection) { content, stretch in
-                content.scaleEffect(x: horizontal ? stretch : 1, y: horizontal ? 1 : stretch)
-            } keyframes: { _ in
-                CubicKeyframe(1.045, duration: 0.09)
-                CubicKeyframe(1.0, duration: 0.2)
-            }
-            .position(x: rect.midX, y: rect.midY)
-            .animation(reduceMotion ? nil : .spring(response: 0.29, dampingFraction: 0.88), value: selection)
-    }
-}
-
-/// Apply the preference only to the neutral backing. Text and symbols stay opaque.
-/// Selection and content surfaces don't add extra glass over the navigation layer.
-struct NavigationGlass<S: InsettableShape>: View {
-    enum Role { case toolbar, sidebar }
+/// A narrow, directional reflection for surfaces which meet a plain canvas.
+/// Keep the centre free of gradients, including when the user moves the pointer.
+struct GlassEdge<S: InsettableShape>: View {
     let shape: S
-    var role: Role = .toolbar
+    var lift: CGFloat = 0
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.navigationTransparency) private var amount
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let palette = GlassPalette(scheme: scheme)
-        let base = role == .sidebar ? palette.sidebar : palette.grouped
-        Group {
-            if amount > 0 {
-                material(base: base)
-            } else {
-                shape.fill(base)
-            }
-        }
-        .overlay {
-            if contrast == .increased {
-                shape.strokeBorder(Color.primary.opacity(0.5), lineWidth: 1)
-            } else if amount == 0 {
-                shape.strokeBorder(palette.border, lineWidth: 1)
-            } else {
-                shape.strokeBorder(Color.primary.opacity(scheme == .dark ? 0.12 : 0.085), lineWidth: 0.75)
-            }
-        }
-        .shadow(color: .black.opacity(amount > 0 ? 0.05 : 0), radius: 3, y: 1)
+        let dark = scheme == .dark
+        let glint = Color.white.opacity((dark ? 0.30 : 0.85) + 0.12 * lift)
+        shape.strokeBorder(
+            LinearGradient(stops: [
+                .init(color: glint, location: 0),
+                .init(color: .white.opacity(dark ? 0.10 : 0.42), location: 0.25 + 0.18 * lift),
+                .init(color: .clear, location: 0.56),
+                .init(color: .black.opacity(dark ? 0.28 : 0.10), location: 1)
+            ], startPoint: .top, endPoint: .bottom),
+            lineWidth: 0.85 + 0.35 * lift
+        )
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
+}
 
-    @ViewBuilder private func material(base: Color) -> some View {
-        let backing = shape.fill(base.opacity(1 - amount))
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            backing.glassEffect(.regular, in: shape)
+enum GlassRole { case toolbar, sidebar, floating, button }
+
+extension View {
+    func navigationGlass<S: InsettableShape>(in shape: S, role: GlassRole = .toolbar) -> some View {
+        modifier(NavigationSurface(shape: shape, role: role))
+    }
+}
+
+/// Passive backgrounds don't take mouse events away from their controls.
+struct NavigationGlass<S: InsettableShape>: View {
+    let shape: S
+    var role: GlassRole = .floating
+
+    var body: some View {
+        Color.clear
+            .navigationGlass(in: shape, role: role)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct NavigationSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let role: GlassRole
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.navigationTransparency) private var amount
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isGlassUI) private var glass
+
+    func body(content: Content) -> some View {
+        let palette = GlassPalette(scheme: scheme)
+        let base = role == .sidebar ? palette.sidebar : palette.grouped
+        if glass {
+            material(content, base: base)
+                .overlay {
+                    if contrast == .increased || amount == 0 {
+                        shape.strokeBorder(contrast == .increased ? Color.primary.opacity(0.5) : palette.border,
+                                           lineWidth: 1)
+                            .allowsHitTesting(false)
+                    } else if role != .floating {
+                        GlassEdge(shape: shape)
+                            .opacity(role == .sidebar ? 0.55 : 1)
+                    }
+                }
         } else {
-            fallback(backing)
+            content
         }
-        #else
-        fallback(backing)
-        #endif
     }
 
-    private func fallback(_ backing: some View) -> some View {
-        backing.background { shape.fill(.regularMaterial) }
+    @ViewBuilder private func material(_ content: Content, base: Color) -> some View {
+        // Navigation already has a single adjustable window backdrop. Only
+        // detached surfaces (e.g. a menu above a list) need their own backing.
+        let opacity = role == .floating ? 1 - amount : 0
+        if amount == 0 {
+            content.background(base, in: shape)
+        } else {
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                content
+                    .glassEffect(.regular.interactive(role == .button && !reduceMotion), in: shape)
+                    .background(base.opacity(opacity), in: shape)
+            } else {
+                fallback(content, base: base, opacity: opacity)
+            }
+            #else
+            fallback(content, base: base, opacity: opacity)
+            #endif
+        }
+    }
+
+    private func fallback(_ content: Content, base: Color, opacity: Double) -> some View {
+        content.background {
+            shape.fill(.thinMaterial)
+                .background(base.opacity(opacity), in: shape)
+                .shadow(color: .black.opacity(0.08), radius: 4, y: 1.5)
+        }
+    }
+}
+
+/// Local pointer light on the rim of the grouped toolbar only. The gradient
+/// never fills the toolbar or affects the icons, their menus or their frames.
+struct ToolbarReflection: ViewModifier {
+    @Environment(\.navigationTransparency) private var amount
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var pointer: CGPoint?
+
+    func body(content: Content) -> some View {
+        content
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point):
+                    if amount > 0, !reduceMotion, contrast != .increased { pointer = point }
+                case .ended: pointer = nil
+                }
+            }
+            .overlay {
+                if let pointer, amount > 0, !reduceMotion, contrast != .increased {
+                    GeometryReader { proxy in
+                        let light = UnitPoint(x: pointer.x / max(1, proxy.size.width),
+                                              y: pointer.y / max(1, proxy.size.height))
+                        Capsule().strokeBorder(
+                            RadialGradient(colors: [.white.opacity(0.95), .clear], center: light,
+                                           startRadius: 4, endRadius: 76), lineWidth: 1.25
+                        )
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
     }
 }

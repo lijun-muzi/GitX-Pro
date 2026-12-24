@@ -273,6 +273,46 @@ struct InterfaceStyleTests {
         }
     }
 
+    @Test(arguments: [0, GlassTransparency.standard, 75])
+    func switchingGlassHighlightsKeepsTheTabTargetsInPlace(transparency: Int) async throws {
+        try await withDemo { persistence, alpha, beta in
+            let store = AppStore(persistence: persistence)
+            store.settings.autoRefreshEnabled = false
+            store.settings.autoCheckUpdates = false
+            store.repositories = [alpha, beta]
+            let session = WindowSession(
+                isPrimary: false, selectedDestination: .repository(alpha.id),
+                openTabRepoIds: [alpha.id, beta.id]
+            )
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 820, height: 52),
+                styleMask: .borderless, backing: .buffered, defer: false
+            )
+            window.isRestorable = false
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let host = NSHostingView(rootView: ActiveRepoTabBar(titlebarHeight: 52)
+                .environment(store).environment(session).interfaceStyle(.glass, transparency: transparency))
+            host.sizingOptions = []
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            let frame = try #require(host.superview)
+            let tabs = try [alpha, beta].map { repo in
+                try #require(descendants(host).first { $0.identifier?.rawValue == "repository-tab-\(repo.id)" })
+            }
+            let centers = tabs.map { tab in
+                tab.convert(NSPoint(x: tab.bounds.midX, y: tab.bounds.midY), to: frame)
+            }
+            for repo in [beta, alpha, beta] {
+                session.selectedDestination = .repository(repo.id)
+                host.layoutSubtreeIfNeeded()
+                for (tab, center) in zip(tabs, centers) {
+                    #expect(frame.hitTest(center) === tab)
+                }
+            }
+        }
+    }
+
     @Test(arguments: [InterfaceStyle.classic, .glass])
     func mouseWheelScrollsOnlyTheOverflowingTabStrip(style: InterfaceStyle) async throws {
         try await withDemo { persistence, alpha, beta in

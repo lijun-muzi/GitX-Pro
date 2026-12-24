@@ -247,6 +247,7 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
     var icon: ((Option) -> String)? = nil
     var fullWidth: Bool = false
     var compact: Bool = false
+    var isNavigation: Bool = false
 
     @Namespace private var namespace
     @Environment(\.colorScheme) private var scheme
@@ -260,6 +261,7 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
                     isSelected: selection == option,
                     fullWidth: fullWidth,
                     compact: compact,
+                    isNavigation: isNavigation,
                     namespace: namespace
                 ) {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
@@ -268,6 +270,7 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
                 }
             }
         }
+        .navigationHighlight(selection, style: .segment)
         .padding(glass ? 3 : (compact ? 2.5 : 4))
         .background {
             if glass {
@@ -292,6 +295,7 @@ private struct GlassSegmentedOptionButton: View {
     let isSelected: Bool
     let fullWidth: Bool
     let compact: Bool
+    let isNavigation: Bool
     let namespace: Namespace.ID
     let action: () -> Void
 
@@ -314,7 +318,9 @@ private struct GlassSegmentedOptionButton: View {
             .padding(.horizontal, compact ? 8 : 12.5)
             .padding(.vertical, compact ? 3.5 : 6.5)
             .background {
-                if glass && isSelected {
+                if glass && isSelected && isNavigation {
+                    Color.clear.anchorPreference(key: NavigationSelectionAnchor.self, value: .bounds) { $0 }
+                } else if glass && isSelected {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(GlassPalette(scheme: scheme).selectedSegment)
                         .shadow(color: .black.opacity(0.09), radius: 2, y: 1)
@@ -870,6 +876,18 @@ struct FloatingGlassDock: View {
     }
 
     var body: some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *), glass {
+            GlassEffectContainer(spacing: 4) { controls }
+        } else {
+            controls
+        }
+        #else
+        controls
+        #endif
+    }
+
+    private var controls: some View {
         HStack(spacing: 6) {
             HStack(spacing: 4) {
                 ForEach(DockTab.allCases) { tab in
@@ -906,36 +924,32 @@ struct FloatingGlassDock: View {
                 }
             }
             .padding(5)
+            .navigationGlass(in: Capsule(), role: .floating)
             .background {
-                if glass {
-                    NavigationGlass(shape: Capsule())
-                } else {
+                if !glass {
                     Capsule().fill(.ultraThinMaterial)
+                        .overlay {
+                            Capsule().strokeBorder(scheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.85))
+                        }
+                        .shadow(color: .black.opacity(scheme == .dark ? 0.38 : 0.12), radius: 18, y: 8)
                 }
             }
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(scheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.85), lineWidth: 1)
-            }
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0.38 : 0.12), radius: 18, x: 0, y: 8)
 
             Button(action: onAddRepo) {
                 Image(systemName: "plus")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(scheme == .dark ? Color(hex: 0x34D399) : Color(hex: 0x1E8E62))
                     .frame(width: 40, height: 40)
+                    .navigationGlass(in: Circle(), role: .floating)
                     .background {
-                        if glass {
-                            NavigationGlass(shape: Circle())
-                        } else {
+                        if !glass {
                             Circle().fill(.ultraThinMaterial)
+                                .overlay {
+                                    Circle().strokeBorder(scheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.85))
+                                }
+                                .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.12), radius: 14, y: 6)
                         }
                     }
-                    .overlay {
-                        Circle()
-                            .strokeBorder(scheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.85), lineWidth: 1)
-                    }
-                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.12), radius: 14, x: 0, y: 6)
             }
             .buttonStyle(.plain)
             .help(lang.t("添加本地仓库", "Add Local Repository"))

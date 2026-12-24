@@ -25,7 +25,6 @@ struct RepositoryWorkspaceView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
                     .padding(.bottom, 10)
-                    .background { if glass { GlassPalette(scheme: scheme).canvas } }
                     .overlay(alignment: .bottom) { if glass { Divider() } }
 
                 workspaceBody(workspaceWidth: workspaceWidth)
@@ -366,7 +365,8 @@ struct RepositoryWorkspaceView: View {
                         return tab.title(in: lang)
                     },
                     icon: { $0.icon },
-                    compact: isCompact
+                    compact: isCompact,
+                    isNavigation: true
                 )
 
                 if model.selectedTab == .changes || model.selectedTab == .history {
@@ -449,9 +449,8 @@ struct RepositoryWorkspaceView: View {
         }
         .padding(.horizontal, glass ? 5 : 0)
         .frame(minHeight: glass ? 36 : nil)
-        .background {
-            if glass { NavigationGlass(shape: Capsule()) }
-        }
+        .navigationGlass(in: Capsule())
+        .modifier(ToolbarReflection())
     }
 
     @ViewBuilder private func repositoryActions(isCompact: Bool) -> some View {

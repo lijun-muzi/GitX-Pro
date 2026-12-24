@@ -105,7 +105,7 @@ struct ActiveRepoTabBar: View {
                                         }
                                     }
                             }
-                            .navigationHighlight(session.selectedDestination, axis: .horizontal)
+                            .navigationHighlight(session.selectedDestination, style: .tab)
                             .padding(.vertical, 2)
                             .background(TabBarHoverLockOverlay())
 
@@ -200,9 +200,7 @@ struct ActiveRepoTabBar: View {
         .frame(height: titlebarHeight)
         .background {
             ZStack {
-                if glass {
-                    GlassPalette(scheme: scheme).canvas.opacity(0.85)
-                } else {
+                if !glass {
                     Rectangle()
                         .fill(GitXTheme.cardSurface(scheme: scheme).opacity(scheme == .dark ? 0.55 : 0.6))
                 }
@@ -289,9 +287,7 @@ private struct PreviousRepoSwitchPill: View {
             .padding(.trailing, 7)
             .frame(height: 30)
             .background {
-                if glass {
-                    NavigationGlass(shape: Capsule())
-                } else {
+                if !glass {
                     Capsule(style: .continuous)
                         .fill(isHovered ? (scheme == .dark ? Color.white.opacity(0.12) : Color.white) : GitXTheme.cardSurface(scheme: scheme))
                         .shadow(
@@ -302,6 +298,7 @@ private struct PreviousRepoSwitchPill: View {
                         )
                 }
             }
+            .navigationGlass(in: Capsule(), role: .button)
             .overlay {
                 Capsule(style: .continuous)
                     .strokeBorder(isHovered ? accent.opacity(0.45) : glass ? .clear : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
