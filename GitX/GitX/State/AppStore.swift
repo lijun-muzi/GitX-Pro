@@ -1214,6 +1214,14 @@ final class AppStore {
         saveCatalog()
     }
 
+    /// Linked checkouts share the same worktree list, but not the current checkout or file status.
+    func syncWorktrees(_ list: [GitWorktree], readAt: ContinuousClock.Instant, from source: RepositoryWorkspaceModel) {
+        guard let mainPath = list.first(where: \.isMain)?.path else { return }
+        for model in workspaceCache.values where model !== source && model.mainWorktree?.path == mainPath {
+            model.applyWorktreeList(list, readAt: readAt)
+        }
+    }
+
     func refreshWorktreesIfCached(atPath path: String) async {
         let targetCanonical = WorktreePathHelper.canonicalPath(path)
         guard let repo = repositories.first(where: { WorktreePathHelper.canonicalPath($0.path) == targetCanonical }),

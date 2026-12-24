@@ -550,6 +550,12 @@ struct BranchesStashesView: View {
     }
 
     private func worktreeMenuContent(_ worktree: GitWorktree) -> GlassContextMenuContent {
+        .worktree(worktree, model: model, lang: lang) { current, action in
+            worktreeMenuContent(current, lockAction: action)
+        }
+    }
+
+    private func worktreeMenuContent(_ worktree: GitWorktree, lockAction: GlassMenuAction) -> GlassContextMenuContent {
         var entries: [GlassMenuEntry] = []
 
         if !worktree.isPrunable && !worktree.isBare {
@@ -604,25 +610,7 @@ struct BranchesStashesView: View {
         if !worktree.isMain {
             entries.append(.divider())
 
-            if worktree.isLocked {
-                entries.append(.action(GlassMenuAction(
-                    title: lang.t("解锁工作树", "Unlock Worktree"),
-                    icon: "lock.open",
-                    tint: Color(hex: 0x10B981),
-                    action: {
-                        Task { await model.unlockWorktree(worktree) }
-                    }
-                )))
-            } else {
-                entries.append(.action(GlassMenuAction(
-                    title: lang.t("锁定工作树...", "Lock Worktree..."),
-                    icon: "lock.fill",
-                    tint: Color(hex: 0xF59E0B),
-                    action: {
-                        model.pendingLockWorktree = worktree
-                    }
-                )))
-            }
+            entries.append(.action(lockAction))
 
             if !worktree.isPrunable {
                 entries.append(.action(GlassMenuAction(

@@ -22,6 +22,22 @@ struct RepoRefDrawerView: View {
     @State private var collapsedResults = Set<String>()
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private var worktreeTint: Color {
+        glass ? Color(hex: scheme == .dark ? 0x5EEAD4 : 0x0F766E) : Color(hex: 0x0EA5E9)
+    }
+
+    private var stashTint: Color {
+        glass ? Color(hex: scheme == .dark ? 0xFCD34D : 0xA16207) : Color(hex: 0x8B5CF6)
+    }
+
+    private var remoteTint: Color {
+        glass ? Color(hex: scheme == .dark ? 0xC4B5FD : 0x6953B8) : Color(hex: 0x3B82F6)
+    }
+
+    private var tagTint: Color {
+        glass ? GlassPalette(scheme: scheme).secondary : Color(hex: 0xF59E0B)
+    }
+
     var body: some View {
         let results = RefDrawerResults(query: term, branches: model.branches, worktrees: model.worktrees,
                                        stashes: model.stashes, tags: model.tags)
@@ -38,7 +54,7 @@ struct RepoRefDrawerView: View {
             .padding([.horizontal, .top], 10)
             .padding(.bottom, 4)
             SlimScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: glass ? 8 : 10) {
                     if !term.isEmpty && results.isEmpty {
                         Text(lang.t("没有匹配的结果", "No matches"))
                             .font(.callout)
@@ -51,8 +67,9 @@ struct RepoRefDrawerView: View {
                         title: lang.t("本地分支", "Local Branches"),
                         icon: "arrow.triangle.branch",
                         count: results.local.count,
-                        tint: Color(hex: 0x10B981),
+                        tint: glass ? GlassPalette(scheme: scheme).accent : Color(hex: 0x10B981),
                         isExpanded: $localExpanded,
+                        isFirst: true,
                         addHelp: lang.t("新建分支", "New Branch")
                     ) {
                         model.branchStartPoint = nil
@@ -66,7 +83,7 @@ struct RepoRefDrawerView: View {
                         title: lang.t("工作树", "Worktrees"),
                         icon: "rectangle.stack",
                         count: results.worktrees.count,
-                        tint: Color(hex: 0x0EA5E9),
+                        tint: worktreeTint,
                         isExpanded: $worktreesExpanded,
                         addHelp: lang.t("新建工作树", "New Worktree")
                     ) {
@@ -92,7 +109,7 @@ struct RepoRefDrawerView: View {
                         title: lang.t("已贮藏", "Stashes"),
                         icon: "archivebox",
                         count: results.stashes.count,
-                        tint: Color(hex: 0x8B5CF6),
+                        tint: stashTint,
                         isExpanded: $stashesExpanded,
                         addHelp: lang.t("保存贮藏", "Save Stash")
                     ) {
@@ -117,7 +134,7 @@ struct RepoRefDrawerView: View {
                             title: lang.t("远程分支", "Remote Branches"),
                             icon: "cloud",
                             count: results.remote.count,
-                            tint: Color(hex: 0x3B82F6),
+                            tint: remoteTint,
                             isExpanded: $remoteExpanded
                         ) {
                             branchTree(results.remote, expanded: $remoteFolders)
@@ -129,7 +146,7 @@ struct RepoRefDrawerView: View {
                         title: lang.t("标签", "Tags"),
                         icon: "tag",
                         count: results.tags.count,
-                        tint: Color(hex: 0xF59E0B),
+                        tint: tagTint,
                         isExpanded: $tagsExpanded,
                         addHelp: lang.t("新建标签", "New Tag")
                     ) {
@@ -181,6 +198,7 @@ struct RepoRefDrawerView: View {
         count: Int,
         tint: Color,
         isExpanded: Binding<Bool>,
+        isFirst: Bool = false,
         addHelp: String? = nil,
         onAdd: (() -> Void)? = nil,
         @ViewBuilder content: () -> Content
@@ -205,16 +223,21 @@ struct RepoRefDrawerView: View {
                                 .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
                                 .frame(width: 10)
                             Image(systemName: icon)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(glass ? GlassPalette(scheme: scheme).secondary : tint)
+                                .font(.system(size: glass ? 14 : 10.5, weight: .semibold))
+                                .foregroundStyle(tint)
+                                .frame(width: glass ? 18 : nil)
                             Text(title)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: glass ? 12 : 11, weight: .semibold))
+                                .foregroundStyle(glass ? Color.primary : Color.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                             Text("\(count)")
-                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                .font(.system(size: glass ? 10.5 : 9.5, weight: .semibold, design: .rounded))
                                 .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
+                                .fixedSize()
                             Spacer(minLength: 2)
                         }
+                        .frame(minHeight: glass ? 32 : nil)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -231,12 +254,18 @@ struct RepoRefDrawerView: View {
                     }
                 }
                 .padding(.horizontal, 4)
-                .padding(.vertical, 2)
+                .padding(.vertical, glass ? 0 : 2)
+                .overlay(alignment: .top) {
+                    if glass && !isFirst && term.isEmpty {
+                        Divider().offset(y: -4)
+                    }
+                }
 
                 if expanded.wrappedValue {
                     LazyVStack(alignment: .leading, spacing: 1) {
                         content()
                     }
+                    .padding(.leading, glass ? 18 : 0)
                 }
             }
         }
@@ -297,7 +326,7 @@ struct RepoRefDrawerView: View {
             HStack(spacing: 6.5) {
                 Image(systemName: branch.isCurrent ? "checkmark.circle.fill" : (branch.isRemote ? "cloud" : "arrow.triangle.branch"))
                     .font(.system(size: 10.5))
-                    .foregroundStyle(branch.isCurrent ? Color(hex: 0x10B981) : (branch.isRemote ? Color(hex: 0x3B82F6) : Color.secondary))
+                    .foregroundStyle(branch.isCurrent ? Color(hex: 0x10B981) : (branch.isRemote ? remoteTint : Color.secondary))
                     .frame(width: 13)
                 Text(title)
                     .font(.system(size: 12, weight: branch.isCurrent ? .bold : .regular))
@@ -309,7 +338,7 @@ struct RepoRefDrawerView: View {
                 if let occupied {
                     Image(systemName: "rectangle.stack")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color(hex: 0x0EA5E9))
+                        .foregroundStyle(worktreeTint)
                         .help(lang.t("已在工作树检出：\(occupied.abbreviatedPath)", "Checked out at \(occupied.abbreviatedPath)"))
                 }
                 if branch.ahead > 0 {
@@ -390,7 +419,7 @@ struct RepoRefDrawerView: View {
             : (worktree.isMain ? "house.fill" : "rectangle.stack.fill")
         let rowTint: Color = worktree.isPrunable
             ? Color(hex: 0xF59E0B)
-            : (worktree.isCurrent ? Color(hex: 0x10B981) : Color(hex: 0x0EA5E9))
+            : (worktree.isCurrent ? Color(hex: 0x10B981) : worktreeTint)
 
         return DrawerHoverRow(isActive: worktree.isCurrent) {
             HStack(spacing: 6) {
@@ -429,6 +458,10 @@ struct RepoRefDrawerView: View {
             }
         }
         .glassContextMenu {
+            .worktree(worktree, model: model, lang: lang, build: menu)
+        }
+
+        func menu(_ worktree: GitWorktree, _ lockAction: GlassMenuAction) -> GlassContextMenuContent {
             var entries: [GlassMenuEntry] = []
             if !worktree.isPrunable && !worktree.isBare {
                 if !worktree.isCurrent {
@@ -483,25 +516,7 @@ struct RepoRefDrawerView: View {
             )))
             if !worktree.isMain {
                 entries.append(.divider())
-                if worktree.isLocked {
-                    entries.append(.action(GlassMenuAction(
-                        title: lang.t("解锁工作树", "Unlock Worktree"),
-                        icon: "lock.open",
-                        tint: Color(hex: 0x10B981),
-                        action: {
-                            Task { await model.unlockWorktree(worktree) }
-                        }
-                    )))
-                } else {
-                    entries.append(.action(GlassMenuAction(
-                        title: lang.t("锁定工作树...", "Lock Worktree..."),
-                        icon: "lock.fill",
-                        tint: Color(hex: 0xF59E0B),
-                        action: {
-                            model.pendingLockWorktree = worktree
-                        }
-                    )))
-                }
+                entries.append(.action(lockAction))
                 entries.append(.action(GlassMenuAction(
                     title: lang.t("移除工作树...", "Remove Worktree..."),
                     icon: "trash",
@@ -529,7 +544,7 @@ struct RepoRefDrawerView: View {
             HStack(spacing: 6.5) {
                 Image(systemName: "archivebox.fill")
                     .font(.system(size: 10))
-                    .foregroundStyle(Color(hex: 0x8B5CF6))
+                    .foregroundStyle(stashTint)
                     .frame(width: 13)
                 Text(stash.message)
                     .font(.system(size: 11.5))
@@ -561,7 +576,7 @@ struct RepoRefDrawerView: View {
             HStack(spacing: 6.5) {
                 Image(systemName: "tag.fill")
                     .font(.system(size: 10))
-                    .foregroundStyle(Color(hex: 0xF59E0B))
+                    .foregroundStyle(tagTint)
                     .frame(width: 13)
                 Text(tag.name)
                     .font(.system(size: 11.5))

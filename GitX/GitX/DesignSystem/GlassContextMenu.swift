@@ -79,6 +79,7 @@ struct GlassContextMenuContent {
     var header: GlassMenuHeader? = nil
     var width: CGFloat = 248
     var entries: [GlassMenuEntry]
+    var refresh: (@MainActor () async -> GlassContextMenuContent)? = nil
 }
 
 // MARK: - Pure Layout Calculator (Testable)
@@ -512,17 +513,19 @@ private struct GlassContextMenuPanelView: View {
 
     @Environment(\.colorScheme) private var scheme
     @State private var expandedSubmenuId: UUID?
+    @State private var refreshed: GlassContextMenuContent?
 
     var body: some View {
+        let menu = refreshed ?? content
         VStack(alignment: .leading, spacing: 2) {
-            if let header = content.header {
+            if let header = menu.header {
                 menuHeaderView(header)
                 GlassHairlineDivider()
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)
             }
 
-            ForEach(content.entries) { entry in
+            ForEach(menu.entries) { entry in
                 switch entry {
                 case .action(let item):
                     GlassContextMenuActionRow(item: item) {
@@ -549,6 +552,12 @@ private struct GlassContextMenuPanelView: View {
                         .padding(.vertical, 4)
                 }
             }
+        }
+        .disabled(menu.refresh != nil)
+        .task {
+            guard let refresh = content.refresh else { return }
+            let result = await refresh()
+            if !Task.isCancelled { refreshed = result }
         }
         .padding(7)
         .frame(width: content.width, alignment: .leading)

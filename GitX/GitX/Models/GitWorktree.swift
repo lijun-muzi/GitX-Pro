@@ -15,7 +15,7 @@ struct GitWorktree: Identifiable, Hashable, Sendable {
     let headHash: String
     let branch: String?
     let isMain: Bool
-    let isCurrent: Bool
+    var isCurrent: Bool
     let isDetached: Bool
     let isBare: Bool
     let isLocked: Bool

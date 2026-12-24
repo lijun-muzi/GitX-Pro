@@ -259,6 +259,7 @@ final class RepositoryWorkspaceModel {
     private var commitSelectTask: Task<Void, Never>?
     private var commitFileDiffTask: Task<Void, Never>?
     private var worktreeStatusTask: Task<Void, Never>?
+    @ObservationIgnored private var lastWorktreeRead: ContinuousClock.Instant?
     private var lastKnownRefsFingerprint: String?
     private var lastAutoSyncAt: Date = .distantPast
     private var pendingWatcherKinds: DirectoryChangeKind = []
@@ -337,7 +338,13 @@ final class RepositoryWorkspaceModel {
             at: repository.path,
             currentBranch: statusSummary.currentBranch
         )
-        guard newFingerprint != lastKnownRefsFingerprint else { return }
+        guard newFingerprint != lastKnownRefsFingerprint else {
+            // A worktree lock changes Git metadata without changing any refs.
+            if includeGitMetadata && worktrees.count > 1 {
+                try? await refreshWorktreeList()
+            }
+            return
+        }
         lastKnownRefsFingerprint = newFingerprint
 
         if historyLoadedOnce || selectedTab == .history {
@@ -700,16 +707,13 @@ final class RepositoryWorkspaceModel {
         hasLoadedInitial = true
         async let statusTask: Void = refreshStatusAndChanges()
         async let branchesTask = GitService.branches(at: repository.path)
-        async let worktreesTask = GitService.worktrees(at: repository.path)
+        async let worktreesTask: Void = loadWorktrees()
         async let historyTask: Void = loadHistoryIfNeeded()
         _ = await (statusTask, historyTask)
         if let fetchedBranches = try? await branchesTask {
             branches = fetchedBranches
         }
-        if let fetchedWorktrees = try? await worktreesTask {
-            worktrees = fetchedWorktrees
-            refreshWorktreeQuickStatuses()
-        }
+        await worktreesTask
         lastKnownRefsFingerprint = await GitService.refsFingerprint(
             at: repository.path,
             currentBranch: statusSummary.currentBranch
@@ -2062,16 +2066,13 @@ final class RepositoryWorkspaceModel {
         async let t = GitService.tags(at: repository.path)
         async let s = GitService.stashes(at: repository.path)
         async let r = GitService.remotes(at: repository.path)
-        async let w = GitService.worktrees(at: repository.path)
+        async let w: Void = loadWorktrees()
 
         branches = (try? await b) ?? []
         tags = (try? await t) ?? []
         stashes = (try? await s) ?? []
         remotes = (try? await r) ?? []
-        if let fetchedWorktrees = try? await w {
-            worktrees = fetchedWorktrees
-            refreshWorktreeQuickStatuses()
-        }
+        await w
         metaLoadedOnce = true
 
         if let sel = selectedStash, let updated = stashes.first(where: { $0.ref == sel.ref }) {
@@ -2087,10 +2088,49 @@ final class RepositoryWorkspaceModel {
     // MARK: - Worktrees
 
     func loadWorktrees() async {
-        if let fetched = try? await GitService.worktrees(at: repository.path) {
-            worktrees = fetched
+        do {
+            try await refreshWorktreeList()
             refreshWorktreeQuickStatuses()
+        } catch {
+            // Keep the last successful snapshot on a background refresh failure.
         }
+    }
+
+    private func refreshWorktreeList() async throws {
+        let readAt = ContinuousClock.now
+        let path = repository.path
+        let list = try await GitService.worktrees(at: path)
+        try Task.checkCancellation()
+        guard repository.path == path else { throw CancellationError() }
+        applyWorktreeList(list, readAt: readAt)
+        appStore?.syncWorktrees(list, readAt: readAt, from: self)
+    }
+
+    func applyWorktreeList(_ list: [GitWorktree], readAt: ContinuousClock.Instant) {
+        // A slow background read must never undo a newer menu or lock refresh.
+        if let lastWorktreeRead, lastWorktreeRead >= readAt { return }
+        lastWorktreeRead = readAt
+        let currentPath = WorktreePathHelper.canonicalPath(repository.path)
+        let previous = Dictionary(worktrees.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        let updated = list.map { item in
+            var entry = item
+            entry.isCurrent = WorktreePathHelper.canonicalPath(item.path) == currentPath
+            if let old = previous[item.path] {
+                entry.dirtyCount = old.dirtyCount
+                entry.aheadCount = old.aheadCount
+                entry.behindCount = old.behindCount
+            }
+            return entry
+        }
+        if updated != worktrees { worktrees = updated }
+    }
+
+    func refreshedWorktree(_ worktree: GitWorktree) async throws -> GitWorktree {
+        try await refreshWorktreeList()
+        guard let entry = worktrees.first(where: { $0.path == worktree.path }) else {
+            throw GitError.directoryNotFound(worktree.path)
+        }
+        return entry
     }
 
     private func refreshWorktreeQuickStatuses() {
@@ -2245,19 +2285,33 @@ final class RepositoryWorkspaceModel {
     }
 
     func lockWorktree(_ worktree: GitWorktree, reason: String?) async {
-        let executionPath = mainWorktree?.path ?? repository.path
         await performAction(L10n.t("锁定工作树", "Lock worktree")) {
-            try await GitService.lockWorktree(at: executionPath, worktreePath: worktree.path, reason: reason)
-            await self.loadBranchesAndMeta(force: true)
+            try await self.setWorktreeLock(worktree, locked: true, reason: reason)
         }
     }
 
     func unlockWorktree(_ worktree: GitWorktree) async {
-        let executionPath = mainWorktree?.path ?? repository.path
         await performAction(L10n.t("解锁工作树", "Unlock worktree")) {
-            try await GitService.unlockWorktree(at: executionPath, worktreePath: worktree.path)
-            await self.loadBranchesAndMeta(force: true)
+            try await self.setWorktreeLock(worktree, locked: false)
         }
+    }
+
+    private func setWorktreeLock(_ worktree: GitWorktree, locked: Bool, reason: String? = nil) async throws {
+        let current = try await refreshedWorktree(worktree)
+        guard current.isLocked != locked else { return }
+        let path = mainWorktree?.path ?? repository.path
+        do {
+            if locked {
+                try await GitService.lockWorktree(at: path, worktreePath: current.path, reason: reason)
+            } else {
+                try await GitService.unlockWorktree(at: path, worktreePath: current.path)
+            }
+        } catch {
+            // Another client may have completed the operation after the preflight.
+            if let latest = try? await refreshedWorktree(current), latest.isLocked == locked { return }
+            throw error
+        }
+        try await refreshWorktreeList()
     }
 
     func moveWorktree(_ worktree: GitWorktree, to newPath: String) async {
