@@ -241,6 +241,8 @@ extension View {
 
 struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
     @Environment(\.isGlassUI) private var glass
+    @Environment(\.navigationTransparency) private var transparency
+    @Environment(\.colorSchemeContrast) private var contrast
     let options: [Option]
     @Binding var selection: Option
     let label: (Option) -> String
@@ -274,8 +276,9 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
         .padding(glass ? 3 : (compact ? 2.5 : 4))
         .background {
             if glass {
+                let translucent = isNavigation && contrast != .increased
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(GlassPalette(scheme: scheme).control)
+                    .fill(GlassPalette(scheme: scheme).control.opacity(translucent ? 1 - transparency * 0.55 : 1))
             } else {
                 Capsule(style: .continuous)
                     .fill(scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))

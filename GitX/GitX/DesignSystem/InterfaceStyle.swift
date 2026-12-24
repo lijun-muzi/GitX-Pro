@@ -138,25 +138,23 @@ struct AppWindowBackground: View {
     }
 }
 
-/// A narrow, directional reflection for surfaces which meet a plain canvas.
-/// Keep the centre free of gradients, including when the user moves the pointer.
+/// Follow the same continuous path as the material. A single reflection
+/// tapers away from the lit corners, leaving the centre and labels untouched.
 struct GlassEdge<S: InsettableShape>: View {
     let shape: S
     var lift: CGFloat = 0
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let dark = scheme == .dark
-        let glint = Color.white.opacity((dark ? 0.30 : 0.85) + 0.12 * lift)
+        let glint = Color.white.opacity((scheme == .dark ? 0.32 : 0.92) + lift * 0.08)
         shape.strokeBorder(
-            LinearGradient(stops: [
-                .init(color: glint, location: 0),
-                .init(color: .white.opacity(dark ? 0.10 : 0.42), location: 0.25 + 0.18 * lift),
-                .init(color: .clear, location: 0.56),
-                .init(color: .black.opacity(dark ? 0.28 : 0.10), location: 1)
-            ], startPoint: .top, endPoint: .bottom),
-            lineWidth: 0.85 + 0.35 * lift
+            LinearGradient(colors: [
+                glint, glint.opacity(0.18 + lift * 0.15), .clear,
+                glint.opacity(0.12 + lift * 0.16), glint.opacity(0.82)
+            ], startPoint: .topTrailing, endPoint: .bottomLeading),
+            lineWidth: 1.1 + lift * 0.28
         )
+        .blur(radius: 0.47)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

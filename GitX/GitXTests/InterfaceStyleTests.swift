@@ -29,6 +29,30 @@ struct InterfaceStyleTests {
         #expect(contrast(palette.accent, on: palette.selection) >= 4.5)
     }
 
+    @Test(arguments: [ColorScheme.light, .dark], [CGFloat.zero, 1])
+    func glassEdgeFadesOnceIntoAClearInterior(scheme: ColorScheme, lift: CGFloat) throws {
+        let edge = GlassEdge(shape: RoundedRectangle(cornerRadius: 12, style: .continuous), lift: lift)
+            .frame(width: 120, height: 32)
+            .environment(\.colorScheme, scheme)
+        let renderer = ImageRenderer(content: edge)
+        renderer.scale = 3
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+
+        // Sample from the lit right edge towards the label. A second bright
+        // band inside the first one makes the selection look double outlined.
+        let alpha = try (1...24).map { offset in
+            let pixel = try #require(bitmap.colorAt(x: bitmap.pixelsWide - offset, y: bitmap.pixelsHigh / 2))
+            return pixel.alphaComponent
+        }
+        let peak = try #require(alpha.max())
+        #expect(peak > 0.02 && peak < 1)
+        let start = try #require(alpha.firstIndex(of: peak))
+        for (outer, inner) in zip(alpha[start...], alpha.dropFirst(start + 1)) {
+            #expect(inner <= outer + 0.01)
+        }
+        #expect(alpha.suffix(6).allSatisfy { $0 == 0 })
+    }
+
     @Test func transparencyMigratesWithoutResettingOtherPreferences() throws {
         for (input, expected) in [("", 40), (",\"glassTransparency\":\"invalid\"", 40),
                                   (",\"glassTransparency\":-20", 0), (",\"glassTransparency\":105", 75),
