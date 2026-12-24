@@ -39,12 +39,13 @@ struct RepoRefDrawerView: View {
     }
 
     var body: some View {
+        let narrow = width < WorkspaceLayoutMetrics.refDrawerRegularWidth
         let results = RefDrawerResults(query: term, branches: model.branches, worktrees: model.worktrees,
                                        stashes: model.stashes, tags: model.tags)
         VStack(spacing: 0) {
             WorkspaceSearchField(
                 text: $query,
-                prompt: lang.t("搜索分支、标签…", "Search branches, tags…"),
+                prompt: lang.t("搜索分支、标签…", narrow ? "Search refs…" : "Search branches, tags…"),
                 hint: lang.t("搜索本地和远程分支、工作树、贮藏、标签", "Search branches, remotes, worktrees, stashes and tags")
             ) {
                 Image(systemName: "magnifyingglass")
@@ -64,7 +65,7 @@ struct RepoRefDrawerView: View {
                     }
                     // Local Branches
                     drawerSection(
-                        title: lang.t("本地分支", "Local Branches"),
+                        title: lang.t("本地分支", narrow ? "Local" : "Local Branches"),
                         icon: "arrow.triangle.branch",
                         count: results.local.count,
                         tint: glass ? GlassPalette(scheme: scheme).accent : Color(hex: 0x10B981),
@@ -131,7 +132,7 @@ struct RepoRefDrawerView: View {
                     // Remote Branches
                     if !results.remote.isEmpty {
                         drawerSection(
-                            title: lang.t("远程分支", "Remote Branches"),
+                            title: lang.t("远程分支", narrow ? "Remotes" : "Remote Branches"),
                             icon: "cloud",
                             count: results.remote.count,
                             tint: remoteTint,

@@ -6,6 +6,8 @@ struct HistoryView: View {
         glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: model.repository.accentIndex)
     }
     @Bindable var model: RepositoryWorkspaceModel
+    @Binding var reflectedLane: Int?
+    @Environment(\.navigationTransparency) private var transparency
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
     @State private var resetTarget: (hash: String, mode: String, label: String)?
@@ -19,6 +21,8 @@ struct HistoryView: View {
     @State private var graphPan: CGFloat = 0
     @State private var scrollY: CGFloat = 0
     @State private var tablePosition = ScrollPosition()
+    @State private var viewportWidth: CGFloat?
+    @State private var detailListWidth: CGFloat?
 
     private enum BranchScopeOption: String, CaseIterable, Identifiable {
         case all = "所有分支"
@@ -36,11 +40,7 @@ struct HistoryView: View {
         GeometryReader { historyGeo in
             let historyWidth = max(1, historyGeo.size.width)
             let isCompact = WorkspaceLayoutMetrics.isHistoryCompact(for: historyWidth)
-            // Overlay scrollbars take no layout space. Subtracting their width
-            // would leave the last graph lane beyond the end of the scroll range.
-            let scroller = NSScroller.preferredScrollerStyle == .overlay ? 0
-                : NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
-            let columns = HistoryColumns(viewport: historyWidth - 32 - scroller,
+            let columns = HistoryColumns(viewport: viewportWidth ?? max(1, historyWidth - 32),
                                          lanes: model.maxLanesOverall, overrides: widths)
             let wrapSearch = historyWidth < (lang.isEnglish ? 825 : 650)
 
@@ -151,7 +151,7 @@ struct HistoryView: View {
 
     private func historyTable(_ columns: HistoryColumns) -> some View {
         let pan = min(graphPan, columns.graphOverflow)
-        return SlimScrollView([.horizontal, .vertical]) {
+        return SlimScrollView([.horizontal, .vertical], viewportWidth: $viewportWidth) {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
                     if !model.changes.isEmpty && model.historyFilter.isEmpty {
@@ -188,6 +188,15 @@ struct HistoryView: View {
             .frame(width: columns.scrollWidth, alignment: .leading)
         }
         .scrollPosition($tablePosition)
+        .onScrollGeometryChange(for: Int?.self) { geometry in
+            guard transparency > 0, geometry.contentOffset.y >= rowHeight else { return nil }
+            let uncommitted = !model.changes.isEmpty && model.historyFilter.isEmpty
+            let index = Int(geometry.contentOffset.y / rowHeight) - (uncommitted ? 1 : 0)
+            return model.graphRows.indices.contains(index) ? model.graphRows[index].colorIndex : nil
+        } action: { _, lane in
+            reflectedLane = lane
+        }
+        .onDisappear { reflectedLane = nil }
         .onScrollGeometryChange(for: CGPoint.self) { geometry in
             columns.graphOverflow > 0 ? geometry.contentOffset : .zero
         } action: { _, value in
@@ -614,8 +623,42 @@ struct HistoryView: View {
         }
     }
 
+    @ViewBuilder private func detailSplit<Files: View, Preview: View>(
+        width: CGFloat, @ViewBuilder files: () -> Files, @ViewBuilder preview: () -> Preview
+    ) -> some View {
+        let minimum = WorkspaceLayoutMetrics.historyDetailLeftMinWidth
+        if glass {
+            let maximum = max(minimum, min(480, width - WorkspaceLayoutMetrics.historyDetailRightMinWidth - 1))
+            let current = min(maximum, max(minimum, detailListWidth ?? (width * 0.32).rounded()))
+            let resize: (CGFloat) -> Void = { delta in
+                detailListWidth = min(maximum, max(minimum, current + delta))
+            }
+            HStack(spacing: 0) {
+                files().frame(width: current)
+                Divider()
+                    .overlay {
+                        HorizontalResizeHandle(onDrag: resize, onEnd: resize, onReset: { detailListWidth = nil })
+                            .frame(width: 12)
+                            .help(lang.t("拖动调整文件列表宽度，双击复原", "Drag to resize the file list. Double-click to reset."))
+                    }
+                    .accessibilityElement()
+                    .accessibilityLabel(lang.t("文件列表宽度", "File list width"))
+                    .accessibilityAdjustableAction { direction in
+                        resize(direction == .increment ? 20 : -20)
+                    }
+                    .zIndex(1)
+                preview().frame(maxWidth: .infinity)
+            }
+        } else {
+            HSplitView {
+                files().frame(minWidth: minimum, idealWidth: 300, maxWidth: 480)
+                preview()
+            }
+        }
+    }
+
     private func commitDetailPane(width: CGFloat) -> some View {
-        HSplitView {
+        detailSplit(width: width) {
             // Left: Either inline Uncommitted Changes + Quick Commit OR Commit Metadata + Changed Files
             VStack(alignment: .leading, spacing: 10) {
                 if model.isSelectingUncommittedInHistory {
@@ -713,8 +756,7 @@ struct HistoryView: View {
             }
             .workspacePanel(padding: 12)
             .padding(.trailing, glass ? splitInset : 0)
-            .frame(minWidth: WorkspaceLayoutMetrics.historyDetailLeftMinWidth, idealWidth: glass ? min(480, max(200, width * 0.35)) : 300, maxWidth: 480)
-
+        } preview: {
             // Right: Conflict Resolver or Diff
             if model.isSelectingUncommittedInHistory, let file = model.selectedFile {
                 if file.isConflicted {

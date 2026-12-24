@@ -44,7 +44,11 @@ struct SettingsView: View {
 
     var body: some View {
         ZStack {
-            AmbientCanvasBackground(accentIndex: accentIndex)
+            if glass {
+                GlassWindowBackground(accentIndex: accentIndex)
+            } else {
+                AmbientCanvasBackground(accentIndex: accentIndex)
+            }
 
             VStack(spacing: 0) {
                 // Custom Header Bar aligned cleanly beside macOS traffic lights
@@ -97,6 +101,7 @@ struct SettingsView: View {
                     .padding(.bottom, 20)
                 }
                 .id(selectedTab)
+                .background { if glass { GlassPalette(scheme: scheme).canvas } }
                 .clipped()
                 .contentShape(Rectangle())
             }
@@ -183,6 +188,10 @@ struct SettingsView: View {
                     )
                     .fixedSize()
                 }
+
+                cardDivider
+
+                GlassTransparencyRow()
 
                 cardDivider
 
@@ -709,6 +718,81 @@ struct SettingsInputRow<Field: View>: View {
                         .strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
                 }
         }
+    }
+}
+
+private struct GlassTransparencyRow: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.appLanguage) private var lang
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isGlassUI) private var glass
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var adjusting = false
+
+    private var enabled: Bool { glass && !reduceTransparency }
+
+    private var detail: String {
+        if !glass {
+            return lang.t("在「导航 → 界面样式」切换至 Liquid Glass 新版后可调节。", "Choose Liquid Glass in Navigate → Interface Style to adjust this setting.")
+        }
+        if reduceTransparency {
+            return lang.t("系统已开启「减少透明度」，当前使用不透明背景。", "Reduce Transparency is on in macOS. Backgrounds are currently opaque.")
+        }
+        return lang.t("调节项目栏、标签和工具栏的透光程度，代码区保持实底。", "Adjust the sidebar, tabs and toolbar. Code stays on a solid background.")
+    }
+
+    var body: some View {
+        let title = lang.t("玻璃透明度", "Glass Transparency")
+        let percent = "\(store.glassTransparency)%"
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                Text(verbatim: percent)
+                    .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(enabled ? GlassPalette(scheme: scheme).accent : Color.secondary)
+                    .accessibilityHidden(true)
+                Spacer()
+                Button(lang.t("恢复默认", "Reset to Default")) {
+                    store.setGlassTransparency(GlassTransparency.standard)
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 11))
+                .disabled(!enabled || store.glassTransparency == GlassTransparency.standard)
+            }
+            HStack(spacing: 10) {
+                Text(lang.t("柔和", "Soft"))
+                    .foregroundStyle(.secondary)
+                Slider(value: Binding(
+                    get: { Double(store.glassTransparency) },
+                    set: { store.setGlassTransparency(Int($0.rounded()), preview: adjusting) }
+                ), in: 0...Double(GlassTransparency.maximum), step: Double(GlassTransparency.step)) { editing in
+                    adjusting = editing
+                    if !editing { store.finishGlassTransparencyPreview() }
+                }
+                .accessibilityLabel(title)
+                .accessibilityValue(percent)
+                .accessibilityHint(detail)
+                .accessibilityIdentifier("glass-transparency")
+                .tint(.blue)
+                Text(lang.t("通透", "Clear"))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 11))
+            .disabled(!enabled)
+            Text(detail)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onChange(of: enabled) { _, isEnabled in
+            if !isEnabled { finishEditing() }
+        }
+        .onDisappear { finishEditing() }
+    }
+
+    private func finishEditing() {
+        adjusting = false
+        store.finishGlassTransparencyPreview()
     }
 }
 

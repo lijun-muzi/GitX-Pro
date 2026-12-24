@@ -3,11 +3,12 @@ import SwiftUI
 
 struct MainView: View {
     @Environment(\.isGlassUI) private var glass
+    @Environment(\.colorScheme) private var scheme
     let session: WindowSession
     @Environment(AppStore.self) private var store
     @Environment(\.openWindow) private var openWindow
     @Environment(\.appLanguage) private var lang
-    @State private var sidebarWidth: CGFloat = 272
+    @State private var sidebarWidth: CGFloat?
     @State private var toolbarHeight: CGFloat = 52
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -19,14 +20,18 @@ struct MainView: View {
         let isGlobal = session.selectedDestination == .dashboard || session.selectedDestination == .globalStats
 
         ZStack {
-            AmbientCanvasBackground(accentIndex: activeAccentIndex)
+            if glass {
+                GlassWindowBackground(accentIndex: activeAccentIndex)
+            } else {
+                AmbientCanvasBackground(accentIndex: activeAccentIndex)
+            }
 
             GeometryReader { windowGeo in
                 let totalWidth = max(1, windowGeo.size.width)
                 let totalHeight = max(1, windowGeo.size.height)
                 let effectiveSidebarWidth: CGFloat = session.isSidebarVisible
                     ? WorkspaceLayoutMetrics.effectiveSidebarWidth(
-                        preferredWidth: sidebarWidth,
+                        preferredWidth: sidebarWidth ?? (glass ? 256 : 272),
                         windowWidth: totalWidth
                     )
                     : 0
@@ -41,7 +46,7 @@ struct MainView: View {
                                 HorizontalResizeHandle(
                                     onDrag: { resizeSidebar(from: effectiveSidebarWidth, by: $0, in: totalWidth) },
                                     onEnd: { resizeSidebar(from: effectiveSidebarWidth, by: $0, in: totalWidth) },
-                                    onReset: { sidebarWidth = 272 }
+                                    onReset: { sidebarWidth = nil }
                                 )
                                 .frame(width: 10)
                                 .background { if !glass { Divider() } }
@@ -91,6 +96,7 @@ struct MainView: View {
                             }
                         }
                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                        .background { if glass && isGlobal { GlassPalette(scheme: scheme).canvas } }
                         .clipped()
                         .contentShape(Rectangle())
                         // At the exact titlebar boundary AppKit can extend the global

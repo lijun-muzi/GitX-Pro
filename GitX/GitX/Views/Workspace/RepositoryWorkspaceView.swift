@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RepositoryWorkspaceView: View {
     @Environment(\.isGlassUI) private var glass
+    @Environment(\.navigationTransparency) private var transparency
     @Bindable var model: RepositoryWorkspaceModel
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -10,6 +11,7 @@ struct RepositoryWorkspaceView: View {
     @State private var showGitFlow = false
     @AppStorage("workspace.refDrawerWidth") private var preferredDrawerWidth = 0.0
     @State private var drawerTranslation: CGFloat = 0
+    @State private var reflectedLane: Int?
     @State private var confirmForcePush = false
     @State private var confirmAbortDialog: GlassConfirmDialogData? = nil
 
@@ -25,93 +27,16 @@ struct RepositoryWorkspaceView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
                     .padding(.bottom, 10)
+                    .background {
+                        if glass && transparency > 0 {
+                            headerReflection
+                        }
+                    }
                     .overlay(alignment: .bottom) { if glass { Divider() } }
-                    .padding(.bottom, glass ? 10 : 0)
 
-                if model.hasActiveOperationOrConflicts {
-                    operationBanner
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 8)
-                }
-
-                if let error = model.errorMessage {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Color(hex: 0xEF4444))
-                        Text(error)
-                            .font(.system(size: 12))
-                            .lineLimit(2)
-                        Spacer()
-                        Button {
-                            model.errorMessage = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .bold))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Color(hex: 0xEF4444).opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
-                }
-
-                if model.statusSummary.isMissing {
-                    VStack(spacing: 14) {
-                        Image(systemName: "folder.badge.questionmark")
-                            .font(.system(size: 40))
-                            .foregroundStyle(Color(hex: 0xF59E0B))
-                        Text(lang.t("仓库已被移动或已删除", "Repository moved or deleted"))
-                            .font(.system(size: 18, weight: .bold, design: .rounded))
-                        Text(repository.path)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        Button(lang.t("从列表移除记录", "Remove from List"), role: .destructive) {
-                            store.removeRepository(repository.id)
-                        }
-                        .buttonStyle(GlassDestructiveButtonStyle(filled: true, size: .large))
-                    }
-                    .glassCard(cornerRadius: 22, padding: 32)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    Group {
-                        switch model.selectedTab {
-                        case .changes, .history:
-                            HStack(spacing: 0) {
-                                if store.showRepoRefDrawer {
-                                    resizableDrawer(workspaceWidth: workspaceWidth)
-                                        .padding(.leading, WorkspaceLayoutMetrics.refDrawerLeadingPadding)
-                                        .padding(.bottom, 14)
-                                        .transition(.move(edge: .leading).combined(with: .opacity))
-                                }
-                                Group {
-                                    if model.selectedTab == .changes {
-                                        ChangesView(model: model)
-                                    } else {
-                                        HistoryView(model: model)
-                                    }
-                                }
-                                .frame(minWidth: 0, maxWidth: .infinity)
-                            }
-                        case .branches:
-                            BranchesStashesView(model: model)
-                        case .stats:
-                            StatsDashboardView(
-                                mode: .singleRepo(repository),
-                                externalStats: model.repoStats,
-                                externalLoading: model.isLoadingStats,
-                                onRefresh: { await model.loadStats(force: true) }
-                            )
-                            .task {
-                                if model.repoStats == nil {
-                                    await model.loadStats()
-                                }
-                            }
-                        }
-                    }
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                }
+                workspaceBody(workspaceWidth: workspaceWidth)
+                    .padding(.top, glass ? 10 : 0)
+                    .background { if glass { GlassPalette(scheme: scheme).canvas } }
             }
             .frame(width: workspaceWidth, height: max(1, workspaceGeo.size.height), alignment: .topLeading)
         }
@@ -173,6 +98,95 @@ struct RepositoryWorkspaceView: View {
         }
     }
 
+    private func workspaceBody(workspaceWidth: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            if model.hasActiveOperationOrConflicts {
+                operationBanner
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+            }
+
+            if let error = model.errorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color(hex: 0xEF4444))
+                    Text(error)
+                        .font(.system(size: 12))
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        model.errorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color(hex: 0xEF4444).opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+
+            if model.statusSummary.isMissing {
+                VStack(spacing: 14) {
+                    Image(systemName: "folder.badge.questionmark")
+                        .font(.system(size: 40))
+                        .foregroundStyle(Color(hex: 0xF59E0B))
+                    Text(lang.t("仓库已被移动或已删除", "Repository moved or deleted"))
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                    Text(repository.path)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Button(lang.t("从列表移除记录", "Remove from List"), role: .destructive) {
+                        store.removeRepository(repository.id)
+                    }
+                    .buttonStyle(GlassDestructiveButtonStyle(filled: true, size: .large))
+                }
+                .glassCard(cornerRadius: 22, padding: 32)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Group {
+                    switch model.selectedTab {
+                    case .changes, .history:
+                        HStack(spacing: 0) {
+                            if store.showRepoRefDrawer {
+                                resizableDrawer(workspaceWidth: workspaceWidth)
+                                    .padding(.leading, WorkspaceLayoutMetrics.refDrawerLeadingPadding)
+                                    .padding(.bottom, 14)
+                                    .transition(.move(edge: .leading).combined(with: .opacity))
+                            }
+                            Group {
+                                if model.selectedTab == .changes {
+                                    ChangesView(model: model)
+                                } else {
+                                    HistoryView(model: model, reflectedLane: $reflectedLane)
+                                }
+                            }
+                            .frame(minWidth: 0, maxWidth: .infinity)
+                        }
+                    case .branches:
+                        BranchesStashesView(model: model)
+                    case .stats:
+                        StatsDashboardView(
+                            mode: .singleRepo(repository),
+                            externalStats: model.repoStats,
+                            externalLoading: model.isLoadingStats,
+                            onRefresh: { await model.loadStats(force: true) }
+                        )
+                        .task {
+                            if model.repoStats == nil {
+                                await model.loadStats()
+                            }
+                        }
+                    }
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            }
+        }
+    }
+
     private func resizableDrawer(workspaceWidth: CGFloat) -> some View {
         let preferred = preferredDrawerWidth > 0
             ? preferredDrawerWidth : WorkspaceLayoutMetrics.refDrawerWidth(for: workspaceWidth)
@@ -196,6 +210,22 @@ struct RepositoryWorkspaceView: View {
                 .offset(x: 5)
             }
             .zIndex(1)
+    }
+
+    // Reflect only diffuse lane color, never the scrolling text or its hit area.
+    private var headerReflection: some View {
+        let canvas = GlassPalette(scheme: scheme).canvas
+        return ZStack {
+            LinearGradient(colors: [.clear, canvas.opacity(0.12), canvas.opacity(0.86)],
+                           startPoint: .top, endPoint: .bottom)
+            if let reflectedLane, model.selectedTab == .history {
+                RadialGradient(colors: [GitXTheme.graphLaneColor(reflectedLane).opacity(0.43 * transparency), .clear],
+                               center: UnitPoint(x: 0.31, y: 1.25), startRadius: 0, endRadius: 210)
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: reflectedLane)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func workspaceHeader(density: WorkspaceHeaderDensity) -> some View {
@@ -336,114 +366,8 @@ struct RepositoryWorkspaceView: View {
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-                // Right unified toolbar capsules (adapts smoothly to narrower widths)
-                HStack(spacing: glass ? 3 : isCompact ? 6 : 8) {
-                    // Primary Git Action Group
-                    HStack(spacing: isCompact ? 1 : 2) {
-                        WorkspaceSplitActionButton(
-                            title: lang.t("拉取", "Pull"),
-                            icon: "arrow.down.circle",
-                            badge: model.statusSummary.behindCount,
-                            badgeTint: Color(hex: 0x8B5CF6),
-                            isHighlighted: false,
-                            compact: isCompact,
-                            disabled: model.isBusy,
-                            primaryAction: { Task { await model.pull(rebase: false) } }
-                        ) {
-                            Button(lang.t("Pull (默认合并)", "Pull (Merge)")) { Task { await model.pull(rebase: false) } }
-                            Button("Pull --rebase") { Task { await model.pull(rebase: true) } }
-                        }
-
-                        WorkspaceSplitActionButton(
-                            title: lang.t("推送", "Push"),
-                            icon: "arrow.up.circle",
-                            badge: model.statusSummary.aheadCount,
-                            badgeTint: Color(hex: 0x3B82F6),
-                            isHighlighted: model.statusSummary.aheadCount > 0,
-                            compact: isCompact,
-                            disabled: model.isBusy,
-                            primaryAction: { Task { await model.push() } }
-                        ) {
-                            Button("Push") { Task { await model.push() } }
-                            Button(lang.t("Push 并推送标签 (--tags)", "Push with Tags (--tags)")) { Task { await model.push(tags: true) } }
-                            Divider()
-                            Button(lang.t("强制推送 (--force-with-lease)", "Force Push (--force-with-lease)"), role: .destructive) {
-                                confirmForcePush = true
-                            }
-                        }
-
-                        Divider()
-                            .frame(height: 16)
-                            .padding(.horizontal, isCompact ? 2.5 : 4)
-
-                        WorkspaceToolbarPillButton(
-                            title: lang.t("抓取", "Fetch"),
-                            icon: "arrow.triangle.2.circlepath",
-                            compact: isCompact,
-                            iconOnly: iconOnlySecondaryActions,
-                            disabled: model.isBusy
-                        ) {
-                            Task { await model.fetch() }
-                        }
-
-                        WorkspaceToolbarPillButton(
-                            title: lang.t("贮藏", "Stash"),
-                            icon: "archivebox",
-                            compact: isCompact,
-                            iconOnly: iconOnlySecondaryActions,
-                            disabled: model.isBusy
-                        ) {
-                            model.showSaveStashSheet = true
-                        }
-
-                        WorkspaceToolbarPillButton(
-                            title: lang.t("分支", "Branch"),
-                            icon: "plus.circle",
-                            compact: isCompact,
-                            iconOnly: iconOnlySecondaryActions,
-                            disabled: model.isBusy
-                        ) {
-                            model.branchStartPoint = nil
-                            model.showCreateBranchSheet = true
-                        }
-
-                        WorkspaceToolbarPillButton(
-                            title: "Git Flow",
-                            icon: "point.3.connected.trianglepath.dotted",
-                            compact: isCompact,
-                            iconOnly: iconOnlySecondaryActions,
-                            disabled: model.isBusy || model.statusSummary.isMissing
-                        ) {
-                            showGitFlow = true
-                        }
-                    }
-                    .padding(3)
-                    .background { if !glass { toolbarGroupBackground } }
-
-                    if glass { Divider().frame(height: 16) }
-                    // Secondary Utility Icons Group
-                    HStack(spacing: isCompact ? 0 : 1) {
-                        WorkspaceIconPillButton(symbol: "folder", compact: isCompact, help: lang.t("在 Finder 中显示", "Reveal in Finder")) {
-                            store.openInFinder(repository)
-                        }
-                        WorkspaceIconPillButton(symbol: "terminal", compact: isCompact, help: lang.t("在终端中打开", "Open in Terminal")) {
-                            store.openInTerminal(repository)
-                        }
-                        WorkspaceIconPillButton(symbol: "globe", compact: isCompact, help: lang.t("在浏览器中打开远程仓库", "Open Remote in Browser")) {
-                            store.openRemoteInBrowser(repository)
-                        }
-                        WorkspaceIconPillButton(symbol: "gearshape", compact: isCompact, help: lang.t("仓库设置", "Repository Settings")) {
-                            model.showRepoSettingsSheet = true
-                        }
-                        WorkspaceIconPillButton(symbol: "arrow.clockwise", compact: isCompact, help: lang.t("刷新仓库状态", "Refresh Repository Status")) {
-                            Task { await model.refreshAll() }
-                        }
-                    }
-                    .padding(3)
-                    .background { if !glass { toolbarGroupBackground } }
-                }
-                .background { if glass { NavigationGlass(shape: Capsule()) } }
-                .fixedSize()
+                workspaceActions(density: density)
+                    .fixedSize()
             }
             .fixedSize(horizontal: false, vertical: true)
             .zIndex(1)
@@ -460,7 +384,8 @@ struct RepositoryWorkspaceView: View {
                         return tab.title(in: lang)
                     },
                     icon: { $0.icon },
-                    compact: isCompact
+                    compact: isCompact,
+                    navigation: true
                 )
 
                 if model.selectedTab == .changes || model.selectedTab == .history {
@@ -512,13 +437,152 @@ struct RepositoryWorkspaceView: View {
                                 tint: Color(hex: 0xF06A4E)
                             )
                         } else {
-                            StatusBadgePill(text: lang.t("工作区干净", "Clean"), icon: "checkmark.circle.fill", tint: Color(hex: 0x10B981))
+                            StatusBadgePill(text: lang.t("工作区干净", "Clean"), icon: "checkmark.circle.fill",
+                                            tint: glass ? Color(hex: scheme == .dark ? 0x66E8BB : 0x076348) : Color(hex: 0x10B981))
                         }
                     }
                 }
             }
         }
         .glassCard(cornerRadius: 18, padding: glass ? 0 : (isCompact ? 11 : 13), flat: glass)
+    }
+
+    private func workspaceActions(density: WorkspaceHeaderDensity) -> some View {
+        let isCompact = density != .regular
+        let spacing: CGFloat = isCompact ? 1 : 2
+        let groupSpacing: CGFloat = isCompact ? 8 : 12
+        return HStack(spacing: glass ? groupSpacing : isCompact ? 6 : 8) {
+            if glass {
+                actionGroup(spacing: spacing) { syncActions(density: density) }
+                actionGroup(spacing: spacing) { branchActions(density: density) }
+            } else {
+                actionGroup(spacing: spacing) {
+                    syncActions(density: density)
+                    branchActions(density: density)
+                }
+            }
+            actionGroup(spacing: isCompact ? 0 : 1) {
+                WorkspaceIconPillButton(symbol: "folder", compact: isCompact, help: lang.t("在 Finder 中显示", "Reveal in Finder")) {
+                    store.openInFinder(repository)
+                }
+                WorkspaceIconPillButton(symbol: "terminal", compact: isCompact, help: lang.t("在终端中打开", "Open in Terminal")) {
+                    store.openInTerminal(repository)
+                }
+                WorkspaceIconPillButton(symbol: "globe", compact: isCompact, help: lang.t("在浏览器中打开远程仓库", "Open Remote in Browser")) {
+                    store.openRemoteInBrowser(repository)
+                }
+                if glass { Divider().frame(height: 16).padding(.horizontal, 2) }
+                WorkspaceIconPillButton(symbol: "gearshape", compact: isCompact, help: lang.t("仓库设置", "Repository Settings")) {
+                    model.showRepoSettingsSheet = true
+                }
+                WorkspaceIconPillButton(symbol: "arrow.clockwise", compact: isCompact, help: lang.t("刷新仓库状态", "Refresh Repository Status")) {
+                    Task { await model.refreshAll() }
+                }
+            }
+        }
+    }
+
+    private func actionGroup<Content: View>(spacing: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: spacing, content: content)
+            .padding(.horizontal, glass ? 5 : 3)
+            .padding(.vertical, 3)
+            .frame(minHeight: glass ? 40 : nil)
+            .background {
+                if glass {
+                    NavigationGlass(shape: Capsule())
+                } else {
+                    toolbarGroupBackground
+                }
+            }
+    }
+
+    @ViewBuilder private func syncActions(density: WorkspaceHeaderDensity) -> some View {
+        let isCompact = density != .regular
+        let iconOnlySecondaryActions = density == .minimal
+        WorkspaceSplitActionButton(
+            title: lang.t("拉取", "Pull"),
+            icon: "arrow.down.circle",
+            badge: model.statusSummary.behindCount,
+            badgeTint: Color(hex: 0x8B5CF6),
+            isHighlighted: false,
+            compact: isCompact,
+            iconOnly: glass && iconOnlySecondaryActions,
+            disabled: model.isBusy,
+            primaryAction: { Task { await model.pull(rebase: false) } }
+        ) {
+            Button(lang.t("Pull (默认合并)", "Pull (Merge)")) { Task { await model.pull(rebase: false) } }
+            Button("Pull --rebase") { Task { await model.pull(rebase: true) } }
+        }
+
+        WorkspaceSplitActionButton(
+            title: lang.t("推送", "Push"),
+            icon: "arrow.up.circle",
+            badge: model.statusSummary.aheadCount,
+            badgeTint: Color(hex: 0x3B82F6),
+            isHighlighted: model.statusSummary.aheadCount > 0,
+            compact: isCompact,
+            iconOnly: glass && iconOnlySecondaryActions,
+            disabled: model.isBusy,
+            primaryAction: { Task { await model.push() } }
+        ) {
+            Button("Push") { Task { await model.push() } }
+            Button(lang.t("Push 并推送标签 (--tags)", "Push with Tags (--tags)")) { Task { await model.push(tags: true) } }
+            Divider()
+            Button(lang.t("强制推送 (--force-with-lease)", "Force Push (--force-with-lease)"), role: .destructive) {
+                confirmForcePush = true
+            }
+        }
+
+        if !glass {
+            Divider()
+                .frame(height: 16)
+                .padding(.horizontal, isCompact ? 2.5 : 4)
+        }
+
+        WorkspaceToolbarPillButton(
+            title: lang.t("抓取", "Fetch"),
+            icon: "arrow.triangle.2.circlepath",
+            compact: isCompact,
+            iconOnly: iconOnlySecondaryActions,
+            disabled: model.isBusy
+        ) {
+            Task { await model.fetch() }
+        }
+    }
+
+    @ViewBuilder private func branchActions(density: WorkspaceHeaderDensity) -> some View {
+        let isCompact = density != .regular
+        let iconOnlySecondaryActions = density == .minimal || (glass && isCompact)
+        WorkspaceToolbarPillButton(
+            title: lang.t("贮藏", "Stash"),
+            icon: "archivebox",
+            compact: isCompact,
+            iconOnly: iconOnlySecondaryActions,
+            disabled: model.isBusy
+        ) {
+            model.showSaveStashSheet = true
+        }
+
+        WorkspaceToolbarPillButton(
+            title: lang.t("分支", "Branch"),
+            icon: "plus.circle",
+            compact: isCompact,
+            iconOnly: iconOnlySecondaryActions,
+            disabled: model.isBusy
+        ) {
+            model.branchStartPoint = nil
+            model.showCreateBranchSheet = true
+        }
+
+        WorkspaceToolbarPillButton(
+            title: "Git Flow",
+            icon: "point.3.connected.trianglepath.dotted",
+            compact: isCompact,
+            iconOnly: iconOnlySecondaryActions,
+            disabled: model.isBusy || model.statusSummary.isMissing
+        ) {
+            showGitFlow = true
+        }
     }
 
     private var operationBanner: some View {
@@ -629,6 +693,7 @@ struct RepositoryWorkspaceView: View {
 // MARK: - Unified Workspace Toolbar Components
 
 private struct WorkspaceToolbarPillButton: View {
+    @Environment(\.isGlassUI) private var glass
     let title: String
     let icon: String
     var compact: Bool = false
@@ -643,7 +708,7 @@ private struct WorkspaceToolbarPillButton: View {
         Button(action: action) {
             HStack(spacing: compact ? 4 : 5) {
                 Image(systemName: icon)
-                    .font(.system(size: compact ? 11 : 11.5, weight: .semibold))
+                    .font(.system(size: glass ? 14 : compact ? 11 : 11.5, weight: glass ? .medium : .semibold))
                 if !iconOnly {
                     Text(title)
                         .font(.system(size: compact ? 11.5 : 12, weight: .medium))
@@ -653,7 +718,7 @@ private struct WorkspaceToolbarPillButton: View {
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(isHovered ? Color.primary : Color.primary.opacity(0.84))
             .padding(.horizontal, iconOnly ? 8 : (compact ? 8.5 : 11))
-            .frame(height: compact ? 28 : 30)
+            .frame(height: glass ? 34 : compact ? 28 : 30)
             .background {
                 if isHovered {
                     Capsule(style: .continuous)
@@ -665,6 +730,7 @@ private struct WorkspaceToolbarPillButton: View {
         }
         .buttonStyle(.plain)
         .opacity(disabled ? 0.5 : 1)
+        .accessibilityLabel(title)
         .help(title)
         .actionPointer()
         .disabled(disabled)
@@ -673,12 +739,15 @@ private struct WorkspaceToolbarPillButton: View {
 }
 
 private struct WorkspaceSplitActionButton<MenuContent: View>: View {
+    @Environment(\.isGlassUI) private var glass
+    @Environment(\.appLanguage) private var lang
     let title: String
     let icon: String
     let badge: Int
     let badgeTint: Color
     let isHighlighted: Bool
     var compact: Bool = false
+    var iconOnly: Bool = false
     var disabled: Bool = false
     let primaryAction: () -> Void
     @ViewBuilder let menuContent: MenuContent
@@ -691,10 +760,12 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
             Button(action: primaryAction) {
                 HStack(spacing: compact ? 4 : 5) {
                     Image(systemName: icon)
-                        .font(.system(size: compact ? 11 : 11.5, weight: .semibold))
-                    Text(title)
-                        .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
-                        .lineLimit(1)
+                        .font(.system(size: glass ? 14 : compact ? 11 : 11.5, weight: glass ? .medium : .semibold))
+                    if !iconOnly {
+                        Text(title)
+                            .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
+                            .lineLimit(1)
+                    }
                     if badge > 0 {
                         Text("\(badge)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
@@ -707,10 +778,13 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.leading, compact ? 8.5 : 11)
                 .padding(.trailing, compact ? 3 : 4)
-                .frame(height: compact ? 28 : 30)
+                .frame(height: glass ? 34 : compact ? 28 : 30)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(title)
+            .accessibilityLabel(title)
+            .accessibilityValue(badge > 0 ? "\(badge)" : "")
 
             Menu {
                 menuContent
@@ -718,11 +792,12 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .bold))
                     .foregroundStyle(isHighlighted ? Color(hex: 0x2563EB) : Color.secondary)
-                    .frame(width: compact ? 16 : 19, height: compact ? 28 : 30)
+                    .frame(width: compact ? 16 : 19, height: glass ? 34 : compact ? 28 : 30)
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .accessibilityLabel(lang.t("\(title)选项", "\(title) options"))
             .fixedSize()
         }
         .foregroundStyle(isHighlighted ? Color(hex: 0x2563EB) : Color.primary.opacity(0.88))
@@ -748,6 +823,7 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
 }
 
 private struct WorkspaceIconPillButton: View {
+    @Environment(\.isGlassUI) private var glass
     let symbol: String
     var compact: Bool = false
     let help: String
@@ -759,9 +835,9 @@ private struct WorkspaceIconPillButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: compact ? 12 : 12.5, weight: .medium))
-                .foregroundStyle(isHovered ? Color.primary : Color.secondary)
-                .frame(width: compact ? 27 : 30, height: compact ? 28 : 30)
+                .font(.system(size: glass ? 14 : compact ? 12 : 12.5, weight: .medium))
+                .foregroundStyle(isHovered || glass ? Color.primary : Color.secondary)
+                .frame(width: glass ? (compact ? 29 : 34) : (compact ? 27 : 30), height: glass ? 34 : compact ? 28 : 30)
                 .background {
                     if isHovered {
                         Circle()

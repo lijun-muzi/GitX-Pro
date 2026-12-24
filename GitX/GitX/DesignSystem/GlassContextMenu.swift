@@ -76,6 +76,7 @@ enum GlassMenuEntry: Identifiable {
 
 struct GlassContextMenuContent {
     var glass = false
+    var navigationTransparency = 0.0
     var header: GlassMenuHeader? = nil
     var width: CGFloat = 248
     var entries: [GlassMenuEntry]
@@ -303,6 +304,7 @@ final class GlassContextMenuController {
                 }
             )
             .environment(\.isGlassUI, content.glass)
+            .environment(\.navigationTransparency, content.navigationTransparency)
             .environment(\.colorScheme, colorScheme)
             .environment(\.appLanguage, language)
         )
@@ -933,6 +935,7 @@ private final class RightClickCatcherNSView: NSView {
 
 private struct GlassContextMenuModifier: ViewModifier {
     let contentBuilder: () -> GlassContextMenuContent
+    @Environment(\.navigationTransparency) private var transparency
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isGlassUI) private var glass
@@ -943,6 +946,7 @@ private struct GlassContextMenuModifier: ViewModifier {
             RightClickCatcherRepresentable { screenPoint, appearance in
                 var menuContent = contentBuilder()
                 menuContent.glass = glass
+                menuContent.navigationTransparency = transparency
                 GlassContextMenuController.shared.show(
                     content: menuContent,
                     atScreenPoint: screenPoint,
@@ -964,6 +968,7 @@ extension View {
 // MARK: - Glass Menu Anchor Button (Replaces System `Menu` for `...` Buttons)
 
 struct GlassMenuAnchorButton<Label: View>: View {
+    @Environment(\.navigationTransparency) private var transparency
     var alignTrailing: Bool = true
     var helpText: String = ""
     let content: () -> GlassContextMenuContent
@@ -984,6 +989,7 @@ struct GlassMenuAnchorButton<Label: View>: View {
             }
             var menuContent = content()
             menuContent.glass = glass
+            menuContent.navigationTransparency = transparency
             isOpen = true
             if let anchorView, let window = anchorView.window {
                 let rectInWindow = anchorView.convert(anchorView.bounds, to: nil)

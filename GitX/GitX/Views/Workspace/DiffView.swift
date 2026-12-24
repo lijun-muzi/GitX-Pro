@@ -745,10 +745,12 @@ private final class DiffContextCellView: NSTableCellView {
         let collapsed = shown == 0
         chevron.image = NSImage(systemSymbolName: collapsed ? "chevron.down" : "chevron.up", accessibilityDescription: nil)
         label.stringValue = collapsed
-            ? language.t("展开 \(total) 行未修改代码", "Show \(total) unchanged \(total == 1 ? "line" : "lines")")
+            ? language.t("\(total) 行未修改", "\(total) unchanged \(total == 1 ? "line" : "lines")")
             : language.t("收起 \(shown) 行", "Collapse \(shown) \(shown == 1 ? "line" : "lines")")
         toggle.tag = collapsed ? total : 0
-        toggle.setAccessibilityLabel(label.stringValue)
+        toggle.setAccessibilityLabel(collapsed
+            ? language.t("展开 \(total) 行未修改代码", "Show \(total) unchanged \(total == 1 ? "line" : "lines")")
+            : label.stringValue)
         let remaining = total - shown
         step.isHidden = total <= 200 || remaining <= 50
         step.title = language.t(collapsed ? "展开 50 行" : "再展开 50 行", collapsed ? "Show 50 lines" : "Show 50 more")

@@ -30,6 +30,7 @@ enum TabDragPayload {
 }
 
 struct ActiveRepoTabBar: View {
+    @Environment(\.isGlassUI) private var glass
     let titlebarHeight: CGFloat
     @Environment(AppStore.self) private var store
     @Environment(WindowSession.self) private var session
@@ -190,15 +191,18 @@ struct ActiveRepoTabBar: View {
         .frame(height: titlebarHeight)
         .background {
             ZStack {
-                Rectangle()
-                    .fill(GitXTheme.cardSurface(scheme: scheme).opacity(scheme == .dark ? 0.55 : 0.6))
+                if !glass {
+                    Rectangle()
+                        .fill(GitXTheme.cardSurface(scheme: scheme).opacity(scheme == .dark ? 0.55 : 0.6))
+                }
                 TitlebarDragZoomArea()
             }
             .overlay(alignment: .bottom) {
                 let highlighted = isDropTargetedEnd || (store.activeTabDrag?.hoveredTargetSessionId == session.id && store.activeTabDrag?.sourceSessionId != session.id)
                 Rectangle()
-                    .fill(highlighted ? Color(hex: 0x3B82F6).opacity(0.75) : GitXTheme.cardBorder(scheme: scheme))
+                    .fill(highlighted ? Color(hex: 0x3B82F6).opacity(0.75) : glass ? .clear : GitXTheme.cardBorder(scheme: scheme))
                     .frame(height: highlighted ? 2 : 1)
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -218,6 +222,7 @@ struct ActiveRepoTabBar: View {
 }
 
 private struct PreviousRepoSwitchPill: View {
+    @Environment(\.isGlassUI) private var glass
     let previousRepo: SavedRepository?
     let onSwitch: () -> Void
 
@@ -265,18 +270,22 @@ private struct PreviousRepoSwitchPill: View {
             .padding(.trailing, 7)
             .frame(height: 30)
             .background {
-                Capsule(style: .continuous)
-                    .fill(isHovered ? (scheme == .dark ? Color.white.opacity(0.12) : Color.white) : GitXTheme.cardSurface(scheme: scheme))
-                    .shadow(
-                        color: Color.black.opacity(scheme == .dark ? (isHovered ? 0.28 : 0.16) : (isHovered ? 0.08 : 0.04)),
-                        radius: isHovered ? 6 : 3,
-                        x: 0,
-                        y: isHovered ? 2 : 1
-                    )
+                if glass {
+                    NavigationGlass(shape: Capsule())
+                } else {
+                    Capsule(style: .continuous)
+                        .fill(isHovered ? (scheme == .dark ? Color.white.opacity(0.12) : Color.white) : GitXTheme.cardSurface(scheme: scheme))
+                        .shadow(
+                            color: Color.black.opacity(scheme == .dark ? (isHovered ? 0.28 : 0.16) : (isHovered ? 0.08 : 0.04)),
+                            radius: isHovered ? 6 : 3,
+                            x: 0,
+                            y: isHovered ? 2 : 1
+                        )
+                }
             }
             .overlay {
                 Capsule(style: .continuous)
-                    .strokeBorder(isHovered ? accent.opacity(0.45) : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
+                    .strokeBorder(isHovered ? accent.opacity(0.45) : glass ? .clear : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
             }
             .contentShape(Capsule())
         }
@@ -401,9 +410,10 @@ private struct ActiveRepoTabChip: View {
             }
         }
         .background {
-            if glass {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(isActive ? GlassPalette(scheme: scheme).control : effectiveHovered ? GitXTheme.subtleFill(scheme: scheme) : .clear)
+            if glass && isActive {
+                NavigationGlass(shape: Capsule(), role: .selection)
+            } else if glass && effectiveHovered {
+                Capsule().fill(GitXTheme.subtleFill(scheme: scheme))
             } else if isActive {
                 Capsule(style: .continuous)
                     .fill(GitXTheme.cardSurface(scheme: scheme))

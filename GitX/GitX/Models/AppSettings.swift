@@ -90,8 +90,26 @@ enum InterfaceStyle: String, Codable, Sendable {
     case classic, glass
 }
 
+/// Percentage of the backdrop visible through the navigation surfaces.
+enum GlassTransparency {
+    static let standard = 40
+    static let maximum = 75
+    static let step = 5
+
+    static func normalized(_ value: Int) -> Int {
+        let bounded = min(maximum, max(0, value))
+        return (bounded + step / 2) / step * step
+    }
+
+    static func fraction(_ value: Int, style: InterfaceStyle, reduceTransparency: Bool) -> Double {
+        guard style == .glass, !reduceTransparency else { return 0 }
+        return Double(normalized(value)) / 100
+    }
+}
+
 struct AppSettings: Codable, Equatable, Sendable {
     var interfaceStyle: InterfaceStyle = .glass
+    var glassTransparency: Int
     var themeMode: AppThemeMode = .system
     var aiConfig: AIConfig = AIConfig()
     var showCompactDashboard: Bool = false
@@ -104,6 +122,7 @@ struct AppSettings: Codable, Equatable, Sendable {
 
     init(
         interfaceStyle: InterfaceStyle = .glass,
+        glassTransparency: Int = GlassTransparency.standard,
         themeMode: AppThemeMode = .system,
         aiConfig: AIConfig = AIConfig(),
         showCompactDashboard: Bool = false,
@@ -115,6 +134,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         useChangesTreeView: Bool = false
     ) {
         self.interfaceStyle = interfaceStyle
+        self.glassTransparency = GlassTransparency.normalized(glassTransparency)
         self.themeMode = themeMode
         self.aiConfig = aiConfig
         self.showCompactDashboard = showCompactDashboard
@@ -127,7 +147,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case interfaceStyle, themeMode
+        case interfaceStyle, glassTransparency, themeMode
         case aiConfig
         case showCompactDashboard
         case autoRefreshEnabled
@@ -142,6 +162,8 @@ struct AppSettings: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         // Existing installations predate the style preference.
         interfaceStyle = (try? container.decode(InterfaceStyle.self, forKey: .interfaceStyle)) ?? .classic
+        let transparency = try? container.decode(Int.self, forKey: .glassTransparency)
+        glassTransparency = GlassTransparency.normalized(transparency ?? GlassTransparency.standard)
         self.themeMode = try container.decodeIfPresent(AppThemeMode.self, forKey: .themeMode) ?? .system
         self.aiConfig = try container.decodeIfPresent(AIConfig.self, forKey: .aiConfig) ?? AIConfig()
         self.showCompactDashboard = try container.decodeIfPresent(Bool.self, forKey: .showCompactDashboard) ?? false

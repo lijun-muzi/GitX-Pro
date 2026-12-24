@@ -1,9 +1,41 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import GitX
 
 @MainActor
 struct SlimScrollerTests {
+    @Test func historyViewportTracksTheClipViewAfterResize() async throws {
+        var measured: CGFloat?
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 240),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: SlimScrollView([.horizontal, .vertical],
+            viewportWidth: Binding(get: { measured }, set: { measured = $0 })) {
+            Color.clear.frame(width: 920, height: 950)
+        })
+        host.sizingOptions = []
+        window.contentView = host
+        @MainActor func scrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.compactMap { scrollView(in: $0) }.first
+        }
+        for width: CGFloat in [920, 780, 1000] {
+            window.setContentSize(NSSize(width: width, height: 240))
+            host.layoutSubtreeIfNeeded()
+            let scroll = try #require(scrollView(in: host))
+            let expected = scroll.contentSize.width.rounded(.down)
+            for _ in 0..<20 where measured != expected { await Task.yield() }
+            let viewport = try #require(measured)
+            #expect(viewport == expected)
+            let columns = HistoryColumns(viewport: viewport, lanes: 3, overrides: [:])
+            #expect(columns.scrollWidth == expected)
+            #expect(columns[.date] >= 150)
+        }
+    }
+
     @Test func onlyTheVisibleThicknessChanges() {
         let vertical = NSRect(x: 3, y: 11, width: 11, height: 80)
         let horizontal = NSRect(x: 11, y: 3, width: 80, height: 11)

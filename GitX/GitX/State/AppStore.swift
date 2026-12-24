@@ -43,6 +43,7 @@ final class AppStore {
     var searchText: String = ""
     var activeFilter: RepoFilter = .all
     var settings: AppSettings = AppSettings()
+    private var glassTransparencyPreview: Int?
 
     // Multi-window session management
     let primarySession: WindowSession
@@ -611,8 +612,29 @@ final class AppStore {
 
     func setInterfaceStyle(_ style: InterfaceStyle) {
         guard settings.interfaceStyle != style else { return }
+        finishGlassTransparencyPreview()
         settings.interfaceStyle = style
         persistence.saveSettings(settings)
+    }
+
+    // All windows share the preview. Dragging shouldn't write the settings file
+    // at every tick or restart the file watchers.
+    var glassTransparency: Int { glassTransparencyPreview ?? settings.glassTransparency }
+
+    func setGlassTransparency(_ value: Int, preview: Bool = false) {
+        let percentage = GlassTransparency.normalized(value)
+        if preview {
+            glassTransparencyPreview = percentage
+            return
+        }
+        glassTransparencyPreview = nil
+        guard settings.glassTransparency != percentage else { return }
+        settings.glassTransparency = percentage
+        persistence.saveSettings(settings)
+    }
+
+    func finishGlassTransparencyPreview() {
+        if let glassTransparencyPreview { setGlassTransparency(glassTransparencyPreview) }
     }
 
     func setThemeMode(_ mode: AppThemeMode) {

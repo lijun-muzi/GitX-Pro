@@ -16,7 +16,7 @@ struct GitXApp: App {
                         .environment(store.primarySession)
                         .environment(\.appLanguage, store.settings.language)
                         .environment(\.locale, store.settings.language.locale)
-                        .interfaceStyle(store.settings.interfaceStyle)
+                        .interfaceStyle(store.settings.interfaceStyle, transparency: store.glassTransparency)
                         .preferredColorScheme(store.settings.themeMode.colorScheme)
                 } else {
                     UpgradeStartupView {
@@ -39,7 +39,7 @@ struct GitXApp: App {
                     .environment(store)
                     .environment(\.appLanguage, store.settings.language)
                     .environment(\.locale, store.settings.language.locale)
-                    .interfaceStyle(store.settings.interfaceStyle)
+                    .interfaceStyle(store.settings.interfaceStyle, transparency: store.glassTransparency)
                     .preferredColorScheme(store.settings.themeMode.colorScheme)
                     .frame(minWidth: 900, minHeight: 620)
             }
@@ -54,7 +54,7 @@ struct GitXApp: App {
                     .environment(store)
                     .environment(\.appLanguage, store.settings.language)
                     .environment(\.locale, store.settings.language.locale)
-                    .interfaceStyle(store.settings.interfaceStyle)
+                    .interfaceStyle(store.settings.interfaceStyle, transparency: store.glassTransparency)
                     .preferredColorScheme(store.settings.themeMode.colorScheme)
             }
         }

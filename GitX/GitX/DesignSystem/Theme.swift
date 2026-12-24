@@ -247,6 +247,7 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
     var icon: ((Option) -> String)? = nil
     var fullWidth: Bool = false
     var compact: Bool = false
+    var navigation: Bool = false
 
     @Namespace private var namespace
     @Environment(\.colorScheme) private var scheme
@@ -260,6 +261,7 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
                     isSelected: selection == option,
                     fullWidth: fullWidth,
                     compact: compact,
+                    navigation: navigation && glass,
                     namespace: namespace
                 ) {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
@@ -268,12 +270,12 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
                 }
             }
         }
-        .padding(glass ? 3 : (compact ? 2.5 : 4))
+        .padding(glass ? (navigation ? 0 : 3) : (compact ? 2.5 : 4))
         .background {
-            if glass {
+            if glass && !navigation {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(GlassPalette(scheme: scheme).control)
-            } else {
+            } else if !glass {
                 Capsule(style: .continuous)
                     .fill(scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
                     .overlay {
@@ -292,6 +294,7 @@ private struct GlassSegmentedOptionButton: View {
     let isSelected: Bool
     let fullWidth: Bool
     let compact: Bool
+    let navigation: Bool
     let namespace: Namespace.ID
     let action: () -> Void
 
@@ -301,7 +304,7 @@ private struct GlassSegmentedOptionButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: compact ? 3.5 : 5.5) {
-                if let icon, !glass {
+                if let icon, !glass || (navigation && !compact) {
                     Image(systemName: icon)
                         .font(.system(size: compact ? 9.5 : 11.5, weight: .semibold))
                 }
@@ -309,12 +312,15 @@ private struct GlassSegmentedOptionButton: View {
                     .font(.system(size: glass ? (compact ? 11.5 : 12.5) : (compact ? 10.5 : 12), weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(isSelected ? (scheme == .dark ? Color.white : Color.primary) : (isHovered ? Color.primary.opacity(0.85) : Color.secondary))
+            .foregroundStyle(labelColor)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .padding(.horizontal, compact ? 8 : 12.5)
             .padding(.vertical, compact ? 3.5 : 6.5)
             .background {
-                if glass {
+                if navigation {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(isSelected ? GlassPalette(scheme: scheme).selection : (isHovered ? GitXTheme.subtleFill(scheme: scheme) : .clear))
+                } else if glass {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(isSelected ? GlassPalette(scheme: scheme).surface : (isHovered ? GitXTheme.subtleFill(scheme: scheme) : .clear))
                         .shadow(color: .black.opacity(isSelected ? 0.09 : 0), radius: 2, y: 1)
@@ -333,6 +339,14 @@ private struct GlassSegmentedOptionButton: View {
         .buttonStyle(.plain)
         .actionPointer()
         .onHover { isHovered = $0 }
+    }
+
+    private var labelColor: Color {
+        if navigation {
+            let palette = GlassPalette(scheme: scheme)
+            return isSelected ? palette.accent : isHovered ? .primary : palette.secondary
+        }
+        return isSelected ? (scheme == .dark ? .white : .primary) : (isHovered ? .primary.opacity(0.85) : .secondary)
     }
 }
 
@@ -833,6 +847,7 @@ struct GlassSheetBadgeIcon: View {
 // MARK: - FloatingGlassDock
 
 struct FloatingGlassDock: View {
+    @Environment(\.isGlassUI) private var glass
     @Binding var selection: NavigationDestination
     var onAddRepo: () -> Void
     @Namespace private var dockNamespace
@@ -894,7 +909,13 @@ struct FloatingGlassDock: View {
                 }
             }
             .padding(5)
-            .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+            .background {
+                if glass {
+                    NavigationGlass(shape: Capsule())
+                } else {
+                    Capsule().fill(.ultraThinMaterial)
+                }
+            }
             .overlay {
                 Capsule(style: .continuous)
                     .strokeBorder(scheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.85), lineWidth: 1)
@@ -906,7 +927,13 @@ struct FloatingGlassDock: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(scheme == .dark ? Color(hex: 0x34D399) : Color(hex: 0x1E8E62))
                     .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background {
+                        if glass {
+                            NavigationGlass(shape: Circle())
+                        } else {
+                            Circle().fill(.ultraThinMaterial)
+                        }
+                    }
                     .overlay {
                         Circle()
                             .strokeBorder(scheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.85), lineWidth: 1)
@@ -1048,9 +1075,11 @@ struct RepoAvatarBadge: View {
                     y: showShadow ? 2 : 0
                 )
         } else if glass {
-            Image(systemName: "folder")
-                .font(.system(size: min(22, size * 0.78), weight: .medium))
+            Image(systemName: size <= 18 ? "folder" : "folder.fill")
+                .font(.system(size: min(26, size * 0.84), weight: .medium))
                 .symbolRenderingMode(.monochrome)
+                .foregroundStyle(size <= 18 ? AnyShapeStyle(.primary) : AnyShapeStyle(GitXTheme.accentGradient(for: accentIndex)))
+                .shadow(color: .black.opacity(showShadow ? 0.09 : 0), radius: 1, y: 1)
                 .frame(width: size, height: size)
         } else {
             ZStack {

@@ -119,7 +119,7 @@ struct HistoryColumns {
         let graph = max(64, min(drawingWidth, max(134, viewport / 3).rounded()))
         let hash: CGFloat = compact ? 80 : 94
         let author: CGFloat = compact ? 94 : 126
-        let date: CGFloat = 148
+        let date: CGFloat = 154
         // Compute the flexible default before applying overrides so moving a
         // divider extends the table instead of taking space from its neighbour.
         let reserved = min(graph, Column.graph.clamped(overrides[Column.graph.rawValue] ?? graph))

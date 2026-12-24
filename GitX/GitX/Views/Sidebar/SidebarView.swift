@@ -24,7 +24,7 @@ struct SidebarView: View {
     @State private var sidebarRemoveTarget: SidebarRemoveWorktreeTarget?
 
     var body: some View {
-        let inset: CGFloat = glass ? 7 : 0
+        let inset: CGFloat = glass ? 8 : 0
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text("GitX-Pro")
@@ -85,11 +85,11 @@ struct SidebarView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(GitXTheme.cardSurface(scheme: scheme))
+                RoundedRectangle(cornerRadius: glass ? 16 : 11, style: .continuous)
+                    .fill(glass ? Color.primary.opacity(0.06) : GitXTheme.cardSurface(scheme: scheme))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: glass ? 16 : 11, style: .continuous)
+                            .strokeBorder(glass ? Color.white.opacity(0.35) : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
                     }
                     .shadow(color: Color.black.opacity(scheme == .dark ? 0.16 : 0.03), radius: 5, x: 0, y: 2)
             }
@@ -333,9 +333,10 @@ struct SidebarView: View {
                         Text(lang.t("添加", "Add"))
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
+                            .fixedSize()
                     }
                     .foregroundStyle(scheme == .dark ? Color(hex: 0x93C5FD) : Color(hex: 0x1D4ED8))
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, glass ? 8 : 10)
                     .frame(height: 28)
                     .background {
                         Capsule(style: .continuous)
@@ -372,12 +373,12 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .help(lang.t("刷新所有仓库状态 (⌘R)", "Refresh All Repositories (⌘R)"))
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, glass ? 8 : 12)
             .padding(.vertical, 10)
         }
         .background {
             if glass {
-                NavigationGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), sidebar: true)
+                NavigationGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous), role: .sidebar)
             } else {
                 GitXTheme.sidebarBackground(scheme: scheme).ignoresSafeArea()
             }
@@ -444,16 +445,24 @@ struct SidebarView: View {
         return Button(action: action) {
             if glass {
                 HStack(spacing: 9) {
-                    Image(systemName: icon).frame(width: 18)
+                    Image(systemName: icon).frame(width: 18).foregroundStyle(palette.accent)
                     Text(title)
                     Spacer()
-                    if let badge { Text(badge).monospacedDigit().font(.callout) }
+                    if let badge {
+                        Text(badge).monospacedDigit().font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.065), in: Capsule())
+                    }
                 }
                 .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? palette.accent : Color.primary)
                 .padding(.horizontal, 9)
                 .frame(height: 33)
-                .background(isSelected ? palette.selection : .clear, in: RoundedRectangle(cornerRadius: 9))
+                .background {
+                    if isSelected {
+                        NavigationGlass(shape: RoundedRectangle(cornerRadius: 12, style: .continuous), role: .selection)
+                    }
+                }
                 .contentShape(Rectangle())
             } else {
                 classicNavigationLabel(title, icon: icon, tint: tint, badge: badge, isSelected: isSelected)
@@ -547,7 +556,7 @@ struct SidebarView: View {
         return VStack(alignment: .leading, spacing: 2) {
             SidebarHoverableRow(isSelected: isSelected, accentColor: accent) {
                 HStack(spacing: 9) {
-                    RepoAvatarBadge(name: repo.name, accentIndex: repo.accentIndex, size: glass ? 19 : 26, cornerRadius: 7, imagePath: store.iconPath(for: repo))
+                    RepoAvatarBadge(name: repo.name, accentIndex: repo.accentIndex, size: glass ? 25 : 26, cornerRadius: 7, imagePath: store.iconPath(for: repo))
                         .foregroundStyle(glass && isSelected ? accent : Color.secondary)
 
                     VStack(alignment: .leading, spacing: 1.5) {
@@ -991,8 +1000,7 @@ private struct SidebarHoverableRow<Content: View>: View {
         content
             .background {
                 if glass && isSelected {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(GlassPalette(scheme: scheme).selection)
+                    NavigationGlass(shape: RoundedRectangle(cornerRadius: 13, style: .continuous), role: .selection)
                 } else if isSelected {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(GitXTheme.cardSurface(scheme: scheme))

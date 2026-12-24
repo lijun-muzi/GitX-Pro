@@ -38,30 +38,59 @@ final class SlimScroller: NSScroller {
 
 struct SlimScrollView<Content: View>: View {
     let axes: Axis.Set
+    let viewportWidth: Binding<CGFloat?>?
     let content: Content
 
-    init(_ axes: Axis.Set = .vertical, @ViewBuilder content: () -> Content) {
+    init(_ axes: Axis.Set = .vertical, viewportWidth: Binding<CGFloat?>? = nil, @ViewBuilder content: () -> Content) {
         self.axes = axes
+        self.viewportWidth = viewportWidth
         self.content = content()
     }
 
     var body: some View {
         ScrollView(axes) {
-            content.background { ScrollerInstaller().allowsHitTesting(false) }
+            content.background { ScrollerInstaller(viewportWidth: viewportWidth).allowsHitTesting(false) }
         }
     }
 }
 
 private struct ScrollerInstaller: NSViewRepresentable {
+    let viewportWidth: Binding<CGFloat?>?
+
     final class Anchor: NSView {
+        var viewportWidth: Binding<CGFloat?>?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if window != nil, let scroll = enclosingScrollView {
-                SlimScroller.install(in: scroll)
+            NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
+            guard window != nil, let scroll = enclosingScrollView else { return }
+            SlimScroller.install(in: scroll)
+            guard viewportWidth != nil else { return }
+            // SwiftUI's container width can include a non-overlay scroller.
+            // Observe the actual clip view, including changes to scrollbar style.
+            let clip = scroll.contentView
+            clip.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(updateWidth),
+                name: NSView.frameDidChangeNotification, object: clip)
+            updateWidth()
+        }
+
+        @objc private func updateWidth() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, window != nil, let viewportWidth,
+                      let width = enclosingScrollView?.contentSize.width.rounded(.down),
+                      width > 0, width != viewportWidth.wrappedValue else { return }
+                viewportWidth.wrappedValue = width
             }
         }
     }
 
-    func makeNSView(context: Context) -> Anchor { Anchor() }
-    func updateNSView(_ nsView: Anchor, context: Context) {}
+    func makeNSView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        anchor.viewportWidth = viewportWidth
+        return anchor
+    }
+    func updateNSView(_ nsView: Anchor, context: Context) {
+        nsView.viewportWidth = viewportWidth
+    }
 }

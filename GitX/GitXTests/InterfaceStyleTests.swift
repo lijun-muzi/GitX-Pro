@@ -6,6 +6,77 @@ import Testing
 
 @MainActor
 struct InterfaceStyleTests {
+    @Test func transparencyMigratesWithoutResettingOtherPreferences() throws {
+        for (input, expected) in [("", 40), (",\"glassTransparency\":\"invalid\"", 40),
+                                  (",\"glassTransparency\":-20", 0), (",\"glassTransparency\":105", 75),
+                                  (",\"glassTransparency\":63", 65)] {
+            let data = Data("""
+            {"interfaceStyle":"glass","themeMode":"dark","language":"en","autoRefreshEnabled":false\(input)}
+            """.utf8)
+            let settings = try JSONDecoder().decode(AppSettings.self, from: data)
+            #expect(settings.glassTransparency == expected)
+            #expect(settings.interfaceStyle == .glass)
+            #expect(settings.themeMode == .dark)
+            #expect(settings.language == .en)
+            #expect(!settings.autoRefreshEnabled)
+        }
+    }
+
+    @Test func glassTransparencyPreviewsAcrossWindowsAndSavesOnRelease() async throws {
+        try await withDemo { persistence, alpha, _ in
+            let store = AppStore(persistence: persistence)
+            store.settings.autoCheckUpdates = false
+            store.settings.autoRefreshEnabled = false
+            store.repositories = [alpha]
+            store.openRepository(alpha.id)
+            let otherID = store.openNewWindow(with: alpha.id)
+            let other = try #require(store.session(for: otherID))
+            let workspace = store.workspaceModel(for: alpha)
+            workspace.commitSummary = "Demo draft"
+            store.setGlassTransparency(20)
+            for value in [25, 40, 55, 75] {
+                store.setGlassTransparency(value, preview: true)
+                #expect(store.glassTransparency == value)
+                #expect(persistence.loadSettings().glassTransparency == 20)
+            }
+            store.finishGlassTransparencyPreview()
+            #expect(persistence.loadSettings().glassTransparency == 75)
+            store.setInterfaceStyle(.classic)
+            store.setThemeMode(.dark)
+            store.setInterfaceStyle(.glass)
+            #expect(AppStore(persistence: persistence).glassTransparency == 75)
+            #expect(store.primarySession.openTabRepoIds == [alpha.id])
+            #expect(other.selectedDestination == .repository(alpha.id))
+            #expect(store.workspaceModel(for: alpha) === workspace)
+            #expect(workspace.commitSummary == "Demo draft")
+            store.setGlassTransparency(0)
+            #expect(persistence.loadSettings().glassTransparency == 0)
+            store.setGlassTransparency(GlassTransparency.standard)
+            #expect(persistence.loadSettings().glassTransparency == 40)
+        }
+    }
+
+    @Test func classicAndReduceTransparencyAlwaysUseSolidSurfaces() {
+        for value in [0, 20, 40, 65, 75] {
+            #expect(GlassTransparency.fraction(value, style: .glass, reduceTransparency: false) == Double(value) / 100)
+            #expect(GlassTransparency.fraction(value, style: .classic, reduceTransparency: false) == 0)
+            #expect(GlassTransparency.fraction(value, style: .glass, reduceTransparency: true) == 0)
+        }
+    }
+
+    @Test func switchingStyleDuringPreviewKeepsTheLastVisibleValue() async throws {
+        try await withDemo { persistence, _, _ in
+            let store = AppStore(persistence: persistence)
+            store.setGlassTransparency(65, preview: true)
+            store.setInterfaceStyle(.classic)
+            let restarted = AppStore(persistence: persistence)
+            #expect(restarted.settings.interfaceStyle == .classic)
+            #expect(restarted.glassTransparency == 65)
+            restarted.setInterfaceStyle(.glass)
+            #expect(restarted.glassTransparency == 65)
+        }
+    }
+
     @Test func freshInstallUsesGlassAndRestoresEitherChoice() async throws {
         try await withDemo { persistence, repo, _ in
             #expect(AppSettings().interfaceStyle == .glass)
