@@ -477,7 +477,7 @@ struct BranchWorkflowTests {
                 let result = try await page(query)
                 #expect(result.commits == [log[1]])
             }
-            for query in [HistorySearch(ref: "main"), .init(author: "Tester"), .init(author: "@EXAMPLE.com")] {
+            for query in [HistorySearch(ref: "main"), .init(author: "Tester"), .init(email: " @EXAMPLE.com ")] {
                 let result = try await page(query)
                 #expect(result.commits.first == log[0])
             }
@@ -493,6 +493,31 @@ struct BranchWorkflowTests {
         }
     }
 
+    @Test func historyFiltersNamesAndEmailsIndependentlyAcrossPages() async throws {
+        try await withRepository { path in
+            for (author, subject) in [("Morgan <shared@example.org>", "first"),
+                                      ("Morgan <other@example.org>", "same name"),
+                                      ("Riley <shared@example.org>", "same email"),
+                                      ("Morgan <shared@example.org>", "last")] {
+                try await GitRunner.shared.run(args: ["commit", "--allow-empty", "--author", author, "-m", subject], in: path)
+            }
+            func page(_ query: HistorySearch, limit: Int = 10, offset: Int = 0) async throws -> GitService.HistoryPage {
+                try await GitService.historyPage(at: path, allBranches: true, includeRemotes: true,
+                                                 topoOrder: true, search: query, limit: limit, offset: offset)
+            }
+            let byName = try await page(.init(author: " mORG "))
+            let byEmail = try await page(.init(email: " SHARED@ "))
+            #expect(byName.commits.map(\.subject) == ["last", "same name", "first"])
+            #expect(byEmail.commits.map(\.subject) == ["last", "same email", "first"])
+            let both = HistorySearch(author: "morgan", email: "shared@")
+            let first = try await page(both, limit: 1)
+            let second = try await page(both, limit: 1, offset: try #require(first.nextOffset))
+            #expect(first.commits.map(\.subject) == ["last"])
+            #expect(second.commits.map(\.subject) == ["first"])
+            #expect(second.nextOffset == nil)
+        }
+    }
+
     @Test func historyUsesIndependentFieldsAndRequiresAllConditions() {
         let commit = GitCommit(hash: "1abc239be9", shortHash: "1abc239", parents: [],
                                authorName: "李俊", authorEmail: "dev@example.org",
@@ -503,13 +528,19 @@ struct BranchWorkflowTests {
             #expect(!HistorySearch(message: term).matches(commit))
         }
         #expect(HistorySearch(message: "CURRENCY").matches(commit))
-        #expect(HistorySearch(author: "@EXAMPLE").matches(commit))
+        #expect(!HistorySearch(email: "@EXAMPLE").normalized.isEmpty)
+        #expect(HistorySearch(email: "@EXAMPLE").matches(commit))
+        #expect(!HistorySearch(author: "@EXAMPLE").matches(commit))
+        #expect(!HistorySearch(email: "李俊").matches(commit))
         #expect(!HistorySearch(author: "支付").matches(commit))
         #expect(!HistorySearch(hash: "李俊").matches(commit))
         #expect(!HistorySearch(ref: "计划").matches(commit))
-        var query = HistorySearch(message: " 支付计划改动 ", author: " 李俊 ", hash: " 1ABC239 ", ref: " topic ",
-                                  dates: .recent(1, today: commit.authorDate))
+        var query = HistorySearch(message: " 支付计划改动 ", author: " 李俊 ", email: " DEV@EXAMPLE ",
+                                  hash: " 1ABC239 ", ref: " topic ", dates: .recent(1, today: commit.authorDate))
         #expect(query.normalized.matches(commit))
+        query.email = "other"
+        #expect(!query.normalized.matches(commit))
+        query.email = "dev"
         query.author = "李四"
         #expect(!query.normalized.matches(commit))
         query.author = ""
@@ -518,7 +549,7 @@ struct BranchWorkflowTests {
         query.hash = ""
         query.ref = "missing"
         #expect(!query.normalized.matches(commit))
-        #expect(HistorySearch(message: " ", author: "\n", hash: " ", ref: "\t").normalized.isEmpty)
+        #expect(HistorySearch(message: " ", author: "\n", email: " \t ", hash: " ", ref: "\t").normalized.isEmpty)
     }
 
     @Test func historyAlwaysShowsLocalCalendarTimeToTheSecond() throws {
@@ -615,6 +646,30 @@ struct BranchWorkflowTests {
         let sparse = HistoryColumns(viewport: 900, lanes: 3, overrides: [:])
         #expect(sparse.graphOverflow == 0)
         #expect(sparse.scrollWidth == 900)
+    }
+
+    @Test func historyEmailFollowsAuthorAndRespectsSavedColumnWidths() {
+        #expect(HistoryColumns.Column.allCases == [.graph, .description, .commit, .author, .email, .date])
+        let legacy: [String: CGFloat] = ["author": 116, "date": 168]
+        let restored = HistoryColumns(viewport: 960, lanes: 3, overrides: legacy)
+        #expect(restored[.author] == 116)
+        #expect(restored[.email] == 180)
+        #expect(restored[.date] == 168)
+        let compact = HistoryColumns(viewport: 820, lanes: 8, overrides: [:])
+        #expect(compact[.email] >= 120)
+        #expect(compact[.description] >= 220)
+        #expect(compact.total == 820)
+        let narrow = HistoryColumns(viewport: 544, lanes: 3, overrides: [:])
+        #expect(narrow.total - narrow[.date] <= 544)
+        #expect(narrow.scrollWidth == narrow.total)
+        for width in 632...1000 {
+            let columns = HistoryColumns(viewport: CGFloat(width), lanes: 3, overrides: [:])
+            #expect(columns.total == CGFloat(width))
+            #expect(columns[.date] == 154)
+        }
+        let dense = HistoryColumns(viewport: 820, lanes: 40, overrides: [:])
+        #expect(dense.total == 820)
+        #expect(dense.graphOverflow > 0)
     }
 
     @Test func resizingExtendsTableWithoutTakingWidthFromOtherColumns() {

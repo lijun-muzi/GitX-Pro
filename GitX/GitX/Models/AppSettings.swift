@@ -29,6 +29,19 @@ enum AppThemeMode: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 }
 
+enum AppBackgroundStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case standard, softGradient
+
+    var id: String { rawValue }
+
+    func label(in lang: AppLanguage) -> String {
+        switch self {
+        case .standard: return lang.t("默认", "Default")
+        case .softGradient: return lang.t("柔和渐变", "Soft Gradient")
+        }
+    }
+}
+
 enum AIProviderPreset: String, CaseIterable, Codable, Identifiable, Sendable {
     case ollama = "ollama"
     case openai = "openai"
@@ -111,6 +124,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var interfaceStyle: InterfaceStyle = .glass
     var glassTransparency: Int
     var themeMode: AppThemeMode = .system
+    var backgroundStyle: AppBackgroundStyle = .standard
     var aiConfig: AIConfig = AIConfig()
     var showCompactDashboard: Bool = false
     var autoRefreshEnabled: Bool = true
@@ -124,6 +138,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         interfaceStyle: InterfaceStyle = .glass,
         glassTransparency: Int = GlassTransparency.standard,
         themeMode: AppThemeMode = .system,
+        backgroundStyle: AppBackgroundStyle = .standard,
         aiConfig: AIConfig = AIConfig(),
         showCompactDashboard: Bool = false,
         autoRefreshEnabled: Bool = true,
@@ -136,6 +151,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         self.interfaceStyle = interfaceStyle
         self.glassTransparency = GlassTransparency.normalized(glassTransparency)
         self.themeMode = themeMode
+        self.backgroundStyle = backgroundStyle
         self.aiConfig = aiConfig
         self.showCompactDashboard = showCompactDashboard
         self.autoRefreshEnabled = autoRefreshEnabled
@@ -147,7 +163,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case interfaceStyle, glassTransparency, themeMode
+        case interfaceStyle, glassTransparency, themeMode, backgroundStyle
         case aiConfig
         case showCompactDashboard
         case autoRefreshEnabled
@@ -165,6 +181,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         let transparency = try? container.decode(Int.self, forKey: .glassTransparency)
         glassTransparency = GlassTransparency.normalized(transparency ?? GlassTransparency.standard)
         self.themeMode = try container.decodeIfPresent(AppThemeMode.self, forKey: .themeMode) ?? .system
+        backgroundStyle = (try? container.decode(AppBackgroundStyle.self, forKey: .backgroundStyle)) ?? .standard
         self.aiConfig = try container.decodeIfPresent(AIConfig.self, forKey: .aiConfig) ?? AIConfig()
         self.showCompactDashboard = try container.decodeIfPresent(Bool.self, forKey: .showCompactDashboard) ?? false
         self.autoRefreshEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoRefreshEnabled) ?? true

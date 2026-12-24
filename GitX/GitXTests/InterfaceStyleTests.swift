@@ -45,6 +45,38 @@ struct InterfaceStyleTests {
         }
     }
 
+    @Test func missingOrUnknownBackgroundKeepsTheDefaultAndOtherPreferences() throws {
+        #expect(AppSettings().backgroundStyle == .standard)
+        for field in ["", ",\"backgroundStyle\":\"unknown\""] {
+            let data = Data("""
+            {"interfaceStyle":"glass","themeMode":"dark","glassTransparency":65\(field)}
+            """.utf8)
+            let settings = try JSONDecoder().decode(AppSettings.self, from: data)
+            #expect(settings.backgroundStyle == .standard)
+            #expect(settings.interfaceStyle == .glass)
+            #expect(settings.themeMode == .dark)
+            #expect(settings.glassTransparency == 65)
+        }
+    }
+
+    @Test func backgroundChoicePersistsIndependentlyOfAppearanceAndTransparency() async throws {
+        try await withDemo { persistence, _, _ in
+            let store = AppStore(persistence: persistence)
+            store.setGlassTransparency(65)
+            store.setBackgroundStyle(.softGradient)
+            store.setThemeMode(.dark)
+            store.setInterfaceStyle(.classic)
+            let restored = AppStore(persistence: persistence)
+            #expect(restored.settings.backgroundStyle == .softGradient)
+            restored.setBackgroundStyle(.standard)
+            let settings = persistence.loadSettings()
+            #expect(settings.backgroundStyle == .standard)
+            #expect(settings.themeMode == .dark)
+            #expect(settings.interfaceStyle == .classic)
+            #expect(settings.glassTransparency == 65)
+        }
+    }
+
     @Test func glassTransparencyPreviewsAcrossWindowsAndSavesOnRelease() async throws {
         try await withDemo { persistence, alpha, _ in
             let store = AppStore(persistence: persistence)

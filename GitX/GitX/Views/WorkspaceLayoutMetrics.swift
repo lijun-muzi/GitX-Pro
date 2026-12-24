@@ -69,7 +69,7 @@ enum WorkspaceLayoutMetrics {
 
 struct HistoryColumns {
     enum Column: String, CaseIterable {
-        case graph, description, commit, author, date
+        case graph, description, commit, author, email, date
 
         func clamped(_ width: CGFloat) -> CGFloat {
             let bounds: ClosedRange<CGFloat>
@@ -78,6 +78,7 @@ struct HistoryColumns {
             case .description: bounds = 180...4096
             case .commit: bounds = 64...340
             case .author: bounds = 68...720
+            case .email: bounds = 96...720
             case .date: bounds = 144...280
             }
             return min(bounds.upperBound, max(bounds.lowerBound, width.rounded()))
@@ -112,20 +113,32 @@ struct HistoryColumns {
     }
 
     init(viewport: CGFloat, lanes: Int, overrides: [String: CGFloat]) {
-        let compact = viewport < 650
         let gaps = CGFloat(max(1, lanes - 1))
         let drawingWidth = Self.graphInsets + gaps * Self.minimumSpacing
-        // Keep the commit message in view even for hundreds of parallel branches.
-        let graph = max(64, min(drawingWidth, max(134, viewport / 3).rounded()))
-        let hash: CGFloat = compact ? 80 : 94
-        let author: CGFloat = compact ? 94 : 126
+        let preferredHash: CGFloat = 94
         let date: CGFloat = 154
+        let minimumAuthor: CGFloat = 70
+        let preferredEmail: CGFloat = 120
+        let preferredMessage: CGFloat = 220
+        let minimumMessage = Column.description.clamped(0)
+        // Pan dense graphs before pushing the identity and timestamp off screen.
+        let textWidth = preferredHash + date + minimumAuthor + preferredEmail + preferredMessage
+        let graphLimit = max(134, min(viewport / 3, viewport - textWidth).rounded())
+        let graph = max(64, min(drawingWidth, graphLimit))
         // Compute the flexible default before applying overrides so moving a
         // divider extends the table instead of taking space from its neighbour.
         let reserved = min(graph, Column.graph.clamped(overrides[Column.graph.rawValue] ?? graph))
-        let description = max(220, viewport - reserved - hash - author - date)
+        // At narrow widths shorten the hash before squeezing the address.
+        let budget = viewport - reserved - date
+        let hash = min(preferredHash, max(68, budget - minimumMessage - minimumAuthor - preferredEmail))
+        let available = budget - hash
+        let extra = max(0, available - preferredMessage - minimumAuthor - preferredEmail)
+        let author = min(110, minimumAuthor + (extra * 0.4).rounded())
+        let targetEmail = max(preferredEmail, available - preferredMessage - author)
+        let email = Column.email.clamped(min(180, targetEmail, available - minimumMessage - author))
+        let description = max(minimumMessage, available - author - email)
         let defaults: [Column: CGFloat] = [.graph: graph, .description: description, .commit: hash,
-                                          .author: author, .date: date]
+                                          .author: author, .email: email, .date: date]
         widths = Dictionary(uniqueKeysWithValues: defaults.map { column, width in
             (column, column.clamped(overrides[column.rawValue] ?? width))
         })

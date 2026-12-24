@@ -11,6 +11,7 @@ struct HistorySearchField: View {
         let filter = search.normalized
         var labels: [String] = []
         if !filter.author.isEmpty { labels.append(lang.t("提交人", "Author") + " · " + filter.author) }
+        if !filter.email.isEmpty { labels.append(lang.t("邮箱", "Email") + " · " + filter.email) }
         if !filter.hash.isEmpty { labels.append(lang.t("提交", "Commit") + " · " + filter.hash) }
         if !filter.ref.isEmpty { labels.append(lang.t("分支或标签", "Branch or tag") + " · " + filter.ref) }
         if let dates = filter.dates {
@@ -75,7 +76,8 @@ struct HistorySearchOptions: View {
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
                 field(lang.t("描述", "Description"), lang.t("提交标题或正文", "Subject or body"), $search.message)
-                field(lang.t("提交人", "Author"), lang.t("姓名或邮箱", "Name or email"), $search.author)
+                field(lang.t("提交人", "Author"), lang.t("作者姓名", "Author name"), $search.author)
+                field(lang.t("邮箱", "Email"), lang.t("邮箱地址或域名", "Email address or domain"), $search.email)
                 field(lang.t("提交", "Commit"), lang.t("完整或短哈希", "Full or short SHA"), $search.hash)
                 field(lang.t("分支或标签", "Branch or tag"), lang.t("分支名或标签名", "Branch or tag name"), $search.ref)
             }

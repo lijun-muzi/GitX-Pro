@@ -20,11 +20,7 @@ struct MainView: View {
         let isGlobal = session.selectedDestination == .dashboard || session.selectedDestination == .globalStats
 
         ZStack {
-            if glass {
-                GlassWindowBackground()
-            } else {
-                AmbientCanvasBackground(accentIndex: activeAccentIndex)
-            }
+            AppWindowBackground(style: store.settings.backgroundStyle, accentIndex: activeAccentIndex)
 
             GeometryReader { windowGeo in
                 let totalWidth = max(1, windowGeo.size.width)

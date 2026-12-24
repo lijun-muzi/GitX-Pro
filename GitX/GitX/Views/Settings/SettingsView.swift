@@ -44,11 +44,7 @@ struct SettingsView: View {
 
     var body: some View {
         ZStack {
-            if glass {
-                GlassWindowBackground()
-            } else {
-                AmbientCanvasBackground(accentIndex: accentIndex)
-            }
+            AppWindowBackground(style: store.settings.backgroundStyle, accentIndex: accentIndex)
 
             VStack(spacing: 0) {
                 // Custom Header Bar aligned cleanly beside macOS traffic lights
@@ -186,6 +182,30 @@ struct SettingsView: View {
                         ),
                         label: { $0.label(in: lang) },
                         icon: { themeIcon(for: $0) }
+                    )
+                    .fixedSize()
+                }
+
+                cardDivider
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(lang.t("应用底色", "App Background"))
+                            .font(.system(size: 13, weight: .medium))
+                        Text(lang.t("更改窗口底色，代码区保持实底", "Change the window background and keep code areas solid"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    GlassPillSegmentedControl(
+                        options: AppBackgroundStyle.allCases,
+                        selection: Binding(
+                            get: { store.settings.backgroundStyle },
+                            set: { store.setBackgroundStyle($0) }
+                        ),
+                        label: { $0.label(in: lang) }
                     )
                     .fixedSize()
                 }

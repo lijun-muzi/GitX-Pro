@@ -149,6 +149,7 @@ struct HistoryView: View {
 
     private func historyTable(_ columns: HistoryColumns) -> some View {
         let pan = min(graphPan, columns.graphOverflow)
+        let overflows = columns.total > (viewportWidth ?? .infinity)
         return SlimScrollView([.horizontal, .vertical], viewportWidth: $viewportWidth) {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
@@ -186,6 +187,8 @@ struct HistoryView: View {
             .frame(width: columns.scrollWidth, alignment: .leading)
         }
         .scrollPosition($tablePosition)
+        .scrollIndicatorsFlash(onAppear: overflows)
+        .scrollIndicatorsFlash(trigger: overflows)
         .onScrollGeometryChange(for: CGPoint.self) { geometry in
             columns.graphOverflow > 0 ? geometry.contentOffset : .zero
         } action: { _, value in
@@ -246,7 +249,8 @@ struct HistoryView: View {
         case .graph, .description: return .graph
         case .commit: return .description
         case .author: return .commit
-        case .date: return .author
+        case .email: return .author
+        case .date: return .email
         }
     }
 
@@ -256,6 +260,7 @@ struct HistoryView: View {
         case .description: return lang.t("描述与分支", "Description & Refs")
         case .commit: return lang.t("提交", "Commit")
         case .author: return lang.t("作者", "Author")
+        case .email: return lang.t("邮箱", "Email")
         case .date: return lang.t("时间", "Date")
         }
     }
@@ -417,6 +422,8 @@ struct HistoryView: View {
                 .padding(.horizontal, 9)
                 .frame(width: columns[.author], alignment: .leading)
 
+            emailCell(row.commit.authorEmail, columns: columns)
+
             Text(DateDisplay.historyString(from: row.commit.authorDate))
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.secondary)
@@ -515,6 +522,17 @@ struct HistoryView: View {
         }
     }
 
+    private func emailCell(_ address: String, columns: HistoryColumns) -> some View {
+        Text(verbatim: address.isEmpty ? "—" : address)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 9)
+            .frame(width: columns[.email], alignment: .leading)
+            .help(address)
+    }
+
     private func uncommittedTopRow(_ columns: HistoryColumns, pan: CGFloat) -> some View {
         let isSelected = model.isSelectingUncommittedInHistory
         let stagedCount = model.stagedFiles.count
@@ -538,39 +556,44 @@ struct HistoryView: View {
             .clipped()
             .padding(.horizontal, HistoryColumns.graphPadding)
 
-            HStack(spacing: 6) {
-                StatusBadgePill(text: lang.t("工作区", "Workspace"), icon: "pencil.line", tint: glass ? Color(hex: scheme == .dark ? 0xFFD688 : 0x905711) : Color(hex: 0xF06A4E), filled: !glass)
-                Text(lang.t("未提交改动", "Uncommitted Changes"))
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.primary)
-                if model.changesViewMode == .changelists {
-                    if model.modifiedChangesCount > 0 {
-                        StatusBadgePill(
-                            text: lang.t("更改 \(model.modifiedChangesCount)", "Modified \(model.modifiedChangesCount)"),
-                            tint: GitXTheme.changeKindColor(.modified, scheme: scheme)
-                        )
-                    }
-                    if model.addedChangesCount > 0 {
-                        StatusBadgePill(
-                            text: lang.t("新增 \(model.addedChangesCount)", "Added \(model.addedChangesCount)"),
-                            tint: GitXTheme.changeKindColor(.untracked, scheme: scheme)
-                        )
-                    }
-                    if model.deletedChangesCount > 0 {
-                        StatusBadgePill(
-                            text: lang.t("删除 \(model.deletedChangesCount)", "Deleted \(model.deletedChangesCount)"),
-                            tint: GitXTheme.changeKindColor(.deleted, scheme: scheme)
-                        )
-                    }
-                } else {
-                    if stagedCount > 0 {
-                        StatusBadgePill(text: lang.t("已暂存 \(stagedCount)", "Staged \(stagedCount)"), tint: Color(hex: 0x10B981))
-                    }
-                    if unstagedCount > 0 {
-                        StatusBadgePill(text: lang.t("未暂存 \(unstagedCount)", "Unstaged \(unstagedCount)"), tint: Color(hex: 0xF59E0B))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    StatusBadgePill(text: lang.t("工作区", "Workspace"), icon: "pencil.line", tint: glass ? Color(hex: scheme == .dark ? 0xFFD688 : 0x905711) : Color(hex: 0xF06A4E), filled: !glass)
+                    Text(lang.t("未提交改动", "Uncommitted Changes"))
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.primary)
+                    if model.changesViewMode == .changelists {
+                        if model.modifiedChangesCount > 0 {
+                            StatusBadgePill(
+                                text: lang.t("更改 \(model.modifiedChangesCount)", "Modified \(model.modifiedChangesCount)"),
+                                tint: GitXTheme.changeKindColor(.modified, scheme: scheme)
+                            )
+                        }
+                        if model.addedChangesCount > 0 {
+                            StatusBadgePill(
+                                text: lang.t("新增 \(model.addedChangesCount)", "Added \(model.addedChangesCount)"),
+                                tint: GitXTheme.changeKindColor(.untracked, scheme: scheme)
+                            )
+                        }
+                        if model.deletedChangesCount > 0 {
+                            StatusBadgePill(
+                                text: lang.t("删除 \(model.deletedChangesCount)", "Deleted \(model.deletedChangesCount)"),
+                                tint: GitXTheme.changeKindColor(.deleted, scheme: scheme)
+                            )
+                        }
+                    } else {
+                        if stagedCount > 0 {
+                            StatusBadgePill(text: lang.t("已暂存 \(stagedCount)", "Staged \(stagedCount)"), tint: Color(hex: 0x10B981))
+                        }
+                        if unstagedCount > 0 {
+                            StatusBadgePill(text: lang.t("未暂存 \(unstagedCount)", "Unstaged \(unstagedCount)"), tint: Color(hex: 0xF59E0B))
+                        }
                     }
                 }
-                Spacer(minLength: 8)
+                .fixedSize(horizontal: true, vertical: false)
+                Text(lang.t("未提交改动 (\(model.changes.count))", "Uncommitted Changes (\(model.changes.count))"))
+                    .font(.system(size: 12, weight: .bold))
+                    .lineLimit(1)
             }
             .padding(.horizontal, 9)
             .frame(width: columns[.description], height: rowHeight + 2, alignment: .leading)
@@ -588,6 +611,8 @@ struct HistoryView: View {
                 .lineLimit(1)
                 .padding(.horizontal, 9)
                 .frame(width: columns[.author], alignment: .leading)
+
+            emailCell("", columns: columns)
 
             Text(lang.t("实时", "Live"))
                 .font(.system(size: 11, weight: .medium))

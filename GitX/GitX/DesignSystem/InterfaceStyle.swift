@@ -96,14 +96,35 @@ private struct WindowMaterial: NSViewRepresentable {
     func updateNSView(_ view: Backdrop, context: Context) {}
 }
 
-struct GlassWindowBackground: View {
+struct AppWindowBackground: View {
+    let style: AppBackgroundStyle
+    let accentIndex: Int
+    @Environment(\.isGlassUI) private var glass
     @Environment(\.colorScheme) private var scheme
     @Environment(\.navigationTransparency) private var amount
 
     var body: some View {
         ZStack {
-            if amount > 0 { WindowMaterial() }
-            GlassPalette(scheme: scheme).canvas.opacity(1 - amount)
+            if glass && amount > 0 { WindowMaterial() }
+            switch style {
+            case .standard:
+                if glass {
+                    GlassPalette(scheme: scheme).canvas.opacity(1 - amount)
+                } else {
+                    AmbientCanvasBackground(accentIndex: accentIndex)
+                }
+            case .softGradient:
+                let defaultOpacity = 1 - Double(GlassTransparency.standard) / 100
+                LinearGradient(
+                    colors: scheme == .dark
+                        ? [Color(hex: 0x252A32), Color(hex: 0x242529), Color(hex: 0x30282E)]
+                        : [Color(hex: 0xEAF2FA), Color(hex: 0xF8F9FB), Color(hex: 0xF7EDF2)],
+                    startPoint: .topLeading, endPoint: UnitPoint(x: 1, y: 0.4)
+                )
+                // Preserve the subtle tint as more of the neutral material shows through.
+                .saturation(max(1, defaultOpacity / (1 - amount)))
+                .opacity(1 - amount)
+            }
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)

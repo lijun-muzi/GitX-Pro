@@ -25,6 +25,7 @@ struct SidebarView: View {
 
     var body: some View {
         let inset: CGFloat = glass ? 7 : 0
+        let panel = RoundedRectangle(cornerRadius: 18, style: .continuous)
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text("GitX-Pro")
@@ -380,12 +381,28 @@ struct SidebarView: View {
         }
         .background {
             if glass {
-                NavigationGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), role: .sidebar)
+                NavigationGlass(shape: panel, role: .sidebar)
             } else {
                 GitXTheme.sidebarBackground(scheme: scheme).ignoresSafeArea()
             }
         }
         .padding(inset)
+        .overlay {
+            if glass {
+                // Cover only the gutter and any shadow spilling into it. The
+                // rounded opening keeps the adjustable window backdrop visible.
+                GeometryReader { proxy in
+                    let bounds = CGRect(origin: .zero, size: proxy.size)
+                    Path { path in
+                        path.addRect(bounds)
+                        path.addPath(panel.path(in: bounds.insetBy(dx: inset, dy: inset)))
+                    }
+                    .fill(GlassPalette(scheme: scheme).canvas, style: FillStyle(eoFill: true))
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .sheet(item: $sidebarRemoveTarget) { target in
             RemoveWorktreeSheet(model: target.model, worktree: target.worktree)
         }

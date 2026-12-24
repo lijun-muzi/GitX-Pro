@@ -617,6 +617,12 @@ final class AppStore {
         persistence.saveSettings(settings)
     }
 
+    func setBackgroundStyle(_ style: AppBackgroundStyle) {
+        guard settings.backgroundStyle != style else { return }
+        settings.backgroundStyle = style
+        persistence.saveSettings(settings)
+    }
+
     // All windows share the preview. Dragging shouldn't write the settings file
     // at every tick or restart the file watchers.
     var glassTransparency: Int { glassTransparencyPreview ?? settings.glassTransparency }

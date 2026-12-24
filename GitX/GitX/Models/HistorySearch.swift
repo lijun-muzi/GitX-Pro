@@ -24,6 +24,7 @@ struct HistoryDateRange: Hashable, Sendable {
 struct HistorySearch: Hashable, Sendable {
     var message = ""
     var author = ""
+    var email = ""
     var hash = ""
     var ref = ""
     var dates: HistoryDateRange?
@@ -31,21 +32,22 @@ struct HistorySearch: Hashable, Sendable {
     var normalized: Self {
         Self(message: message.trimmingCharacters(in: .whitespacesAndNewlines),
              author: author.trimmingCharacters(in: .whitespacesAndNewlines),
+             email: email.trimmingCharacters(in: .whitespacesAndNewlines),
              hash: hash.trimmingCharacters(in: .whitespacesAndNewlines),
              ref: ref.trimmingCharacters(in: .whitespacesAndNewlines),
              dates: dates)
     }
 
     var isEmpty: Bool {
-        message.isEmpty && author.isEmpty && hash.isEmpty && ref.isEmpty && dates == nil
+        message.isEmpty && author.isEmpty && email.isEmpty && hash.isEmpty && ref.isEmpty && dates == nil
     }
 
     /// All nonempty fields must match the same commit. Dates use the displayed author time.
     func matches(_ commit: GitCommit) -> Bool {
         if let dates, !dates.contains(commit.authorDate) { return false }
         if !hash.isEmpty && !commit.hash.localizedCaseInsensitiveContains(hash) { return false }
-        if !author.isEmpty && !commit.authorName.localizedCaseInsensitiveContains(author)
-            && !commit.authorEmail.localizedCaseInsensitiveContains(author) { return false }
+        if !author.isEmpty && !commit.authorName.localizedCaseInsensitiveContains(author) { return false }
+        if !email.isEmpty && !commit.authorEmail.localizedCaseInsensitiveContains(email) { return false }
         if !ref.isEmpty && !commit.refs.contains(where: { $0.name.localizedCaseInsensitiveContains(ref) }) { return false }
         return message.isEmpty || commit.subject.localizedCaseInsensitiveContains(message)
             || commit.body.localizedCaseInsensitiveContains(message)
