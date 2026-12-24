@@ -693,8 +693,7 @@ struct HistoryView: View {
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
-                                .background(isSelected ? repositoryAccent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .contentShape(Rectangle())
+                                .modifier(HistoryFileRowStyle(isSelected: isSelected, accent: repositoryAccent))
                                 .onTapGesture {
                                     model.selectCommitFile(file)
                                 }
@@ -1605,14 +1604,31 @@ struct HistoryView: View {
         .padding(.leading, 6 + indent)
         .padding(.trailing, 6)
         .padding(.vertical, 4)
-        .background(isSelected ? Color(hex: 0xF06A4E).opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .contentShape(Rectangle())
+        .modifier(HistoryFileRowStyle(isSelected: isSelected, accent: Color(hex: 0xF06A4E)))
         .onTapGesture {
             model.selectFile(file, staged: staged)
         }
         .contextMenu {
             FileCopyMenu(path: file.path, model: model, lang: lang)
         }
+    }
+}
+
+private struct HistoryFileRowStyle: ViewModifier {
+    let isSelected: Bool
+    let accent: Color
+    @Environment(\.colorScheme) private var scheme
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                isSelected ? accent.opacity(0.14) : (isHovered ? GitXTheme.subtleFill(scheme: scheme) : Color.clear),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .contentShape(Rectangle())
+            .pointerStyle(.grabIdle)
+            .onHover { isHovered = $0 }
     }
 }
 

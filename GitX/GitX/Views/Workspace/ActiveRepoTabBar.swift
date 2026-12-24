@@ -763,17 +763,12 @@ private struct TabDragSourceOverlay: NSViewRepresentable {
 
     func makeNSView(context: Context) -> TabDragSourceNSView {
         let view = TabDragSourceNSView()
-        view.sessionId = sessionId
-        view.repoId = repoId
-        view.previewTitle = previewTitle
-        view.accentColor = accentColor
-        view.store = store
-        view.onTap = onTap
-        view.onTearOff = onTearOff
+        updateNSView(view, context: context)
         return view
     }
 
     func updateNSView(_ nsView: TabDragSourceNSView, context: Context) {
+        nsView.identifier = NSUserInterfaceItemIdentifier("repository-tab-\(repoId)")
         nsView.sessionId = sessionId
         nsView.repoId = repoId
         nsView.previewTitle = previewTitle
@@ -821,6 +816,7 @@ private final class TabDragSourceNSView: NSView {
 
         let startInWindow = convert(downEvent.locationInWindow, from: nil)
         var didBeginDrag = false
+        var releasedInside = false
         var cancelled = false
         var lastResolution: DragResolution = .none
         var lastScreenPoint = NSEvent.mouseLocation
@@ -881,6 +877,7 @@ private final class TabDragSourceNSView: NSView {
                 }
 
             case .leftMouseUp:
+                releasedInside = self.bounds.contains(self.convert(event.locationInWindow, from: nil))
                 lastScreenPoint = NSEvent.mouseLocation
                 stop.pointee = true
 
@@ -897,8 +894,7 @@ private final class TabDragSourceNSView: NSView {
         guard !cancelled else { return }
 
         if !didBeginDrag {
-            let releaseLocal = convert(NSApp.currentEvent?.locationInWindow ?? downEvent.locationInWindow, from: nil)
-            if bounds.contains(releaseLocal) {
+            if releasedInside {
                 let tap = onTap
                 DispatchQueue.main.async {
                     tap?()

@@ -398,7 +398,6 @@ struct GlobalDashboardView: View {
 private struct DashboardRepoCardView: View {
     @Environment(\.isGlassUI) private var isGlassUI
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var palette: GlassPalette { GlassPalette(scheme: scheme) }
 
     let repo: SavedRepository
@@ -432,12 +431,13 @@ private struct DashboardRepoCardView: View {
                         .truncationMode(.middle)
                 }
 
-                Spacer(minLength: isGlassUI && isHovered && summary?.isMissing != true ? 92 : 4)
+                Spacer(minLength: 4)
 
                 if summary?.isMissing == true {
                     StatusBadgePill(text: lang.t("已失效", "Missing"), icon: "exclamationmark.triangle.fill", tint: isGlassUI ? palette.secondary : Color(hex: 0xF59E0B), filled: !isGlassUI)
-                } else if let summary, !isGlassUI || !isHovered {
+                } else if let summary {
                     StatusBadgePill(text: summary.currentBranch, icon: "arrow.triangle.branch", tint: isGlassUI ? palette.accent : GitXTheme.accentColor(for: repo.accentIndex))
+                        .help(summary.currentBranch)
                 }
             }
 
@@ -462,7 +462,10 @@ private struct DashboardRepoCardView: View {
                     if summary.behindCount > 0 {
                         StatusBadgePill(text: "↓\(summary.behindCount)", tint: isGlassUI ? palette.accent : Color(hex: 0x8B5CF6))
                     }
-                    Spacer()
+                    // Keep the controls mounted while the pointer crosses into a button.
+                    Spacer(minLength: 24)
+                        .frame(height: 24)
+                        .overlay(alignment: .trailing) { quickActions }
                     Text(DateDisplay.relativeString(from: summary.lastCommitDate, language: lang))
                         .font(.system(size: 10.5))
                         .foregroundStyle(isGlassUI ? AnyShapeStyle(palette.secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
@@ -485,24 +488,18 @@ private struct DashboardRepoCardView: View {
         }
         .glassCard(cornerRadius: isGlassUI ? 12 : 18, padding: 16)
         .overlay {
-            if isGlassUI && isHovered {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(palette.accent.opacity(0.4))
-                    .allowsHitTesting(false)
-            }
+            RoundedRectangle(cornerRadius: isGlassUI ? 12 : 18, style: .continuous)
+                .strokeBorder(palette.accent.opacity(isHovered ? 0.4 : 0))
+                .allowsHitTesting(false)
         }
-        .scaleEffect(!isGlassUI && isHovered ? 1.012 : 1.0)
-        .animation(isGlassUI ? (reduceMotion ? nil : .easeOut(duration: 0.12)) : .spring(response: 0.24, dampingFraction: 0.8), value: isHovered)
         .actionPointer()
-        .onHover { isHovered = $0 }
+        .contentShape(Rectangle())
         .onTapGesture {
-            session.selectedDestination = .repository(repo.id)
+            store.openRepository(repo.id, in: session)
         }
         .contextMenu {
             if isGlassUI && summary?.isMissing != true {
-                Button(lang.t("抓取", "Fetch")) {
-                    Task { await store.fetchSingleRepository(repo) }
-                }
+                fetchButton
                 Divider()
             }
             Button(lang.t("设置项目图标...", "Set Project Icon...")) {
@@ -514,56 +511,73 @@ private struct DashboardRepoCardView: View {
                 }
             }
             Divider()
-            Button(lang.t("在 Finder 中显示", "Reveal in Finder")) {
-                store.openInFinder(repo)
-            }
-            Button(lang.t("在终端中打开", "Open in Terminal")) {
-                store.openInTerminal(repo)
-            }
+            openButtons
             Divider()
             Button(lang.t("从列表移除", "Remove from List"), role: .destructive) {
                 store.removeRepository(repo.id)
             }
         }
-        .overlay(alignment: .topTrailing) {
-            if isHovered && summary?.isMissing != true {
-                HStack(spacing: 4) {
-                    quickIcon("arrow.down.circle", help: "Fetch") {
-                        Task { await store.fetchSingleRepository(repo) }
-                    }
-                    quickIcon("folder", help: "Finder") {
-                        store.openInFinder(repo)
-                    }
-                    quickIcon("terminal", help: lang.t("终端", "Terminal")) {
-                        store.openInTerminal(repo)
-                    }
-                }
-                .padding(4)
-                .background {
-                    if isGlassUI {
-                        NavigationGlass(shape: Capsule())
-                    } else {
-                        Capsule().fill(.ultraThinMaterial)
-                    }
-                }
-                .padding(8)
-                .transition(.opacity)
-            }
+        .onHover { isHovered = $0 }
+    }
+
+    private func actionButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(title, systemImage: icon, action: action)
+            .help(title)
+            .accessibilityLabel(title)
+    }
+
+    private var fetchButton: some View {
+        actionButton(lang.t("抓取", "Fetch"), icon: "arrow.down.circle") {
+            Task { await store.fetchSingleRepository(repo) }
         }
     }
 
-    private func quickIcon(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: isGlassUI ? 28 : 24, height: isGlassUI ? 28 : 24)
-                .contentShape(Circle())
+    @ViewBuilder private var openButtons: some View {
+        actionButton(lang.t("在 Finder 中显示", "Reveal in Finder"), icon: "folder") {
+            store.openInFinder(repo)
         }
-        .buttonStyle(.plain)
-        .help(help)
-        .accessibilityLabel(help)
-        .actionPointer()
+        actionButton(lang.t("在终端中打开", "Open in Terminal"), icon: "terminal") {
+            store.openInTerminal(repo)
+        }
+    }
+
+    private var quickActions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                fetchButton
+                openButtons
+            }
+            .labelStyle(QuickActionIcon())
+            .buttonStyle(.plain)
+            .padding(.horizontal, 4)
+            .fixedSize()
+
+            Menu {
+                fetchButton
+                openButtons
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .accessibilityLabel(lang.t("更多仓库操作", "More Repository Actions"))
+            .actionPointer()
+        }
+        .foregroundStyle(.secondary)
+        .background(GitXTheme.subtleFill(scheme: scheme), in: Capsule())
+    }
+
+    private struct QuickActionIcon: LabelStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.icon
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+                .actionPointer()
+        }
     }
 }
 

@@ -27,7 +27,7 @@ struct SidebarView: View {
         let inset: CGFloat = glass ? 7 : 0
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Text("Git-Pro")
+                Text("GitX-Pro")
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                 if let update = store.updater.availableUpdate {

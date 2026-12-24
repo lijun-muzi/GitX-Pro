@@ -16,6 +16,7 @@ struct MainView: View {
         @Bindable var bindableSession = session
         @Bindable var bindableUpdater = store.updater
         let titlebarHeight: CGFloat = glass ? toolbarHeight : 48
+        let isGlobal = session.selectedDestination == .dashboard || session.selectedDestination == .globalStats
 
         ZStack {
             AmbientCanvasBackground(accentIndex: activeAccentIndex)
@@ -51,9 +52,14 @@ struct MainView: View {
                     }
 
                     VStack(spacing: 0) {
-                        if !session.openTabRepoIds.isEmpty {
-                            ActiveRepoTabBar(titlebarHeight: titlebarHeight)
+                        Group {
+                            if session.openTabRepoIds.isEmpty {
+                                TitlebarDragZoomArea().frame(height: titlebarHeight)
+                            } else {
+                                ActiveRepoTabBar(titlebarHeight: titlebarHeight)
+                            }
                         }
+                        .zIndex(1)
 
                         ZStack {
                             Group {
@@ -72,15 +78,9 @@ struct MainView: View {
                                 }
                             }
                             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                            .padding(.top, session.openTabRepoIds.isEmpty ? titlebarHeight : 0)
-                            .overlay(alignment: .top) {
-                                if session.openTabRepoIds.isEmpty {
-                                    TitlebarDragZoomArea().frame(height: titlebarHeight)
-                                }
-                            }
 
                             // OfferLoop-style floating glass dock only on global overview / stats views
-                            if (!glass || !session.isSidebarVisible) && (session.selectedDestination == .dashboard || session.selectedDestination == .globalStats) {
+                            if isGlobal && (!glass || !session.isSidebarVisible) {
                                 VStack {
                                     Spacer()
                                     FloatingGlassDock(selection: $bindableSession.selectedDestination) {
@@ -91,6 +91,11 @@ struct MainView: View {
                             }
                         }
                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                        .clipped()
+                        .contentShape(Rectangle())
+                        // At the exact titlebar boundary AppKit can extend the global
+                        // scroll view over the tabs, including their mouse targets.
+                        .padding(.top, isGlobal ? 1 : 0)
                     }
                     .frame(width: rightPaneWidth, height: totalHeight)
                     .clipped()

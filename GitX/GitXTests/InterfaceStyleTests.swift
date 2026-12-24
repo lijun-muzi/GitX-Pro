@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import GitX
 
@@ -133,6 +134,50 @@ struct InterfaceStyleTests {
                 #expect(workspace.selectedTab == .changes)
                 #expect(workspace.commitSummary == "Demo draft")
                 #expect(workspace.fileFilterText == "sample.swift")
+            }
+        }
+    }
+
+    @Test(arguments: [NavigationDestination.dashboard, .globalStats])
+    func globalPageKeepsRepositoryTabsClickable(destination: NavigationDestination) async throws {
+        try await withDemo { persistence, alpha, beta in
+            // Host a secondary session offscreen, without starting the main window's Git tasks.
+            let store = AppStore(persistence: persistence)
+            store.settings.autoRefreshEnabled = false
+            store.settings.autoCheckUpdates = false
+            store.repositories = [alpha, beta]
+            store.globalStats = .empty
+            let session = WindowSession(
+                isPrimary: false, selectedDestination: destination,
+                openTabRepoIds: [alpha.id, beta.id], isSidebarVisible: false
+            )
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1020, height: 680),
+                styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false
+            )
+            window.isRestorable = false
+            window.isReleasedWhenClosed = false
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            defer { window.close() }
+            let host = NSHostingView(rootView: MainView(session: session)
+                .environment(store).environment(session).interfaceStyle(.glass))
+            host.sizingOptions = []
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+
+            func descendants(_ view: NSView) -> [NSView] {
+                [view] + view.subviews.flatMap(descendants)
+            }
+            let views = descendants(host)
+            let page = try #require(views.compactMap { $0 as? NSScrollView }.max { $0.bounds.height < $1.bounds.height })
+            let frame = try #require(host.superview)
+            for repo in [alpha, beta] {
+                let tab = try #require(views.first { $0.identifier?.rawValue == "repository-tab-\(repo.id)" })
+                let rect = tab.convert(tab.bounds, to: nil)
+                #expect(page.convert(page.bounds, to: nil).maxY <= rect.minY)
+                let center = NSPoint(x: rect.midX, y: rect.midY)
+                #expect(frame.hitTest(frame.convert(center, from: nil)) === tab)
             }
         }
     }
