@@ -292,6 +292,27 @@ struct InterfaceStyleTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func sidebarRefreshFeedbackOnlyTracksManualRequests(manual: Bool) async throws {
+        try await withDemo { persistence, repo, _ in
+            let store = AppStore(persistence: persistence)
+            store.settings.autoRefreshEnabled = false
+            store.settings.autoCheckUpdates = false
+            store.repositories = [repo]
+
+            // Observe even a very short scan without sleeping or polling the UI.
+            await confirmation(expectedCount: manual ? 1 : 0) { changed in
+                let initial = withObservationTracking {
+                    store.isManuallyRefreshingStatuses
+                } onChange: { changed() }
+                #expect(!initial)
+                await store.refreshAllStatuses(manual: manual)
+            }
+            #expect(!store.isManuallyRefreshingStatuses)
+            #expect(store.statusSummaries[repo.id]?.isMissing == false)
+        }
+    }
+
     @Test(arguments: AppLanguage.allCases, [ColorScheme.light, .dark])
     func sidebarFooterFitsMinimumWidth(language: AppLanguage, scheme: ColorScheme) async throws {
         try await withDemo { persistence, _, _ in

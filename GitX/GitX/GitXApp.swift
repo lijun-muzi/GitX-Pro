@@ -183,9 +183,10 @@ struct GitXApp: App {
             Divider()
 
             Button(lang.t("刷新所有仓库状态", "Refresh All Repositories")) {
-                Task { await store.refreshAllStatuses() }
+                Task { await store.refreshAllStatuses(manual: true) }
             }
             .keyboardShortcut("r", modifiers: .command)
+            .disabled(store.isManuallyRefreshingStatuses)
 
             Button(lang.t("一键全部 Fetch", "Fetch All Repositories")) {
                 Task { await store.fetchAllRepositories() }

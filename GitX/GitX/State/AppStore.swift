@@ -58,7 +58,8 @@ final class AppStore {
 
     var globalStats: StatsSnapshot?
     var isLoadingGlobalStats: Bool = false
-    var isRefreshingStatuses: Bool = false
+    private(set) var isManuallyRefreshingStatuses = false
+    @ObservationIgnored private var statusRefresh: (snapshot: [SavedRepository], task: Task<Void, Never>)?
     var isBatchFetching: Bool = false
     var batchProgressText: String = ""
     var toast: ToastItem?
@@ -861,14 +862,32 @@ final class AppStore {
         saveSettings()
     }
 
-    func refreshAllStatuses() async {
+    func refreshAllStatuses(manual: Bool = false) async {
+        if manual {
+            guard !isManuallyRefreshingStatuses else { return }
+            isManuallyRefreshingStatuses = true
+        }
+        defer { if manual { isManuallyRefreshingStatuses = false } }
+
         let snapshot = repositories
+        // A click during startup can share the scan. An import changes the
+        // snapshot, so the previous scan must no longer publish its results.
+        if let running = statusRefresh, running.snapshot == snapshot {
+            await running.task.value
+            return
+        }
+        statusRefresh?.task.cancel()
+        let task = Task { await scanStatuses(in: snapshot) }
+        statusRefresh = (snapshot, task)
+        await task.value
+        if !task.isCancelled { statusRefresh = nil }
+    }
+
+    private func scanStatuses(in snapshot: [SavedRepository]) async {
         guard !snapshot.isEmpty else {
             statusSummaries = [:]
             return
         }
-        isRefreshingStatuses = true
-        defer { isRefreshingStatuses = false }
 
         let maxConcurrency = 6
         var updated: [UUID: RepositoryStatusSummary] = [:]
@@ -878,7 +897,7 @@ final class AppStore {
             var running = 0
 
             func enqueueNext() {
-                if let repo = iterator.next() {
+                if !group.isCancelled, let repo = iterator.next() {
                     running += 1
                     group.addTask {
                         let summary = await GitService.statusSummary(at: repo.path)
@@ -900,7 +919,7 @@ final class AppStore {
             }
         }
 
-        statusSummaries = updated
+        if !Task.isCancelled { statusSummaries = updated }
     }
 
     func refreshStatus(for repoId: UUID) async {

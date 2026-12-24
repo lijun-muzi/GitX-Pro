@@ -723,6 +723,53 @@ struct SidebarView: View {
 
 // MARK: - Sidebar actions
 
+private struct SidebarActionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(SidebarActionGlass(pressed: configuration.isPressed))
+    }
+}
+
+private struct SidebarActionGlass: ViewModifier {
+    let pressed: Bool
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    // LeiBox GlassButton swells on two independent springs. Only the glass
+    // changes shape, leaving the label, hit area and popover anchor aligned.
+    // https://leibox.pantoria.cn/docs/animations/liquid-glass-button
+    private static let horizontal = Animation.interpolatingSpring(stiffness: 289, damping: 14.28)
+    private static let vertical = Animation.interpolatingSpring(stiffness: 144, damping: 8.16)
+    private static let press = Animation.interpolatingSpring(stiffness: 256, damping: 19.2)
+
+    func body(content: Content) -> some View {
+        let over = enabled && hovering
+        let down = enabled && pressed
+        let swell = over && !reduceMotion
+        let scale: CGFloat = reduceMotion ? 1 : down ? 1.08 : over ? 1.04 : 1
+
+        content
+            .animation(reduceMotion ? nil : Self.press) { $0.scaleEffect(scale) }
+            .background {
+                NavigationGlass(shape: Capsule(), role: .toolbar)
+                    .overlay {
+                        Capsule().fill(Color.accentColor.opacity(down ? 0.14 : over ? 0.06 : 0))
+                    }
+                    .padding(.horizontal, swell ? -2 : 0)
+                    .animation(reduceMotion ? nil : Self.horizontal, value: swell)
+                    .padding(.vertical, swell ? -2 : 0)
+                    .animation(reduceMotion ? nil : Self.vertical, value: swell)
+                    .animation(reduceMotion ? nil : Self.press) {
+                        $0.scaleEffect(down && !reduceMotion ? 1.04 : 1)
+                    }
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Capsule())
+            .onHover { hovering = $0 }
+            .actionPointer()
+    }
+}
+
 struct SidebarFooter: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -745,10 +792,8 @@ struct SidebarFooter: View {
                 .foregroundStyle(GlassPalette(scheme: scheme).accent)
                 .padding(.horizontal, 8)
                 .frame(height: 32)
-                .navigationGlass(in: Capsule(), role: .button)
-                .contentShape(Capsule())
             }
-            .actionPointer()
+            .buttonStyle(SidebarActionButtonStyle())
             .accessibilityLabel(lang.t("添加仓库与分组", "Add Repositories & Groups"))
             .popover(isPresented: $showAddPopover, arrowEdge: .top) {
                 AddRepoPopoverContent(isPresented: $showAddPopover)
@@ -795,22 +840,24 @@ struct SidebarFooter: View {
     }
 
     private var refreshButton: some View {
-        let refreshing = store.isRefreshingStatuses
-        let spinning = refreshing && !reduceMotion
+        let refreshing = store.isManuallyRefreshingStatuses
         return Button {
-            Task { await store.refreshAllStatuses() }
+            Task { await store.refreshAllStatuses(manual: true) }
         } label: {
-            Image(systemName: refreshing && reduceMotion ? "hourglass" : "arrow.clockwise")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(GlassPalette(scheme: scheme).secondary)
-                .rotationEffect(.degrees(spinning ? 360 : 0))
-                .animation(spinning ? .linear(duration: 0.8).repeatForever(autoreverses: false) : nil, value: spinning)
-                .frame(width: 32, height: 32)
-                .navigationGlass(in: Circle(), role: .button)
-                .contentShape(Circle())
+            Group {
+                if refreshing && !reduceMotion {
+                    Image(systemName: "arrow.clockwise")
+                        .symbolEffect(.rotate.clockwise, isActive: true)
+                } else {
+                    Image(systemName: refreshing ? "hourglass" : "arrow.clockwise")
+                }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(GlassPalette(scheme: scheme).secondary)
+            .frame(width: 32, height: 32)
         }
+        .buttonStyle(SidebarActionButtonStyle())
         .disabled(refreshing)
-        .actionPointer()
         .accessibilityLabel(refreshing ? lang.t("正在刷新仓库状态", "Refreshing Repositories")
                                       : lang.t("刷新所有仓库状态", "Refresh All Repositories"))
         .help(lang.t("刷新所有仓库状态 (⌘R)", "Refresh All Repositories (⌘R)"))
