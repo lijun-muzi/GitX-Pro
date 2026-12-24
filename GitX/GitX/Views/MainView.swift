@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct MainView: View {
+    @Environment(\.isGlassUI) private var glass
     let session: WindowSession
     @Environment(AppStore.self) private var store
     @Environment(\.openWindow) private var openWindow
@@ -40,7 +41,7 @@ struct MainView: View {
                                     onReset: { sidebarWidth = 272 }
                                 )
                                 .frame(width: 10)
-                                .background { Divider() }
+                                .background { if !glass { Divider() } }
                                 .help(lang.t("拖动调整仓库栏宽度，双击复原", "Drag to resize the sidebar. Double-click to reset."))
                                 .offset(x: 5)
                             }
@@ -77,7 +78,7 @@ struct MainView: View {
                             }
 
                             // OfferLoop-style floating glass dock only on global overview / stats views
-                            if session.selectedDestination == .dashboard || session.selectedDestination == .globalStats {
+                            if (!glass || !session.isSidebarVisible) && (session.selectedDestination == .dashboard || session.selectedDestination == .globalStats) {
                                 VStack {
                                     Spacer()
                                     FloatingGlassDock(selection: $bindableSession.selectedDestination) {

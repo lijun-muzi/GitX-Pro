@@ -152,7 +152,7 @@ private struct DiffPalette {
     let hunkHeaderBG: NSColor
     let bannerBG: NSColor
     let gutterDivider: NSColor
-    let lineNumberText: NSColor
+    var lineNumberText: NSColor
     let codeText: NSColor
     let secondaryText: NSColor
     let warningText: NSColor
@@ -193,6 +193,7 @@ private struct DiffPalette {
 // MARK: - AppKit Virtualized NSTableView Wrapper
 
 private struct NativeDiffTableView: NSViewRepresentable {
+    @Environment(\.isGlassUI) private var glass
     let files: [DiffFile]
     let mode: DiffActionMode
     let isDark: Bool
@@ -264,6 +265,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
         var hasher = Hasher()
         hasher.combine(mode)
         hasher.combine(isDark)
+        hasher.combine(glass)
         hasher.combine(language.rawValue)
         hasher.combine(files.count)
         for file in files {
@@ -316,6 +318,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
         coordinator.rows = flattened
         coordinator.mode = mode
         coordinator.isDark = isDark
+        coordinator.glass = glass
         coordinator.language = language
         coordinator.contentWidth = DiffRenderCache.gutterWidth + 24 + CGFloat(maxChars) * DiffRenderCache.charAdvance + 36
         coordinator.lastIdentity = computeIdentity(files: files, mode: mode, isDark: isDark, language: language)
@@ -329,6 +332,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
         var rows: [DiffTableRow] = []
         var mode: DiffActionMode = .readOnly
         var isDark: Bool = false
+        var glass = false
         var language: AppLanguage = .zhHans
         var contentWidth: CGFloat = 600
         var lastIdentity: String = ""
@@ -382,7 +386,8 @@ private struct NativeDiffTableView: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let item = rows[row]
-            let palette = DiffRenderCache.palette(isDark: isDark)
+            var palette = DiffRenderCache.palette(isDark: isDark)
+            if glass { palette.lineNumberText = NSColor(GlassPalette(scheme: isDark ? .dark : .light).secondary) }
 
             switch item {
             case let .codeLine(line):

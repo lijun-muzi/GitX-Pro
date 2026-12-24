@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct RepositoryWorkspaceView: View {
+    @Environment(\.isGlassUI) private var glass
     @Bindable var model: RepositoryWorkspaceModel
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -24,6 +25,8 @@ struct RepositoryWorkspaceView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
                     .padding(.bottom, 10)
+                    .overlay(alignment: .bottom) { if glass { Divider() } }
+                    .padding(.bottom, glass ? 10 : 0)
 
                 if model.hasActiveOperationOrConflicts {
                     operationBanner
@@ -199,11 +202,12 @@ struct RepositoryWorkspaceView: View {
         let isCompact = density != .regular
         let iconOnlySecondaryActions = density == .minimal
 
+        let accent = glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: repository.accentIndex)
         return VStack(spacing: 10) {
             // Keep the project and branch on one line, even when the toolbar moves below them.
             RepositoryHeaderLayout(spacing: isCompact ? 8 : 12) {
                 HStack(spacing: isCompact ? 8 : 10) {
-                    RepoAvatarBadge(name: repository.name, accentIndex: repository.accentIndex, size: isCompact ? 36 : 40, cornerRadius: 11, imagePath: store.iconPath(for: repository))
+                    RepoAvatarBadge(name: repository.name, accentIndex: repository.accentIndex, size: glass ? 24 : isCompact ? 36 : 40, cornerRadius: 11, imagePath: store.iconPath(for: repository))
                         .contextMenu {
                             Button(lang.t("设置项目图标...", "Set Project Icon...")) {
                                 store.chooseRepositoryIconPanel(for: repository.id)
@@ -219,7 +223,7 @@ struct RepositoryWorkspaceView: View {
                         HStack(spacing: 6) {
                             HStack(spacing: 6) {
                                 Text(repository.name)
-                                    .font(.system(size: isCompact ? 15 : 16, weight: .bold, design: .rounded))
+                                    .font(.system(size: glass ? (isCompact ? 17 : 20) : (isCompact ? 15 : 16), weight: .bold, design: glass ? .default : .rounded))
                                     .lineLimit(1)
                                     .truncationMode(.tail)
 
@@ -299,39 +303,41 @@ struct RepositoryWorkspaceView: View {
                                     Image(systemName: "arrow.triangle.branch")
                                         .font(.system(size: 10, weight: .semibold))
                                     Text(verbatim: model.statusSummary.currentBranch)
-                                        .foregroundStyle(Color.primary)
+                                        .foregroundStyle(glass ? accent : Color.primary)
                                         .font(.system(size: 11.5, weight: .semibold))
                                         .lineLimit(1)
                                         .truncationMode(.tail)
                                     Image(systemName: "chevron.down")
                                         .font(.system(size: 8.5, weight: .bold))
                                 }
-                                .foregroundStyle(GitXTheme.accentColor(for: repository.accentIndex))
+                                .foregroundStyle(accent)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
-                                .background(GitXTheme.accentColor(for: repository.accentIndex).opacity(0.10),
+                                .background(accent.opacity(0.10),
                                             in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 .contentShape(Rectangle())
                             }
                             .menuStyle(.button)
                             .menuIndicator(.hidden)
                             .buttonStyle(.plain)
+                            .actionPointer()
                             .help(Text(verbatim: model.statusSummary.currentBranch))
                         }
                         .fixedSize(horizontal: false, vertical: true)
 
                         Text(repository.abbreviatedPath)
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
                             .lineLimit(1)
                             .truncationMode(.middle)
+                            .help(repository.abbreviatedPath)
                     }
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                 // Right unified toolbar capsules (adapts smoothly to narrower widths)
-                HStack(spacing: isCompact ? 6 : 8) {
+                HStack(spacing: glass ? 3 : isCompact ? 6 : 8) {
                     // Primary Git Action Group
                     HStack(spacing: isCompact ? 1 : 2) {
                         WorkspaceSplitActionButton(
@@ -412,8 +418,9 @@ struct RepositoryWorkspaceView: View {
                         }
                     }
                     .padding(3)
-                    .background(toolbarGroupBackground)
+                    .background { if !glass { toolbarGroupBackground } }
 
+                    if glass { Divider().frame(height: 16) }
                     // Secondary Utility Icons Group
                     HStack(spacing: isCompact ? 0 : 1) {
                         WorkspaceIconPillButton(symbol: "folder", compact: isCompact, help: lang.t("在 Finder 中显示", "Reveal in Finder")) {
@@ -433,8 +440,9 @@ struct RepositoryWorkspaceView: View {
                         }
                     }
                     .padding(3)
-                    .background(toolbarGroupBackground)
+                    .background { if !glass { toolbarGroupBackground } }
                 }
+                .background { if glass { NavigationGlass(shape: Capsule()) } }
                 .fixedSize()
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -510,7 +518,7 @@ struct RepositoryWorkspaceView: View {
                 }
             }
         }
-        .glassCard(cornerRadius: 18, padding: isCompact ? 11 : 13)
+        .glassCard(cornerRadius: 18, padding: glass ? 0 : (isCompact ? 11 : 13), flat: glass)
     }
 
     private var operationBanner: some View {
@@ -656,10 +664,11 @@ private struct WorkspaceToolbarPillButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .disabled(disabled)
         .opacity(disabled ? 0.5 : 1)
         .help(title)
-        .onHover { isHovered = $0 }
+        .actionPointer()
+        .disabled(disabled)
+        .onHover { isHovered = $0 && !disabled }
     }
 }
 
@@ -702,7 +711,6 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(disabled)
 
             Menu {
                 menuContent
@@ -716,7 +724,6 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .disabled(disabled)
         }
         .foregroundStyle(isHighlighted ? Color(hex: 0x2563EB) : Color.primary.opacity(0.88))
         .background {
@@ -734,7 +741,9 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
                 )
         }
         .opacity(disabled ? 0.5 : 1)
-        .onHover { isHovered = $0 }
+        .actionPointer()
+        .disabled(disabled)
+        .onHover { isHovered = $0 && !disabled }
     }
 }
 
@@ -764,6 +773,7 @@ private struct WorkspaceIconPillButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(help)
+        .actionPointer()
         .onHover { isHovered = $0 }
         .overlay(alignment: .topTrailing) {
             if isHovered {

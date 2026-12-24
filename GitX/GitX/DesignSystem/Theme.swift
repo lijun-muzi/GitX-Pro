@@ -137,10 +137,18 @@ extension Color {
 // MARK: - Ambient Soft Canvas Background
 
 struct AmbientCanvasBackground: View {
+    @Environment(\.isGlassUI) private var glass
     var accentIndex: Int = 2
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        Group {
+            if glass { GlassPalette(scheme: scheme).canvas } else { classicCanvas }
+        }
+        .ignoresSafeArea()
+    }
+
+    private var classicCanvas: some View {
         ZStack {
             GitXTheme.canvasBackground(scheme: scheme)
 
@@ -164,27 +172,29 @@ struct AmbientCanvasBackground: View {
                 endRadius: 560
             )
         }
-        .ignoresSafeArea()
     }
 }
 
 // MARK: - GlassCard Modifier & Container
 
 private struct WorkspacePanelModifier: ViewModifier {
+    @Environment(\.isGlassUI) private var glass
     let padding: CGFloat
     @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
-        let outline = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let outline = RoundedRectangle(cornerRadius: glass ? 10 : 16, style: .continuous)
         content
             .padding(padding)
-            .background(GitXTheme.cardSurface(scheme: scheme))
+            .background(glass ? GlassPalette(scheme: scheme).surface : GitXTheme.cardSurface(scheme: scheme))
             .clipShape(outline)
-            .overlay { outline.strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1).allowsHitTesting(false) }
+            .overlay { outline.strokeBorder(glass ? GlassPalette(scheme: scheme).border : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1).allowsHitTesting(false) }
     }
 }
 
 struct GlassCardModifier: ViewModifier {
+    @Environment(\.isGlassUI) private var glass
+    var flat = false
     var cornerRadius: CGFloat = 18
     var padding: CGFloat = 16
     @Environment(\.colorScheme) private var scheme
@@ -193,24 +203,24 @@ struct GlassCardModifier: ViewModifier {
         content
             .padding(padding)
             .background {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(GitXTheme.cardSurface(scheme: scheme))
+                RoundedRectangle(cornerRadius: glass ? min(12, cornerRadius) : cornerRadius, style: .continuous)
+                    .fill(flat ? .clear : glass ? GlassPalette(scheme: scheme).surface : GitXTheme.cardSurface(scheme: scheme))
                     .shadow(
-                        color: Color.black.opacity(scheme == .dark ? 0.28 : 0.06),
+                        color: glass ? .clear : Color.black.opacity(scheme == .dark ? 0.28 : 0.06),
                         radius: 14,
                         x: 0,
                         y: 6
                     )
                     .shadow(
-                        color: Color.black.opacity(scheme == .dark ? 0.15 : 0.025),
+                        color: glass ? .clear : Color.black.opacity(scheme == .dark ? 0.15 : 0.025),
                         radius: 2,
                         x: 0,
                         y: 1
                     )
             }
             .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
+                RoundedRectangle(cornerRadius: glass ? min(12, cornerRadius) : cornerRadius, style: .continuous)
+                    .strokeBorder(flat ? .clear : glass ? GlassPalette(scheme: scheme).border : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
             }
     }
 }
@@ -222,14 +232,15 @@ extension View {
         modifier(WorkspacePanelModifier(padding: padding))
     }
 
-    func glassCard(cornerRadius: CGFloat = 18, padding: CGFloat = 16) -> some View {
-        modifier(GlassCardModifier(cornerRadius: cornerRadius, padding: padding))
+    func glassCard(cornerRadius: CGFloat = 18, padding: CGFloat = 16, flat: Bool = false) -> some View {
+        modifier(GlassCardModifier(flat: flat, cornerRadius: cornerRadius, padding: padding))
     }
 }
 
 // MARK: - GlassPillSegmentedControl
 
 struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
+    @Environment(\.isGlassUI) private var glass
     let options: [Option]
     @Binding var selection: Option
     let label: (Option) -> String
@@ -257,19 +268,25 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
                 }
             }
         }
-        .padding(compact ? 2.5 : 4)
+        .padding(glass ? 3 : (compact ? 2.5 : 4))
         .background {
-            Capsule(style: .continuous)
-                .fill(scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
-                }
+            if glass {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(GlassPalette(scheme: scheme).control)
+            } else {
+                Capsule(style: .continuous)
+                    .fill(scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
+                    }
+            }
         }
     }
 }
 
 private struct GlassSegmentedOptionButton: View {
+    @Environment(\.isGlassUI) private var glass
     let title: String
     let icon: String?
     let isSelected: Bool
@@ -284,12 +301,12 @@ private struct GlassSegmentedOptionButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: compact ? 3.5 : 5.5) {
-                if let icon {
+                if let icon, !glass {
                     Image(systemName: icon)
                         .font(.system(size: compact ? 9.5 : 11.5, weight: .semibold))
                 }
                 Text(title)
-                    .font(.system(size: compact ? 10.5 : 12, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: glass ? (compact ? 11.5 : 12.5) : (compact ? 10.5 : 12), weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
             }
             .foregroundStyle(isSelected ? (scheme == .dark ? Color.white : Color.primary) : (isHovered ? Color.primary.opacity(0.85) : Color.secondary))
@@ -297,7 +314,11 @@ private struct GlassSegmentedOptionButton: View {
             .padding(.horizontal, compact ? 8 : 12.5)
             .padding(.vertical, compact ? 3.5 : 6.5)
             .background {
-                if isSelected {
+                if glass {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isSelected ? GlassPalette(scheme: scheme).surface : (isHovered ? GitXTheme.subtleFill(scheme: scheme) : .clear))
+                        .shadow(color: .black.opacity(isSelected ? 0.09 : 0), radius: 2, y: 1)
+                } else if isSelected {
                     Capsule(style: .continuous)
                         .fill(scheme == .dark ? Color.white.opacity(0.16) : Color.white)
                         .shadow(color: Color.black.opacity(scheme == .dark ? 0.25 : 0.08), radius: 5, x: 0, y: 2)
@@ -307,9 +328,10 @@ private struct GlassSegmentedOptionButton: View {
                         .fill(GitXTheme.subtleFill(scheme: scheme))
                 }
             }
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .actionPointer()
         .onHover { isHovered = $0 }
     }
 }
@@ -368,6 +390,7 @@ struct GlassPrimaryButtonStyle: ButtonStyle {
 }
 
 private struct GlassPrimaryButtonBody: View {
+    @Environment(\.isGlassUI) private var glass
     let configuration: ButtonStyleConfiguration
     let accentIndex: Int
     let size: GlassButtonSize
@@ -386,7 +409,11 @@ private struct GlassPrimaryButtonBody: View {
             .frame(height: size.height)
             .background {
                 ZStack {
-                    if isEnabled {
+                    if glass {
+                        Capsule(style: .continuous)
+                            .fill(isEnabled ? GlassPalette.primaryButton : GitXTheme.subtleFill(scheme: scheme))
+                            .brightness(configuration.isPressed ? -0.08 : isHovered ? 0.04 : 0)
+                    } else if isEnabled {
                         Capsule(style: .continuous)
                             .fill(GitXTheme.accentGradient(for: accentIndex))
                             .shadow(
@@ -414,6 +441,7 @@ private struct GlassPrimaryButtonBody: View {
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
             .animation(.easeOut(duration: 0.14), value: isHovered)
             .contentShape(Capsule())
+            .actionPointer()
             .onHover { isHovered = $0 }
     }
 }
@@ -432,6 +460,7 @@ struct GlassSecondaryButtonStyle: ButtonStyle {
 }
 
 private struct GlassSecondaryButtonBody: View {
+    @Environment(\.isGlassUI) private var glass
     let configuration: ButtonStyleConfiguration
     let tint: Color?
     let size: GlassButtonSize
@@ -448,6 +477,7 @@ private struct GlassSecondaryButtonBody: View {
         }()
 
         let fill: Color = {
+            if glass && tint == nil { return GlassPalette(scheme: scheme).control.opacity(isHovered ? 0.75 : 1) }
             if let tint {
                 return tint.opacity(isHovered ? (scheme == .dark ? 0.22 : 0.15) : (scheme == .dark ? 0.14 : 0.09))
             }
@@ -489,6 +519,7 @@ private struct GlassSecondaryButtonBody: View {
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
             .animation(.easeOut(duration: 0.14), value: isHovered)
             .contentShape(Capsule())
+            .actionPointer()
             .onHover { isHovered = $0 }
     }
 }
@@ -507,6 +538,7 @@ struct GlassDestructiveButtonStyle: ButtonStyle {
 }
 
 private struct GlassDestructiveButtonBody: View {
+    @Environment(\.isGlassUI) private var glass
     let configuration: ButtonStyleConfiguration
     let filled: Bool
     let size: GlassButtonSize
@@ -532,7 +564,7 @@ private struct GlassDestructiveButtonBody: View {
                             : danger.opacity(isHovered ? (scheme == .dark ? 0.24 : 0.16) : (scheme == .dark ? 0.15 : 0.09))
                     )
                     .shadow(
-                        color: filled ? danger.opacity(0.28) : Color.clear,
+                        color: filled && !glass ? danger.opacity(0.28) : Color.clear,
                         radius: isHovered ? 8 : 5,
                         x: 0,
                         y: 2
@@ -547,11 +579,13 @@ private struct GlassDestructiveButtonBody: View {
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
             .animation(.easeOut(duration: 0.14), value: isHovered)
             .contentShape(Capsule())
+            .actionPointer()
             .onHover { isHovered = $0 }
     }
 }
 
 struct GlassCircleIconButton: View {
+    @Environment(\.isGlassUI) private var glass
     let symbol: String
     var size: CGFloat = 28
     var iconSize: CGFloat = 12
@@ -580,7 +614,7 @@ struct GlassCircleIconButton: View {
                     Circle()
                         .fill(backgroundColor)
                         .shadow(
-                            color: Color.black.opacity(useCardSurface ? (scheme == .dark ? 0.25 : 0.08) : (isHovered ? (scheme == .dark ? 0.2 : 0.05) : 0)),
+                            color: glass ? .clear : Color.black.opacity(useCardSurface ? (scheme == .dark ? 0.25 : 0.08) : (isHovered ? (scheme == .dark ? 0.2 : 0.05) : 0)),
                             radius: useCardSurface ? 6 : 4,
                             x: 0,
                             y: useCardSurface ? 2 : 1
@@ -594,10 +628,12 @@ struct GlassCircleIconButton: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .actionPointer()
         .onHover { isHovered = $0 }
     }
 
     private var backgroundColor: Color {
+        if glass && !isHovered { return .clear }
         if isDestructive && isHovered {
             return Color(hex: 0xEF4444).opacity(scheme == .dark ? 0.22 : 0.14)
         }
@@ -614,6 +650,7 @@ struct GlassCircleIconButton: View {
     }
 
     private var borderColor: Color {
+        if glass { return .clear }
         if isDestructive && isHovered {
             return Color(hex: 0xEF4444).opacity(0.35)
         }
@@ -625,6 +662,7 @@ struct GlassCircleIconButton: View {
 }
 
 struct GlassFilterTogglePill: View {
+    @Environment(\.isGlassUI) private var glass
     let title: String
     let icon: String
     @Binding var isOn: Bool
@@ -635,6 +673,7 @@ struct GlassFilterTogglePill: View {
     @State private var isHovered = false
 
     var body: some View {
+        let tint = glass ? GlassPalette(scheme: scheme).accent : self.tint
         Button {
             withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
                 isOn.toggle()
@@ -661,13 +700,14 @@ struct GlassFilterTogglePill: View {
             .overlay {
                 Capsule(style: .continuous)
                     .strokeBorder(
-                        isOn ? tint.opacity(scheme == .dark ? 0.5 : 0.34) : GitXTheme.cardBorder(scheme: scheme),
+                        glass ? Color.clear : isOn ? tint.opacity(scheme == .dark ? 0.5 : 0.34) : GitXTheme.cardBorder(scheme: scheme),
                         lineWidth: 1
                     )
             }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .actionPointer()
         .onHover { isHovered = $0 }
     }
 }
@@ -769,6 +809,7 @@ struct GlassSheetContainer<Header: View, Content: View, Footer: View>: View {
 }
 
 struct GlassSheetBadgeIcon: View {
+    @Environment(\.isGlassUI) private var glass
     let symbol: String
     var accentIndex: Int = 1
     var size: CGFloat = 40
@@ -777,8 +818,8 @@ struct GlassSheetBadgeIcon: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(GitXTheme.accentGradient(for: accentIndex))
-                .shadow(color: GitXTheme.accentColor(for: accentIndex).opacity(0.3), radius: 7, x: 0, y: 3)
+                .fill(glass ? AnyShapeStyle(GlassPalette.primaryButton) : AnyShapeStyle(GitXTheme.accentGradient(for: accentIndex)))
+                .shadow(color: glass ? .clear : GitXTheme.accentColor(for: accentIndex).opacity(0.3), radius: 7, x: 0, y: 3)
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
             Image(systemName: symbol)
@@ -881,6 +922,8 @@ struct FloatingGlassDock: View {
 // MARK: - GradientHeroBanner & KPI Tile
 
 struct HeroKPITile: View {
+    @Environment(\.isGlassUI) private var glass
+    @Environment(\.colorScheme) private var scheme
     let title: String
     let value: String
     let subtitle: String?
@@ -892,19 +935,21 @@ struct HeroKPITile: View {
     }
 
     var body: some View {
+        let palette = GlassPalette(scheme: scheme)
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.82))
+                .foregroundStyle(glass ? palette.secondary : Color.white.opacity(0.82))
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(value)
                     .font(.system(size: 24, weight: .bold, design: .rounded))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(glass ? Color.primary : Color.white)
+                    .monospacedDigit()
                     .contentTransition(.numericText())
                 if let subtitle {
                     Text(subtitle)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.75))
+                        .foregroundStyle(glass ? palette.secondary : Color.white.opacity(0.75))
                 }
             }
         }
@@ -913,16 +958,17 @@ struct HeroKPITile: View {
         .padding(.vertical, 11)
         .background {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.18))
+                .fill(glass ? palette.sidebar : Color.white.opacity(0.18))
                 .overlay {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.26), lineWidth: 1)
+                        .strokeBorder(glass ? .clear : Color.white.opacity(0.26), lineWidth: 1)
                 }
         }
     }
 }
 
 struct GradientHeroBanner<HeaderAccessory: View, Content: View>: View {
+    @Environment(\.isGlassUI) private var glass
     let accentIndex: Int
     @ViewBuilder let headerAccessory: HeaderAccessory
     @ViewBuilder let content: Content
@@ -932,8 +978,12 @@ struct GradientHeroBanner<HeaderAccessory: View, Content: View>: View {
             headerAccessory
             content
         }
-        .padding(20)
-        .background {
+        .padding(glass ? 0 : 20)
+        .background { if !glass { classicBackground } }
+    }
+
+    private var classicBackground: some View {
+        Color.clear.background {
             ZStack {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(GitXTheme.accentGradient(for: accentIndex))
@@ -965,6 +1015,7 @@ struct GradientHeroBanner<HeaderAccessory: View, Content: View>: View {
 // MARK: - RepoAvatarBadge
 
 struct RepoAvatarBadge: View {
+    @Environment(\.isGlassUI) private var glass
     let name: String
     let accentIndex: Int
     var size: CGFloat = 34
@@ -996,6 +1047,11 @@ struct RepoAvatarBadge: View {
                     x: 0,
                     y: showShadow ? 2 : 0
                 )
+        } else if glass {
+            Image(systemName: "folder")
+                .font(.system(size: min(22, size * 0.78), weight: .medium))
+                .symbolRenderingMode(.monochrome)
+                .frame(width: size, height: size)
         } else {
             ZStack {
                 if showShadow {

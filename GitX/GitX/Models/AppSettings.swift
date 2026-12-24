@@ -86,7 +86,12 @@ struct AIConfig: Codable, Equatable, Sendable {
     """
 }
 
+enum InterfaceStyle: String, Codable, Sendable {
+    case classic, glass
+}
+
 struct AppSettings: Codable, Equatable, Sendable {
+    var interfaceStyle: InterfaceStyle = .glass
     var themeMode: AppThemeMode = .system
     var aiConfig: AIConfig = AIConfig()
     var showCompactDashboard: Bool = false
@@ -98,6 +103,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var useChangesTreeView: Bool = false
 
     init(
+        interfaceStyle: InterfaceStyle = .glass,
         themeMode: AppThemeMode = .system,
         aiConfig: AIConfig = AIConfig(),
         showCompactDashboard: Bool = false,
@@ -108,6 +114,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         changesViewMode: ChangesViewMode = .changelists,
         useChangesTreeView: Bool = false
     ) {
+        self.interfaceStyle = interfaceStyle
         self.themeMode = themeMode
         self.aiConfig = aiConfig
         self.showCompactDashboard = showCompactDashboard
@@ -120,7 +127,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case themeMode
+        case interfaceStyle, themeMode
         case aiConfig
         case showCompactDashboard
         case autoRefreshEnabled
@@ -133,6 +140,8 @@ struct AppSettings: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        // Existing installations predate the style preference.
+        interfaceStyle = (try? container.decode(InterfaceStyle.self, forKey: .interfaceStyle)) ?? .classic
         self.themeMode = try container.decodeIfPresent(AppThemeMode.self, forKey: .themeMode) ?? .system
         self.aiConfig = try container.decodeIfPresent(AIConfig.self, forKey: .aiConfig) ?? AIConfig()
         self.showCompactDashboard = try container.decodeIfPresent(Bool.self, forKey: .showCompactDashboard) ?? false

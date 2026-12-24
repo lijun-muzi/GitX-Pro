@@ -2,6 +2,10 @@ import AppKit
 import SwiftUI
 
 struct BranchesStashesView: View {
+    @Environment(\.isGlassUI) private var glass
+    private var repositoryAccent: Color {
+        glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: model.repository.accentIndex)
+    }
     @Bindable var model: RepositoryWorkspaceModel
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -292,7 +296,7 @@ struct BranchesStashesView: View {
                                 let isSelected = model.selectedStash?.ref == stash.ref
                                 HoverableListSurface(
                                     isHighlighted: isSelected,
-                                    accentTint: GitXTheme.accentColor(for: model.repository.accentIndex),
+                                    accentTint: repositoryAccent,
                                     cornerRadius: 12
                                 ) {
                                     VStack(alignment: .leading, spacing: 7) {
@@ -762,6 +766,7 @@ private struct HoverableListSurface<Content: View>: View {
                         )
                 }
             }
+            .actionPointer()
             .onHover { isHovered = $0 }
     }
 

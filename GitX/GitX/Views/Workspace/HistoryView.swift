@@ -1,6 +1,10 @@
 import SwiftUI
 
 struct HistoryView: View {
+    @Environment(\.isGlassUI) private var glass
+    private var repositoryAccent: Color {
+        glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: model.repository.accentIndex)
+    }
     @Bindable var model: RepositoryWorkspaceModel
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
@@ -98,7 +102,7 @@ struct HistoryView: View {
                         .frame(minHeight: min(240, paneHeight), idealHeight: 360)
 
                     // Bottom: Commit Detail & File Diff
-                    commitDetailPane
+                    commitDetailPane(width: max(0, historyWidth - 32))
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
                         .padding(.bottom, 14)
@@ -169,7 +173,7 @@ struct HistoryView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(model.isLoadingHistory || model.historySearchPending)
-                        .foregroundStyle(GitXTheme.accentColor(for: model.repository.accentIndex))
+                        .foregroundStyle(repositoryAccent)
                     }
                 } header: {
                     header(columns)
@@ -233,7 +237,7 @@ struct HistoryView: View {
                     }
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(glass ? GlassPalette(scheme: scheme).surface : Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .bottom) { Divider() }
     }
 
@@ -277,7 +281,7 @@ struct HistoryView: View {
 
         return HistoryCommitRowHoverWrapper(
             isSelected: isSelected,
-            accentColor: GitXTheme.accentColor(for: model.repository.accentIndex)
+            accentColor: repositoryAccent
         ) {
             HStack(spacing: 0) {
             // Graph Canvas
@@ -337,8 +341,15 @@ struct HistoryView: View {
                 let cx = xFor(row.lane)
                 let dotRadius: CGFloat = row.commit.refs.isEmpty ? 3.6 : 4.8
                 let dotRect = CGRect(x: cx - dotRadius, y: midY - dotRadius, width: dotRadius * 2, height: dotRadius * 2)
-                context.fill(Path(ellipseIn: dotRect), with: .color(GitXTheme.graphLaneColor(row.colorIndex)))
-                if !row.commit.refs.isEmpty || row.commit.isMerge {
+                let lane = GitXTheme.graphLaneColor(row.colorIndex)
+                let dot = Path(ellipseIn: dotRect)
+                context.fill(dot, with: .color(glass ? GlassPalette(scheme: scheme).surface : lane))
+                if glass {
+                    context.stroke(dot, with: .color(lane), lineWidth: 1.8)
+                    if isSelected {
+                        context.fill(Path(ellipseIn: dotRect.insetBy(dx: 2, dy: 2)), with: .color(lane))
+                    }
+                } else if !row.commit.refs.isEmpty || row.commit.isMerge {
                     context.stroke(Path(ellipseIn: dotRect), with: .color(scheme == .dark ? Color(hex: 0x181B24) : .white), lineWidth: 1.5)
                 }
             }
@@ -367,8 +378,16 @@ struct HistoryView: View {
 
             // Refs + Subject
             HStack(spacing: 5) {
-                ForEach(row.commit.refs.prefix(4)) { ref in
-                    refBadge(ref)
+                // Leave room for the subject even when several long refs point at one commit.
+                let limit = glass ? min(4, max(1, Int((columns[.description] - 100) / 145))) : 4
+                ForEach(row.commit.refs.prefix(limit)) { ref in
+                    refBadge(ref, maxLabelWidth: glass ? min(115, columns[.description] * 0.3) : nil)
+                }
+                if glass && row.commit.refs.count > limit {
+                    Text("+\(row.commit.refs.count - limit)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(GlassPalette(scheme: scheme).secondary)
+                        .fixedSize()
                 }
                 Text(row.commit.subject)
                     .font(.system(size: 12, weight: row.commit.refs.contains(where: { $0.kind == .head }) ? .bold : .regular))
@@ -457,21 +476,21 @@ struct HistoryView: View {
         }
     }
 
-    private func refBadge(_ ref: GitRef) -> some View {
+    private func refBadge(_ ref: GitRef, maxLabelWidth: CGFloat?) -> some View {
         let color: Color
         let icon: String
         switch ref.kind {
         case .head:
-            color = Color(hex: 0x2563EB)
+            color = glass ? GlassPalette(scheme: scheme).accent : Color(hex: 0x2563EB)
             icon = "location.fill"
         case .localBranch:
-            color = Color(hex: 0x10B981)
+            color = glass ? Color(hex: scheme == .dark ? 0x61DFA4 : 0x14754E) : Color(hex: 0x10B981)
             icon = "arrow.triangle.branch"
         case .remoteBranch:
-            color = Color(hex: 0x8B5CF6)
+            color = glass ? Color(hex: scheme == .dark ? 0xC5B6FF : 0x6842A7) : Color(hex: 0x8B5CF6)
             icon = "cloud"
         case .tag:
-            color = Color(hex: 0xF59E0B)
+            color = glass ? Color(hex: scheme == .dark ? 0xFFD688 : 0x905711) : Color(hex: 0xF59E0B)
             icon = "tag.fill"
         }
         return HStack(spacing: 3) {
@@ -480,11 +499,20 @@ struct HistoryView: View {
             Text(ref.name)
                 .font(.system(size: 10, weight: .semibold))
                 .lineLimit(1)
+                .frame(maxWidth: maxLabelWidth, alignment: .leading)
+                .fixedSize(horizontal: glass, vertical: false)
         }
-        .foregroundStyle(ref.kind == .head ? .white : color)
+        .foregroundStyle(!glass && ref.kind == .head ? .white : color)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
-        .background(ref.kind == .head ? color : color.opacity(0.14), in: Capsule())
+        .background {
+            if glass {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(ref.kind == .head ? GlassPalette(scheme: scheme).surface : color.opacity(0.1))
+            } else {
+                Capsule().fill(ref.kind == .head ? color : color.opacity(0.14))
+            }
+        }
     }
 
     private func uncommittedTopRow(_ columns: HistoryColumns, pan: CGFloat) -> some View {
@@ -511,7 +539,7 @@ struct HistoryView: View {
             .padding(.horizontal, HistoryColumns.graphPadding)
 
             HStack(spacing: 6) {
-                StatusBadgePill(text: lang.t("工作区", "Workspace"), icon: "pencil.line", tint: Color(hex: 0xF06A4E), filled: true)
+                StatusBadgePill(text: lang.t("工作区", "Workspace"), icon: "pencil.line", tint: glass ? Color(hex: scheme == .dark ? 0xFFD688 : 0x905711) : Color(hex: 0xF06A4E), filled: !glass)
                 Text(lang.t("未提交改动", "Uncommitted Changes"))
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(.primary)
@@ -569,14 +597,22 @@ struct HistoryView: View {
                 .frame(width: columns[.date], alignment: .trailing)
         }
         .frame(height: rowHeight + 2)
-        .background(isSelected ? Color(hex: 0xF06A4E).opacity(scheme == .dark ? 0.20 : 0.12) : Color(hex: 0xF06A4E).opacity(scheme == .dark ? 0.08 : 0.04))
+        .background {
+            if glass {
+                let palette = GlassPalette(scheme: scheme)
+                isSelected ? palette.selection : palette.sidebar.opacity(0.5)
+            } else {
+                Color(hex: 0xF06A4E).opacity(isSelected ? (scheme == .dark ? 0.20 : 0.12) : (scheme == .dark ? 0.08 : 0.04))
+            }
+        }
+        .actionPointer()
         .contentShape(Rectangle())
         .onTapGesture {
             model.selectUncommittedInHistory()
         }
     }
 
-    private var commitDetailPane: some View {
+    private func commitDetailPane(width: CGFloat) -> some View {
         HSplitView {
             // Left: Either inline Uncommitted Changes + Quick Commit OR Commit Metadata + Changed Files
             VStack(alignment: .leading, spacing: 10) {
@@ -655,7 +691,7 @@ struct HistoryView: View {
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
-                                .background(isSelected ? GitXTheme.accentColor(for: model.repository.accentIndex).opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .background(isSelected ? repositoryAccent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     model.selectCommitFile(file.path)
@@ -671,7 +707,7 @@ struct HistoryView: View {
                 }
             }
             .workspacePanel(padding: 12)
-            .frame(minWidth: WorkspaceLayoutMetrics.historyDetailLeftMinWidth, idealWidth: 300, maxWidth: 480)
+            .frame(minWidth: WorkspaceLayoutMetrics.historyDetailLeftMinWidth, idealWidth: glass ? min(480, max(200, width * 0.35)) : 300, maxWidth: 480)
 
             // Right: Conflict Resolver or Diff
             if model.isSelectingUncommittedInHistory, let file = model.selectedFile {
@@ -712,7 +748,7 @@ struct HistoryView: View {
 
     private var inlineUncommittedPane: some View {
         let isChangeListMode = model.changesViewMode == .changelists
-        let repoAccent = GitXTheme.accentColor(for: model.repository.accentIndex)
+        let repoAccent = repositoryAccent
 
         return VStack(alignment: .leading, spacing: 8) {
             VStack(spacing: 7) {
@@ -1158,11 +1194,12 @@ struct HistoryView: View {
         .padding(.leading, 16 + indent)
         .padding(.trailing, 6)
         .padding(.vertical, 3.5)
-        .background(isSelected ? GitXTheme.accentColor(for: model.repository.accentIndex).opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(isSelected ? repositoryAccent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture {
             model.selectFile(file, staged: false)
         }
+        .actionPointer(.grabIdle)
         .draggable(file.path)
         .contextMenu {
             if !list.isExcludedFromCommit {
@@ -1462,11 +1499,12 @@ struct HistoryView: View {
         .padding(.leading, 16 + indent)
         .padding(.trailing, 6)
         .padding(.vertical, 3.5)
-        .background(isSelected ? GitXTheme.accentColor(for: model.repository.accentIndex).opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(isSelected ? repositoryAccent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture {
             model.selectFile(file, staged: false)
         }
+        .actionPointer(.grabIdle)
         .draggable(file.path)
         .contextMenu {
             Button(isChecked ? lang.t("取消勾选提交", "Exclude from Commit") : lang.t("勾选加入提交", "Include in Commit")) {
@@ -1561,6 +1599,7 @@ struct HistoryView: View {
 }
 
 private struct HistoryCommitRowHoverWrapper<Content: View>: View {
+    @Environment(\.isGlassUI) private var glass
     let isSelected: Bool
     let accentColor: Color
     @ViewBuilder let content: Content
@@ -1572,9 +1611,10 @@ private struct HistoryCommitRowHoverWrapper<Content: View>: View {
         content
             .background(
                 isSelected
-                    ? accentColor.opacity(0.14)
+                    ? (glass ? GlassPalette(scheme: scheme).selection : accentColor.opacity(0.14))
                     : (isHovered ? GitXTheme.subtleFill(scheme: scheme).opacity(0.7) : Color.clear)
             )
+            .actionPointer()
             .onHover { isHovered = $0 }
     }
 }

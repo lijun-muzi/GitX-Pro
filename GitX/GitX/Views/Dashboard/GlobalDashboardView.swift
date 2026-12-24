@@ -5,80 +5,29 @@ struct GlobalDashboardView: View {
     @Environment(WindowSession.self) private var session
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
+    @Environment(\.isGlassUI) private var isGlassUI
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var narrow = false
 
-    private let columns = [
-        GridItem(.adaptive(minimum: 270, maximum: 400), spacing: 14)
-    ]
+    private var palette: GlassPalette { GlassPalette(scheme: scheme) }
+    private var compact: Bool { isGlassUI && narrow }
+
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: isGlassUI ? 290 : 270, maximum: 400), spacing: 14)]
+    }
 
     var body: some View {
-        @Bindable var bindableStore = store
-
         SlimScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 // Hero Banner
                 GradientHeroBanner(accentIndex: 2) {
-                    HStack(alignment: .center, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                Text(lang.t("今天", "Today"))
-                                    .font(.system(size: 26, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.white)
-                                Text(DateDisplay.fullDateString(from: Date(), language: lang))
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.92))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
-                                    .background(Color.white.opacity(0.2), in: Capsule())
-                            }
-                            Text(store.isBatchFetching ? store.batchProgressText : lang.t("统一掌控全部本地仓库状态、批量同步与年度提交脉络", "Track all local repositories, batch sync, and yearly commit activity"))
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.84))
-                        }
-
-                        Spacer()
-
-                        // Hero Quick Action Pills
-                        HStack(spacing: 8) {
-                            heroActionButton(
-                                title: store.isBatchFetching ? lang.t("抓取中...", "Fetching...") : lang.t("全部 Fetch", "Fetch All"),
-                                icon: "arrow.triangle.2.circlepath",
-                                highlighted: true,
-                                disabled: store.isBatchFetching
-                            ) {
-                                Task { await store.fetchAllRepositories() }
-                            }
-
-                            if store.missingCount > 0 {
-                                heroActionButton(
-                                    title: lang.t("清理失效 (\(store.missingCount))", "Clean Missing (\(store.missingCount))"),
-                                    icon: "trash",
-                                    highlighted: false
-                                ) {
-                                    store.cleanupMissingRepositories()
-                                }
-                            }
-
-                            if SourcetreeImporter.canImport() {
-                                heroActionButton(
-                                    title: lang.t("导入 Sourcetree", "Import Sourcetree"),
-                                    icon: "square.and.arrow.down.on.square",
-                                    highlighted: false
-                                ) {
-                                    store.showSourcetreeImportSheet = true
-                                }
-                            }
-
-                            heroActionButton(
-                                title: lang.t("扫描目录", "Scan Folder"),
-                                icon: "doc.text.magnifyingglass",
-                                highlighted: false
-                            ) {
-                                store.showScanSheet = true
-                            }
-                        }
+                    if isGlassUI {
+                        overviewHeader
+                    } else {
+                        classicHeader
                     }
                 } content: {
-                    HStack(spacing: 12) {
+                    DashboardMetrics(compact: compact) {
                         HeroKPITile(
                             title: lang.t("全部仓库", "All Repositories"),
                             value: "\(store.topLevelRepositories.count)",
@@ -105,10 +54,14 @@ struct GlobalDashboardView: View {
                 // Compact Cross-Repo Heatmap Card
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        HStack(spacing: 6) {
-                            Image(systemName: "flame.fill")
-                                .font(.system(size: 13))
-                                .foregroundStyle(Color(hex: 0x39B87A))
+                        let heading = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+                                              : AnyLayout(HStackLayout(spacing: 6))
+                        heading {
+                            if !isGlassUI {
+                                Image(systemName: "flame.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Color(hex: 0x39B87A))
+                            }
                             Text(lang.t("跨仓库提交热力图", "Cross-Repo Commit Heatmap"))
                                 .font(.system(size: 14, weight: .semibold))
                             if let stats = store.globalStats {
@@ -119,7 +72,7 @@ struct GlobalDashboardView: View {
                         }
                         Spacer()
                         Button {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            withAnimation(isGlassUI ? (reduceMotion ? nil : .easeInOut(duration: 0.16)) : .spring(response: 0.3, dampingFraction: 0.85)) {
                                 session.selectedDestination = .globalStats
                             }
                         } label: {
@@ -129,12 +82,14 @@ struct GlobalDashboardView: View {
                                 Image(systemName: "arrow.right")
                                     .font(.system(size: 10, weight: .bold))
                             }
-                            .foregroundStyle(Color(hex: 0x1E8E62))
+                            .foregroundStyle(isGlassUI ? palette.accent : Color(hex: 0x1E8E62))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(Color(hex: 0x39B87A).opacity(0.12), in: Capsule())
+                            .background(isGlassUI ? palette.selection : Color(hex: 0x39B87A).opacity(0.12), in: Capsule())
                         }
                         .buttonStyle(.plain)
+                        .fixedSize(horizontal: isGlassUI, vertical: false)
+                        .actionPointer()
                     }
 
                     if store.isLoadingGlobalStats && store.globalStats == nil {
@@ -154,59 +109,9 @@ struct GlobalDashboardView: View {
                             .frame(maxWidth: .infinity, minHeight: 72)
                     }
                 }
-                .glassCard(cornerRadius: 20, padding: 16)
+                .glassCard(cornerRadius: isGlassUI ? 12 : 20, padding: compact ? 12 : 16)
 
-                // Filter bar + view toggle + search
-                HStack(spacing: 12) {
-                    GlassPillSegmentedControl(
-                        options: RepoFilter.allCases,
-                        selection: $bindableStore.activeFilter,
-                        label: { "\($0.title(in: lang)) (\(store.count(for: $0)))" }
-                    )
-
-                    Spacer()
-
-                    HStack(spacing: 7) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                        TextField(lang.t("搜索仓库名称或路径...", "Search repository name or path..."), text: $bindableStore.searchText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                            .frame(width: 220)
-                        if !store.searchText.isEmpty {
-                            Button {
-                                store.searchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7.5)
-                    .background {
-                        Capsule(style: .continuous)
-                            .fill(GitXTheme.cardSurface(scheme: scheme))
-                            .overlay {
-                                Capsule(style: .continuous)
-                                    .strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
-                            }
-                    }
-
-                    GlassCircleIconButton(
-                        symbol: store.settings.showCompactDashboard ? "square.grid.2x2" : "list.bullet",
-                        size: 34,
-                        iconSize: 13,
-                        useCardSurface: true,
-                        help: store.settings.showCompactDashboard ? lang.t("切换为卡片网格", "Switch to Card Grid") : lang.t("切换为紧凑列表", "Switch to Compact List")
-                    ) {
-                        store.settings.showCompactDashboard.toggle()
-                        store.saveSettings()
-                    }
-                }
+                repositoryControls
 
                 // Repository Cards or Compact List
                 if store.topLevelRepositories.isEmpty {
@@ -218,12 +123,12 @@ struct GlobalDashboardView: View {
                         .frame(maxWidth: .infinity, minHeight: 120)
                         .glassCard()
                 } else if store.settings.showCompactDashboard {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: isGlassUI ? 1 : 8) {
                         ForEach(store.filteredRepositories) { repo in
                             compactRepoRow(repo)
                         }
                     }
-                    .glassCard(cornerRadius: 20, padding: 10)
+                    .glassCard(cornerRadius: isGlassUI ? 12 : 20, padding: isGlassUI ? 5 : 10)
                 } else {
                     LazyVGrid(columns: columns, spacing: 14) {
                         ForEach(store.filteredRepositories) { repo in
@@ -232,9 +137,193 @@ struct GlobalDashboardView: View {
                     }
                 }
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, compact ? 16 : 24)
             .padding(.top, 18)
-            .padding(.bottom, 92) // Safe space for floating dock
+            .padding(.bottom, isGlassUI && session.isSidebarVisible ? 28 : 92)
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 800 } action: { narrow = $0 }
+    }
+
+    private var overviewHeader: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(lang.t("全局总览", "Overview"))
+                    .font(.system(size: 22, weight: .semibold))
+                Text(store.isBatchFetching ? store.batchProgressText : DateDisplay.fullDateString(from: Date(), language: lang))
+                    .font(.callout)
+                    .foregroundStyle(palette.secondary)
+            }
+            Spacer(minLength: 0)
+            Button {
+                Task { await store.fetchAllRepositories() }
+            } label: {
+                Label(store.isBatchFetching ? lang.t("抓取中…", "Fetching…") : lang.t("全部抓取", "Fetch All"),
+                      systemImage: "arrow.triangle.2.circlepath")
+            }
+            .buttonStyle(GlassSecondaryButtonStyle())
+            .fixedSize()
+            .disabled(store.isBatchFetching)
+
+            Menu {
+                Button {
+                    store.showScanSheet = true
+                } label: {
+                    Label(lang.t("扫描目录", "Scan Folder"), systemImage: "doc.text.magnifyingglass")
+                }
+                if SourcetreeImporter.canImport() {
+                    Button {
+                        store.showSourcetreeImportSheet = true
+                    } label: {
+                        Label(lang.t("导入 Sourcetree", "Import Sourcetree"), systemImage: "square.and.arrow.down.on.square")
+                    }
+                }
+                if store.missingCount > 0 {
+                    Divider()
+                    Button(role: .destructive) {
+                        store.cleanupMissingRepositories()
+                    } label: {
+                        Label(lang.t("清理失效 (\(store.missingCount))", "Clean Missing (\(store.missingCount))"), systemImage: "trash")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(width: 32, height: 32)
+                    .background(palette.sidebar, in: Circle())
+                    .contentShape(Circle())
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .actionPointer()
+            .accessibilityLabel(lang.t("更多仓库操作", "More Repository Actions"))
+            .help(lang.t("更多仓库操作", "More Repository Actions"))
+        }
+    }
+
+    private var classicHeader: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(lang.t("今天", "Today"))
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                    Text(DateDisplay.fullDateString(from: Date(), language: lang))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.2), in: Capsule())
+                }
+                Text(store.isBatchFetching ? store.batchProgressText : lang.t("统一掌控全部本地仓库状态、批量同步与年度提交脉络", "Track all local repositories, batch sync, and yearly commit activity"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.84))
+            }
+
+            Spacer()
+
+            // Hero Quick Action Pills
+            HStack(spacing: 8) {
+                heroActionButton(
+                    title: store.isBatchFetching ? lang.t("抓取中...", "Fetching...") : lang.t("全部 Fetch", "Fetch All"),
+                    icon: "arrow.triangle.2.circlepath",
+                    highlighted: true,
+                    disabled: store.isBatchFetching
+                ) {
+                    Task { await store.fetchAllRepositories() }
+                }
+
+                if store.missingCount > 0 {
+                    heroActionButton(
+                        title: lang.t("清理失效 (\(store.missingCount))", "Clean Missing (\(store.missingCount))"),
+                        icon: "trash",
+                        highlighted: false
+                    ) {
+                        store.cleanupMissingRepositories()
+                    }
+                }
+
+                if SourcetreeImporter.canImport() {
+                    heroActionButton(
+                        title: lang.t("导入 Sourcetree", "Import Sourcetree"),
+                        icon: "square.and.arrow.down.on.square",
+                        highlighted: false
+                    ) {
+                        store.showSourcetreeImportSheet = true
+                    }
+                }
+
+                heroActionButton(
+                    title: lang.t("扫描目录", "Scan Folder"),
+                    icon: "doc.text.magnifyingglass",
+                    highlighted: false
+                ) {
+                    store.showScanSheet = true
+                }
+            }
+        }
+    }
+
+    private var repositoryControls: some View {
+        @Bindable var bindableStore = store
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                             : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            GlassPillSegmentedControl(
+                options: RepoFilter.allCases,
+                selection: $bindableStore.activeFilter,
+                label: { "\($0.title(in: lang)) (\(store.count(for: $0)))" }
+            )
+
+            if !compact { Spacer() }
+
+            HStack(spacing: 12) {
+                searchField
+                GlassCircleIconButton(
+                    symbol: store.settings.showCompactDashboard ? "square.grid.2x2" : "list.bullet",
+                    size: 34,
+                    iconSize: 13,
+                    useCardSurface: true,
+                    help: store.settings.showCompactDashboard ? lang.t("切换为卡片网格", "Switch to Card Grid") : lang.t("切换为紧凑列表", "Switch to Compact List")
+                ) {
+                    store.settings.showCompactDashboard.toggle()
+                    store.saveSettings()
+                }
+            }
+        }
+    }
+
+    private var searchField: some View {
+        @Bindable var bindableStore = store
+        return HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            TextField(lang.t("搜索仓库名称或路径...", "Search repository name or path..."), text: $bindableStore.searchText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .frame(width: compact ? nil : 220)
+            if !store.searchText.isEmpty {
+                Button {
+                    store.searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .actionPointer()
+                .accessibilityLabel(lang.t("清除搜索", "Clear Search"))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7.5)
+        .background {
+            Capsule(style: .continuous)
+                .fill(isGlassUI ? palette.sidebar : GitXTheme.cardSurface(scheme: scheme))
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(isGlassUI ? palette.border : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
+                }
         }
     }
 
@@ -242,21 +331,22 @@ struct GlobalDashboardView: View {
         VStack(spacing: 14) {
             ZStack {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(GitXTheme.accentGradient(for: 1))
+                    .fill(isGlassUI ? AnyShapeStyle(palette.selection) : AnyShapeStyle(GitXTheme.accentGradient(for: 1)))
                     .frame(width: 58, height: 58)
                 Image(systemName: "arrow.triangle.branch")
                     .font(.system(size: 26, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(isGlassUI ? palette.accent : Color.white)
             }
             Text(lang.t("欢迎使用 GitX", "Welcome to GitX"))
-                .font(.system(size: 19, weight: .bold, design: .rounded))
+                .font(isGlassUI ? .system(size: 19, weight: .semibold) : .system(size: 19, weight: .bold, design: .rounded))
             Text(lang.t("你可以一键导入 Sourcetree 里现有的项目分组，也可以扫描代码目录或手动添加本地仓库。", "Import your existing Sourcetree groups in one click, scan a code folder, or add local repositories manually."))
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
 
-            HStack(spacing: 12) {
+            let actions = compact ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 12))
+            actions {
                 if SourcetreeImporter.canImport() {
                     Button {
                         store.showSourcetreeImportSheet = true
@@ -306,6 +396,11 @@ struct GlobalDashboardView: View {
 }
 
 private struct DashboardRepoCardView: View {
+    @Environment(\.isGlassUI) private var isGlassUI
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var palette: GlassPalette { GlassPalette(scheme: scheme) }
+
     let repo: SavedRepository
     let summary: RepositoryStatusSummary?
     @Environment(AppStore.self) private var store
@@ -321,28 +416,28 @@ private struct DashboardRepoCardView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(repo.name)
-                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                            .font(isGlassUI ? .system(size: 14, weight: .semibold) : .system(size: 14.5, weight: .bold, design: .rounded))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         if repo.isPinned {
                             Image(systemName: "pin.fill")
                                 .font(.system(size: 9.5))
-                                .foregroundStyle(GitXTheme.accentColor(for: repo.accentIndex))
+                                .foregroundStyle(isGlassUI ? palette.accent : GitXTheme.accentColor(for: repo.accentIndex))
                         }
                     }
                     Text(repo.abbreviatedPath)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: isGlassUI ? 11 : 10.5))
+                        .foregroundStyle(isGlassUI ? AnyShapeStyle(palette.secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: isGlassUI && isHovered && summary?.isMissing != true ? 92 : 4)
 
                 if summary?.isMissing == true {
-                    StatusBadgePill(text: lang.t("已失效", "Missing"), icon: "exclamationmark.triangle.fill", tint: Color(hex: 0xF59E0B), filled: true)
-                } else if let summary {
-                    StatusBadgePill(text: summary.currentBranch, icon: "arrow.triangle.branch", tint: GitXTheme.accentColor(for: repo.accentIndex))
+                    StatusBadgePill(text: lang.t("已失效", "Missing"), icon: "exclamationmark.triangle.fill", tint: isGlassUI ? palette.secondary : Color(hex: 0xF59E0B), filled: !isGlassUI)
+                } else if let summary, !isGlassUI || !isHovered {
+                    StatusBadgePill(text: summary.currentBranch, icon: "arrow.triangle.branch", tint: isGlassUI ? palette.accent : GitXTheme.accentColor(for: repo.accentIndex))
                 }
             }
 
@@ -354,29 +449,32 @@ private struct DashboardRepoCardView: View {
 
                 HStack(spacing: 6) {
                     if summary.conflictedCount > 0 {
-                        StatusBadgePill(text: lang.t("冲突 \(summary.conflictedCount)", "\(summary.conflictedCount) conflicts"), tint: Color(hex: 0xEF4444), filled: true)
+                        StatusBadgePill(text: lang.t("冲突 \(summary.conflictedCount)", "\(summary.conflictedCount) conflicts"), tint: isGlassUI ? Color.red : Color(hex: 0xEF4444), filled: !isGlassUI)
                     }
                     if summary.totalDirtyCount > 0 {
-                        StatusBadgePill(text: lang.t("改动 \(summary.totalDirtyCount)", "\(summary.totalDirtyCount) dirty"), tint: Color(hex: 0xF06A4E))
+                        StatusBadgePill(text: lang.t("改动 \(summary.totalDirtyCount)", "\(summary.totalDirtyCount) dirty"), tint: isGlassUI ? palette.accent : Color(hex: 0xF06A4E))
                     } else {
-                        StatusBadgePill(text: lang.t("工作区干净", "Clean"), icon: "checkmark", tint: Color(hex: 0x10B981))
+                        StatusBadgePill(text: lang.t("工作区干净", "Clean"), icon: "checkmark", tint: isGlassUI ? palette.secondary : Color(hex: 0x10B981))
                     }
                     if summary.aheadCount > 0 {
-                        StatusBadgePill(text: "↑\(summary.aheadCount)", tint: Color(hex: 0x3B82F6))
+                        StatusBadgePill(text: "↑\(summary.aheadCount)", tint: isGlassUI ? palette.accent : Color(hex: 0x3B82F6))
                     }
                     if summary.behindCount > 0 {
-                        StatusBadgePill(text: "↓\(summary.behindCount)", tint: Color(hex: 0x8B5CF6))
+                        StatusBadgePill(text: "↓\(summary.behindCount)", tint: isGlassUI ? palette.accent : Color(hex: 0x8B5CF6))
                     }
                     Spacer()
                     Text(DateDisplay.relativeString(from: summary.lastCommitDate, language: lang))
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(isGlassUI ? AnyShapeStyle(palette.secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
                 }
+            } else if isGlassUI && summary == nil {
+                ProgressView().controlSize(.small)
+                    .frame(maxWidth: .infinity, minHeight: 38)
             } else {
                 HStack {
                     Text(lang.t("本地目录已移动或被删除", "Directory moved or deleted"))
                         .font(.system(size: 12))
-                        .foregroundStyle(Color(hex: 0xD97706))
+                        .foregroundStyle(isGlassUI ? palette.secondary : Color(hex: 0xD97706))
                     Spacer()
                     Button(lang.t("移除记录", "Remove")) {
                         store.removeRepository(repo.id)
@@ -385,14 +483,28 @@ private struct DashboardRepoCardView: View {
                 }
             }
         }
-        .glassCard(cornerRadius: 18, padding: 16)
-        .scaleEffect(isHovered ? 1.012 : 1.0)
-        .animation(.spring(response: 0.24, dampingFraction: 0.8), value: isHovered)
+        .glassCard(cornerRadius: isGlassUI ? 12 : 18, padding: 16)
+        .overlay {
+            if isGlassUI && isHovered {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.accent.opacity(0.4))
+                    .allowsHitTesting(false)
+            }
+        }
+        .scaleEffect(!isGlassUI && isHovered ? 1.012 : 1.0)
+        .animation(isGlassUI ? (reduceMotion ? nil : .easeOut(duration: 0.12)) : .spring(response: 0.24, dampingFraction: 0.8), value: isHovered)
+        .actionPointer()
         .onHover { isHovered = $0 }
         .onTapGesture {
             session.selectedDestination = .repository(repo.id)
         }
         .contextMenu {
+            if isGlassUI && summary?.isMissing != true {
+                Button(lang.t("抓取", "Fetch")) {
+                    Task { await store.fetchSingleRepository(repo) }
+                }
+                Divider()
+            }
             Button(lang.t("设置项目图标...", "Set Project Icon...")) {
                 store.chooseRepositoryIconPanel(for: repo.id)
             }
@@ -427,7 +539,13 @@ private struct DashboardRepoCardView: View {
                     }
                 }
                 .padding(4)
-                .background(.ultraThinMaterial, in: Capsule())
+                .background {
+                    if isGlassUI {
+                        NavigationGlass(shape: Capsule())
+                    } else {
+                        Capsule().fill(.ultraThinMaterial)
+                    }
+                }
                 .padding(8)
                 .transition(.opacity)
             }
@@ -439,11 +557,13 @@ private struct DashboardRepoCardView: View {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.primary)
-                .frame(width: 24, height: 24)
+                .frame(width: isGlassUI ? 28 : 24, height: isGlassUI ? 28 : 24)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(help)
+        .actionPointer()
     }
 }
 
@@ -491,6 +611,9 @@ private struct HeroActionPillButton: View {
 }
 
 private struct DashboardCompactRepoRow: View {
+    @Environment(\.isGlassUI) private var isGlassUI
+    private var palette: GlassPalette { GlassPalette(scheme: scheme) }
+
     let repo: SavedRepository
     let summary: RepositoryStatusSummary?
     @Environment(AppStore.self) private var store
@@ -504,27 +627,30 @@ private struct DashboardCompactRepoRow: View {
             RepoAvatarBadge(name: repo.name, accentIndex: repo.accentIndex, size: 32, cornerRadius: 8.5, imagePath: store.iconPath(for: repo))
             Text(repo.name)
                 .font(.system(size: 13.5, weight: .semibold))
-                .frame(width: 170, alignment: .leading)
+                .frame(width: isGlassUI ? 140 : 170, alignment: .leading)
                 .lineLimit(1)
             if let summary, !summary.isMissing {
-                StatusBadgePill(text: summary.currentBranch, icon: "arrow.triangle.branch", tint: GitXTheme.accentColor(for: repo.accentIndex))
+                StatusBadgePill(text: summary.currentBranch, icon: "arrow.triangle.branch", tint: isGlassUI ? palette.accent : GitXTheme.accentColor(for: repo.accentIndex))
                 Text(summary.lastCommitSubject ?? "")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
                 if summary.totalDirtyCount > 0 {
-                    StatusBadgePill(text: lang.t("改动 \(summary.totalDirtyCount)", "\(summary.totalDirtyCount) dirty"), tint: Color(hex: 0xF06A4E))
+                    StatusBadgePill(text: lang.t("改动 \(summary.totalDirtyCount)", "\(summary.totalDirtyCount) dirty"), tint: isGlassUI ? palette.accent : Color(hex: 0xF06A4E))
                 }
                 if summary.aheadCount > 0 {
-                    StatusBadgePill(text: "↑\(summary.aheadCount)", tint: Color(hex: 0x3B82F6))
+                    StatusBadgePill(text: "↑\(summary.aheadCount)", tint: isGlassUI ? palette.accent : Color(hex: 0x3B82F6))
                 }
                 Text(DateDisplay.relativeString(from: summary.lastCommitDate, language: lang))
                     .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(isGlassUI ? AnyShapeStyle(palette.secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
                     .frame(width: 72, alignment: .trailing)
+            } else if isGlassUI && summary == nil {
+                Spacer()
+                ProgressView().controlSize(.small)
             } else {
-                StatusBadgePill(text: lang.t("已失效", "Missing"), tint: Color(hex: 0xF59E0B), filled: true)
+                StatusBadgePill(text: lang.t("已失效", "Missing"), tint: isGlassUI ? palette.secondary : Color(hex: 0xF59E0B), filled: !isGlassUI)
                 Spacer()
                 Button(lang.t("移除", "Remove")) { store.removeRepository(repo.id) }
                     .buttonStyle(GlassDestructiveButtonStyle(size: .compact))
@@ -533,16 +659,18 @@ private struct DashboardCompactRepoRow: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9.5)
         .background(
-            isHovered ? GitXTheme.subtleFill(scheme: scheme) : GitXTheme.subtleFill(scheme: scheme).opacity(0.45),
+            isGlassUI ? (isHovered ? palette.selection : Color.clear)
+                : GitXTheme.subtleFill(scheme: scheme).opacity(isHovered ? 1 : 0.45),
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay {
-            if isHovered {
+            if isHovered && !isGlassUI {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
             }
         }
         .contentShape(Rectangle())
+        .actionPointer()
         .onHover { isHovered = $0 }
         .onTapGesture {
             session.selectedDestination = .repository(repo.id)

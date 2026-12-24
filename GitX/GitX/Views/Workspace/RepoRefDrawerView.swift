@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct RepoRefDrawerView: View {
+    @Environment(\.isGlassUI) private var glass
     @Bindable var model: RepositoryWorkspaceModel
     var width: CGFloat = WorkspaceLayoutMetrics.refDrawerRegularWidth
     @Environment(AppStore.self) private var store
@@ -76,7 +77,7 @@ struct RepoRefDrawerView: View {
                         if results.worktrees.isEmpty {
                             Text(lang.t("暂无工作树", "No worktrees"))
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                         } else {
@@ -100,7 +101,7 @@ struct RepoRefDrawerView: View {
                         if results.stashes.isEmpty {
                             Text(lang.t("暂无贮藏", "No stashes"))
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                         } else {
@@ -138,7 +139,7 @@ struct RepoRefDrawerView: View {
                         if results.tags.isEmpty {
                             Text(lang.t("暂无标签", "No tags"))
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                         } else {
@@ -154,6 +155,7 @@ struct RepoRefDrawerView: View {
             .onChange(of: term) { collapsedResults.removeAll() }
         }
         .frame(width: width)
+        .background { if glass { GlassPalette(scheme: scheme).sidebar.opacity(0.52) } }
         .workspacePanel()
         .onAppear {
             if model.worktrees.count > 1 {
@@ -200,22 +202,23 @@ struct RepoRefDrawerView: View {
                         HStack(spacing: 5) {
                             Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
                                 .frame(width: 10)
                             Image(systemName: icon)
                                 .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(tint)
+                                .foregroundStyle(glass ? GlassPalette(scheme: scheme).secondary : tint)
                             Text(title)
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Text("\(count)")
                                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(glass ? AnyShapeStyle(GlassPalette(scheme: scheme).secondary) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
                             Spacer(minLength: 2)
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .actionPointer()
 
                     if let onAdd {
                         GlassCircleIconButton(
@@ -298,7 +301,7 @@ struct RepoRefDrawerView: View {
                     .frame(width: 13)
                 Text(title)
                     .font(.system(size: 12, weight: branch.isCurrent ? .bold : .regular))
-                    .foregroundStyle(branch.isCurrent ? Color.primary : Color.primary.opacity(0.84))
+                    .foregroundStyle(branch.isCurrent ? (glass ? GlassPalette(scheme: scheme).accent : Color.primary) : Color.primary.opacity(0.84))
                     .lineLimit(term.isEmpty ? 1 : nil)
                     .fixedSize(horizontal: false, vertical: true)
                     .truncationMode(.middle)
@@ -582,6 +585,7 @@ struct RepoRefDrawerView: View {
 }
 
 private struct DrawerHoverRow<Content: View>: View {
+    @Environment(\.isGlassUI) private var glass
     let isActive: Bool
     @ViewBuilder let content: Content
 
@@ -592,10 +596,11 @@ private struct DrawerHoverRow<Content: View>: View {
         content
             .background(
                 isActive
-                    ? Color(hex: 0x10B981).opacity(scheme == .dark ? 0.16 : 0.11)
+                    ? (glass ? GlassPalette(scheme: scheme).selection : Color(hex: 0x10B981).opacity(scheme == .dark ? 0.16 : 0.11))
                     : (isHovered ? GitXTheme.subtleFill(scheme: scheme) : Color.clear),
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
+            .actionPointer()
             .onHover { isHovered = $0 }
     }
 }

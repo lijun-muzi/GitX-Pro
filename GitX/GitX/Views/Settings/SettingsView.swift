@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct SettingsView: View {
+    @Environment(\.isGlassUI) private var glass
     @Environment(AppStore.self) private var store
     @Environment(\.appLanguage) private var lang
     @Environment(\.colorScheme) private var scheme
@@ -48,9 +49,9 @@ struct SettingsView: View {
                     HStack(spacing: 8) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(GitXTheme.accentGradient(for: accentIndex))
+                                .fill(glass ? AnyShapeStyle(GlassPalette.primaryButton) : AnyShapeStyle(GitXTheme.accentGradient(for: accentIndex)))
                                 .frame(width: 24, height: 24)
-                                .shadow(color: GitXTheme.accentColor(for: accentIndex).opacity(0.32), radius: 5, x: 0, y: 2)
+                                .shadow(color: glass ? .clear : GitXTheme.accentColor(for: accentIndex).opacity(0.32), radius: 5, x: 0, y: 2)
                             Image(systemName: selectedTab.icon)
                                 .font(.system(size: 11.5, weight: .bold))
                                 .foregroundStyle(.white)

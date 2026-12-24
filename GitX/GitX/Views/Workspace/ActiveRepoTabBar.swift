@@ -285,6 +285,7 @@ private struct PreviousRepoSwitchPill: View {
 }
 
 private struct ActiveRepoTabChip: View {
+    @Environment(\.isGlassUI) private var glass
     let repo: SavedRepository
     let summary: RepositoryStatusSummary?
     let isActive: Bool
@@ -301,7 +302,7 @@ private struct ActiveRepoTabChip: View {
     @State private var isHovered = false
 
     private var accent: Color {
-        GitXTheme.accentColor(for: repo.accentIndex)
+        glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: repo.accentIndex)
     }
 
     private var effectiveHovered: Bool {
@@ -349,10 +350,10 @@ private struct ActiveRepoTabChip: View {
                     if summary.totalDirtyCount > 0 {
                         Text("\(summary.totalDirtyCount)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(glass ? GlassPalette(scheme: scheme).secondary : Color.white)
                             .padding(.horizontal, 5.5)
                             .padding(.vertical, 1.5)
-                            .background(Color(hex: 0xF06A4E), in: Capsule())
+                            .background(glass ? Color.primary.opacity(0.075) : Color(hex: 0xF06A4E), in: Capsule())
                     }
                 }
             }
@@ -374,6 +375,8 @@ private struct ActiveRepoTabChip: View {
                 )
             }
 
+            .actionPointer(isBeingDragged ? .grabActive : .grabIdle)
+
             if !isPinned {
                 Button {
                     withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
@@ -387,6 +390,7 @@ private struct ActiveRepoTabChip: View {
                         .background(GitXTheme.subtleFill(scheme: scheme), in: Circle())
                 }
                 .buttonStyle(.plain)
+                .actionPointer()
                 .padding(.trailing, 7)
                 .opacity(showCloseButton ? 1 : 0)
                 .allowsHitTesting(showCloseButton)
@@ -394,7 +398,10 @@ private struct ActiveRepoTabChip: View {
             }
         }
         .background {
-            if isActive {
+            if glass {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(isActive ? GlassPalette(scheme: scheme).control : effectiveHovered ? GitXTheme.subtleFill(scheme: scheme) : .clear)
+            } else if isActive {
                 Capsule(style: .continuous)
                     .fill(GitXTheme.cardSurface(scheme: scheme))
                     .overlay {

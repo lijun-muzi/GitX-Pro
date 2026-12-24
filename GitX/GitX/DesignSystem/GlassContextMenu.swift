@@ -75,6 +75,7 @@ enum GlassMenuEntry: Identifiable {
 }
 
 struct GlassContextMenuContent {
+    var glass = false
     var header: GlassMenuHeader? = nil
     var width: CGFloat = 248
     var entries: [GlassMenuEntry]
@@ -300,6 +301,7 @@ final class GlassContextMenuController {
                     self?.resizeActivePanel(to: newSize)
                 }
             )
+            .environment(\.isGlassUI, content.glass)
             .environment(\.colorScheme, colorScheme)
             .environment(\.appLanguage, language)
         )
@@ -552,12 +554,14 @@ private struct GlassContextMenuPanelView: View {
         .frame(width: content.width, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .background {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(
-                    scheme == .dark
+            if content.glass {
+                NavigationGlass(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(scheme == .dark
                         ? Color(hex: 0x161A24).opacity(0.76)
-                        : Color.white.opacity(0.74)
-                )
+                        : Color.white.opacity(0.74))
+            }
         }
         .overlay {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -716,6 +720,7 @@ private struct GlassContextMenuActionRow: View {
         }
         .buttonStyle(.plain)
         .disabled(item.isDisabled)
+        .actionPointer()
         .onHover { isHovered = $0 }
     }
 }
@@ -778,6 +783,7 @@ private struct GlassContextMenuSubmenuSection: View {
                 .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
             .buttonStyle(.plain)
+            .actionPointer()
             .onHover { isHovered = $0 }
 
             if isExpanded {
@@ -871,6 +877,7 @@ private struct GlassContextMenuSubmenuOptionRow: View {
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
+        .actionPointer()
         .onHover { isHovered = $0 }
     }
 }
@@ -919,12 +926,14 @@ private struct GlassContextMenuModifier: ViewModifier {
     let contentBuilder: () -> GlassContextMenuContent
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.isGlassUI) private var glass
     @Environment(\.appLanguage) private var lang
 
     func body(content: Content) -> some View {
         content.overlay {
             RightClickCatcherRepresentable { screenPoint, appearance in
-                let menuContent = contentBuilder()
+                var menuContent = contentBuilder()
+                menuContent.glass = glass
                 GlassContextMenuController.shared.show(
                     content: menuContent,
                     atScreenPoint: screenPoint,
@@ -952,6 +961,7 @@ struct GlassMenuAnchorButton<Label: View>: View {
     @ViewBuilder let label: (_ isHovered: Bool, _ isOpen: Bool) -> Label
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.isGlassUI) private var glass
     @Environment(\.appLanguage) private var lang
     @State private var isHovered = false
     @State private var isOpen = false
@@ -963,7 +973,8 @@ struct GlassMenuAnchorButton<Label: View>: View {
                 GlassContextMenuController.shared.dismiss()
                 return
             }
-            let menuContent = content()
+            var menuContent = content()
+            menuContent.glass = glass
             isOpen = true
             if let anchorView, let window = anchorView.window {
                 let rectInWindow = anchorView.convert(anchorView.bounds, to: nil)
@@ -994,6 +1005,7 @@ struct GlassMenuAnchorButton<Label: View>: View {
                 .background(AnchorViewResolver(anchorView: $anchorView))
         }
         .buttonStyle(.plain)
+        .actionPointer()
         .onHover { isHovered = $0 }
         .help(helpText)
     }

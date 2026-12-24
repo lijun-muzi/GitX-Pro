@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SidebarView: View {
+    @Environment(\.isGlassUI) private var glass
     @Environment(AppStore.self) private var store
     @Environment(WindowSession.self) private var session
     @Environment(\.colorScheme) private var scheme
@@ -40,8 +41,8 @@ struct SidebarView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.leading, 156)
-            .frame(height: 48)
+            .padding(.leading, glass ? 146 : 156)
+            .frame(height: glass ? 41 : 48)
             .background(TitlebarDragZoomArea())
 
             // Elevated Search Capsule with embedded ⌘K
@@ -93,7 +94,8 @@ struct SidebarView: View {
             .padding(.bottom, 10)
 
             // Pinned quick-navigation cards (always visible above scroll area)
-            HStack(spacing: 8) {
+            let navigation = glass ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
+            navigation {
                 quickNavCard(
                     title: lang.t("全局总览", "Overview"),
                     icon: "square.grid.2x2.fill",
@@ -371,9 +373,13 @@ struct SidebarView: View {
             .padding(.vertical, 10)
         }
         .background {
-            GitXTheme.sidebarBackground(scheme: scheme)
-                .ignoresSafeArea()
+            if glass {
+                NavigationGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous), sidebar: true)
+            } else {
+                GitXTheme.sidebarBackground(scheme: scheme).ignoresSafeArea()
+            }
         }
+        .padding(glass ? 7 : 0)
         .sheet(item: $sidebarRemoveTarget) { target in
             RemoveWorktreeSheet(model: target.model, worktree: target.worktree)
         }
@@ -431,41 +437,62 @@ struct SidebarView: View {
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4.5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isSelected ? .white : tint)
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isSelected ? .white : .primary.opacity(0.86))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                if let badge {
-                    Text(badge)
-                        .font(.system(size: 9, weight: .bold, design: .rounded))
-                        .foregroundStyle(tint)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(isSelected ? Color.white.opacity(0.92) : tint.opacity(0.16), in: Capsule())
-                        .fixedSize(horizontal: true, vertical: false)
+        let palette = GlassPalette(scheme: scheme)
+        return Button(action: action) {
+            if glass {
+                HStack(spacing: 9) {
+                    Image(systemName: icon).frame(width: 18)
+                    Text(title)
+                    Spacer()
+                    if let badge { Text(badge).monospacedDigit().font(.callout) }
                 }
+                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? palette.accent : Color.primary)
+                .padding(.horizontal, 9)
+                .frame(height: 33)
+                .background(isSelected ? palette.selection : .clear, in: RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
+            } else {
+                classicNavigationLabel(title, icon: icon, tint: tint, badge: badge, isSelected: isSelected)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 7)
-            .background {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(isSelected ? AnyShapeStyle(LinearGradient(colors: [tint, tint.opacity(0.82)], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(GitXTheme.cardSurface(scheme: scheme)))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(isSelected ? Color.white.opacity(0.28) : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
-                    }
-                    .shadow(color: isSelected ? tint.opacity(0.28) : Color.black.opacity(scheme == .dark ? 0.14 : 0.03), radius: isSelected ? 8 : 4, x: 0, y: 2)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
+        .actionPointer()
+    }
+
+    private func classicNavigationLabel(_ title: String, icon: String, tint: Color, badge: String?, isSelected: Bool) -> some View {
+        HStack(spacing: 4.5) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isSelected ? .white : tint)
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isSelected ? .white : .primary.opacity(0.86))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            if let badge {
+                Text(badge)
+                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(isSelected ? Color.white.opacity(0.92) : tint.opacity(0.16), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 7)
+        .background {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(isSelected ? AnyShapeStyle(LinearGradient(colors: [tint, tint.opacity(0.82)], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(GitXTheme.cardSurface(scheme: scheme)))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(isSelected ? Color.white.opacity(0.28) : GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
+                }
+                .shadow(color: isSelected ? tint.opacity(0.28) : Color.black.opacity(scheme == .dark ? 0.14 : 0.03), radius: isSelected ? 8 : 4, x: 0, y: 2)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 
     private func sectionHeader(_ title: String, count: Int, isDropTargeted: Bool = false) -> some View {
@@ -497,7 +524,7 @@ struct SidebarView: View {
         let isSelected = session.selectedDestination == .repository(repo.id)
         let summary = store.statusSummaries[repo.id]
         let isInsertTarget = dropTargetRepoId == repo.id
-        let accent = GitXTheme.accentColor(for: repo.accentIndex)
+        let accent = glass ? GlassPalette(scheme: scheme).accent : GitXTheme.accentColor(for: repo.accentIndex)
         let children = store.childWorktrees(for: repo.id)
         let query = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let searchMatchedChildren: [SavedRepository] = query.isEmpty ? children : children.filter { child in
@@ -517,19 +544,21 @@ struct SidebarView: View {
         return VStack(alignment: .leading, spacing: 2) {
             SidebarHoverableRow(isSelected: isSelected, accentColor: accent) {
                 HStack(spacing: 9) {
-                    RepoAvatarBadge(name: repo.name, accentIndex: repo.accentIndex, size: 26, cornerRadius: 7, imagePath: store.iconPath(for: repo))
+                    RepoAvatarBadge(name: repo.name, accentIndex: repo.accentIndex, size: glass ? 19 : 26, cornerRadius: 7, imagePath: store.iconPath(for: repo))
+                        .foregroundStyle(glass && isSelected ? accent : Color.secondary)
 
                     VStack(alignment: .leading, spacing: 1.5) {
                         Text(repo.name)
                             .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(summary?.isMissing == true ? .secondary : .primary)
+                            .foregroundStyle(summary?.isMissing == true ? Color.secondary : glass && isSelected ? accent : Color.primary)
                             .lineLimit(1)
                         HStack(spacing: 5) {
                             if let summary, !summary.isMissing {
                                 Text(summary.currentBranch)
                                     .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(glass ? GlassPalette(scheme: scheme).secondary : Color(nsColor: .tertiaryLabelColor))
                                     .lineLimit(1)
+                                    .help(summary.currentBranch)
                             } else if summary?.isMissing == true {
                                 Text(lang.t("路径失效", "Missing Path"))
                                     .font(.system(size: 10.5, weight: .semibold))
@@ -581,10 +610,10 @@ struct SidebarView: View {
                                 if summary.totalDirtyCount > 0 {
                                     Text("\(summary.totalDirtyCount)")
                                         .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(glass ? GlassPalette(scheme: scheme).secondary : Color.white)
                                         .padding(.horizontal, 5.5)
                                         .padding(.vertical, 1.5)
-                                        .background(Color(hex: 0xF06A4E), in: Capsule())
+                                        .background(glass ? Color.primary.opacity(0.075) : Color(hex: 0xF06A4E), in: Capsule())
                                 }
                             }
                         }
@@ -607,6 +636,7 @@ struct SidebarView: View {
             .onTapGesture {
                 session.selectedDestination = .repository(repo.id)
             }
+            .actionPointer(.grabIdle)
             .onDrag {
                 draggingRepoId = repo.id
                 return NSItemProvider(object: repo.id.uuidString as NSString)
@@ -728,7 +758,7 @@ struct SidebarView: View {
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
-                                    .background(Color(hex: 0xF06A4E), in: Capsule())
+                                    .background(glass ? GlassPalette.primaryButton : Color(hex: 0xF06A4E), in: Capsule())
                             }
                         }
                     }
@@ -947,6 +977,7 @@ private struct AddPopoverItemRow: View {
 // MARK: - Isolated Hover Row
 
 private struct SidebarHoverableRow<Content: View>: View {
+    @Environment(\.isGlassUI) private var glass
     let isSelected: Bool
     let accentColor: Color
     @ViewBuilder let content: Content
@@ -956,7 +987,10 @@ private struct SidebarHoverableRow<Content: View>: View {
     var body: some View {
         content
             .background {
-                if isSelected {
+                if glass && isSelected {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(GlassPalette(scheme: scheme).selection)
+                } else if isSelected {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(GitXTheme.cardSurface(scheme: scheme))
                         .overlay {
@@ -975,7 +1009,7 @@ private struct SidebarHoverableRow<Content: View>: View {
                 }
             }
             .overlay(alignment: .leading) {
-                if isSelected {
+                if isSelected && !glass {
                     Capsule()
                         .fill(accentColor)
                         .frame(width: 3, height: 18)
