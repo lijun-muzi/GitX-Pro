@@ -98,7 +98,6 @@ struct SettingsView: View {
                     .padding(.bottom, 20)
                 }
                 .id(selectedTab)
-                .background { if glass { GlassPalette(scheme: scheme).canvas } }
                 .clipped()
                 .contentShape(Rectangle())
             }

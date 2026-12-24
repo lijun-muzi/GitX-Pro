@@ -25,11 +25,9 @@ struct RepositoryWorkspaceView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
                     .padding(.bottom, 10)
-                    .overlay(alignment: .bottom) { if glass { Divider() } }
 
                 workspaceBody(workspaceWidth: workspaceWidth)
                     .padding(.top, glass ? 10 : 0)
-                    .background { if glass { GlassPalette(scheme: scheme).canvas } }
             }
             .frame(width: workspaceWidth, height: max(1, workspaceGeo.size.height), alignment: .topLeading)
         }

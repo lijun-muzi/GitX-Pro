@@ -382,27 +382,13 @@ struct SidebarView: View {
         .background {
             if glass {
                 NavigationGlass(shape: panel, role: .sidebar)
+                    // Contain the glass shadow without painting over the window in the gutter.
+                    .clipShape(panel)
             } else {
                 GitXTheme.sidebarBackground(scheme: scheme).ignoresSafeArea()
             }
         }
         .padding(inset)
-        .overlay {
-            if glass {
-                // Cover only the gutter and any shadow spilling into it. The
-                // rounded opening keeps the adjustable window backdrop visible.
-                GeometryReader { proxy in
-                    let bounds = CGRect(origin: .zero, size: proxy.size)
-                    Path { path in
-                        path.addRect(bounds)
-                        path.addPath(panel.path(in: bounds.insetBy(dx: inset, dy: inset)))
-                    }
-                    .fill(GlassPalette(scheme: scheme).canvas, style: FillStyle(eoFill: true))
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-        }
         .sheet(item: $sidebarRemoveTarget) { target in
             RemoveWorktreeSheet(model: target.model, worktree: target.worktree)
         }

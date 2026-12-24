@@ -209,7 +209,7 @@ struct ActiveRepoTabBar: View {
             .overlay(alignment: .bottom) {
                 let highlighted = isDropTargetedEnd || (store.activeTabDrag?.hoveredTargetSessionId == session.id && store.activeTabDrag?.sourceSessionId != session.id)
                 Rectangle()
-                    .fill(highlighted ? Color(hex: 0x3B82F6).opacity(0.75) : glass ? GlassPalette(scheme: scheme).border : GitXTheme.cardBorder(scheme: scheme))
+                    .fill(highlighted ? Color(hex: 0x3B82F6).opacity(0.75) : glass ? Color.primary.opacity(0.05) : GitXTheme.cardBorder(scheme: scheme))
                     .frame(height: highlighted ? 2 : 1)
                     .allowsHitTesting(false)
             }

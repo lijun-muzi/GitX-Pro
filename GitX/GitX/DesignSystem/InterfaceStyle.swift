@@ -101,34 +101,40 @@ struct AppWindowBackground: View {
     let accentIndex: Int
     @Environment(\.isGlassUI) private var glass
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.navigationTransparency) private var amount
 
     var body: some View {
         ZStack {
-            if glass && amount > 0 { WindowMaterial() }
-            switch style {
-            case .standard:
-                if glass {
-                    GlassPalette(scheme: scheme).canvas.opacity(1 - amount)
-                } else {
-                    AmbientCanvasBackground(accentIndex: accentIndex)
-                }
-            case .softGradient:
-                let defaultOpacity = 1 - Double(GlassTransparency.standard) / 100
+            if !glass && style == .standard {
+                AmbientCanvasBackground(accentIndex: accentIndex)
+            } else {
+                let canvas = GlassPalette(scheme: scheme).canvas
+                if glass && amount > 0 { WindowMaterial() }
+                // Fade the window material continuously through the header and
+                // margins. Individual data and code panels own their solid fills.
                 LinearGradient(
-                    colors: scheme == .dark
-                        ? [Color(hex: 0x252A32), Color(hex: 0x242529), Color(hex: 0x30282E)]
-                        : [Color(hex: 0xEAF2FA), Color(hex: 0xF8F9FB), Color(hex: 0xF7EDF2)],
-                    startPoint: .topLeading, endPoint: UnitPoint(x: 1, y: 0.4)
+                    colors: [canvas.opacity(1 - amount), canvas],
+                    startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55)
                 )
-                // Preserve the subtle tint as more of the neutral material shows through.
-                .saturation(max(1, defaultOpacity / (1 - amount)))
-                .opacity(1 - amount)
+                if style == .softGradient {
+                    // Keep the tint independent of the glass transparency slider.
+                    wash(Color(hex: scheme == .dark ? 0x3A5F90 : 0x9DCBFF), from: .topLeading)
+                    wash(Color(hex: scheme == .dark ? 0x714269 : 0xF9B0D4), from: .topTrailing)
+                }
             }
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private func wash(_ tint: Color, from corner: UnitPoint) -> some View {
+        let strength = contrast == .increased ? 0.20 : 0.40
+        return EllipticalGradient(
+            colors: [tint.opacity(strength), tint.opacity(strength * 0.42), tint.opacity(0)],
+            center: corner, startRadiusFraction: 0.04, endRadiusFraction: 0.9
+        )
     }
 }
 

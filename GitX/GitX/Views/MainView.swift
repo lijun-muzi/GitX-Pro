@@ -3,7 +3,6 @@ import SwiftUI
 
 struct MainView: View {
     @Environment(\.isGlassUI) private var glass
-    @Environment(\.colorScheme) private var scheme
     let session: WindowSession
     @Environment(AppStore.self) private var store
     @Environment(\.openWindow) private var openWindow
@@ -92,7 +91,6 @@ struct MainView: View {
                             }
                         }
                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                        .background { if glass && isGlobal { GlassPalette(scheme: scheme).canvas } }
                         .clipped()
                         .contentShape(Rectangle())
                         // At the exact titlebar boundary AppKit can extend the global
