@@ -146,8 +146,26 @@ final class RepositoryWorkspaceModel {
 
     var selectedFile: GitFileChange?
     var selectedFileIsStaged: Bool = false
-    var activeDiffFiles: [DiffFile] = []
-    var isLoadingDiff: Bool = false
+
+    private struct DiffTarget: Equatable {
+        let path: String
+        let head: String?
+        let file: GitFileChange
+        let staged: Bool
+        let mode: ChangesViewMode
+    }
+
+    private var selectedDiffTarget: DiffTarget? {
+        guard let file = selectedFile, !file.isConflicted, !statusSummary.isMissing else { return nil }
+        return DiffTarget(path: repository.path, head: statusSummary.lastCommitHash,
+                          file: file, staged: selectedFileIsStaged, mode: changesViewMode)
+    }
+
+    private var diffTarget: DiffTarget?
+    private var diffFiles: [DiffFile] = []
+    var activeDiffFiles: [DiffFile] { diffTarget == selectedDiffTarget ? diffFiles : [] }
+    // Leave the native table mounted while refreshing the same preview.
+    var isLoadingDiff: Bool { activeDiffFiles.isEmpty && diffLoadTask != nil }
 
     // Conflict Resolution & In-Progress Operation
     var operationInProgress: GitOperationInProgress? = nil
@@ -369,6 +387,7 @@ final class RepositoryWorkspaceModel {
         historyRequest = nil
         isLoadingHistory = false
         diffLoadTask?.cancel()
+        diffLoadTask = nil
         conflictLoadTask?.cancel()
         commitSelectTask?.cancel()
         commitFileDiffTask?.cancel()
@@ -402,16 +421,17 @@ final class RepositoryWorkspaceModel {
     func setChangesViewMode(_ mode: ChangesViewMode) {
         guard changesViewMode != mode else { return }
         appStore?.setChangesViewMode(mode)
-        if let selected = selectedFile {
-            let isStagedSelection = mode == .staging ? selectedFileIsStaged : false
-            selectedFileIsStaged = isStagedSelection
-            diffLoadTask?.cancel()
-            diffLoadTask = Task { [weak self] in
-                await self?.loadDiff(for: selected, staged: isStagedSelection)
-            }
-        } else {
+        if selectedFile == nil {
             autoSelectFirstFile()
+        } else {
+            refreshDiffForModeChange()
         }
+    }
+
+    func refreshDiffForModeChange() {
+        guard let file = selectedFile, !file.isConflicted, diffTarget?.mode != changesViewMode else { return }
+        selectedFileIsStaged = changesViewMode == .staging && file.isStaged && !file.isUnstaged
+        refreshSelectedDiff()
     }
 
     var selectedFilesForChangeListCommit: [GitFileChange] {
@@ -702,6 +722,8 @@ final class RepositoryWorkspaceModel {
     // The workspace owns these reads. A transient SwiftUI tab can disappear
     // while another window or the next tab still needs the same data.
     func loadInitialIfNeeded() async {
+        // Settings may have changed while this repository was in a background tab.
+        refreshDiffForModeChange()
         if let initialRequest {
             await initialRequest.value
         } else if hasLoadedInitial {
@@ -742,9 +764,7 @@ final class RepositoryWorkspaceModel {
         await refreshStatusAndChanges()
         switch selectedTab {
         case .changes:
-            if let file = selectedFile {
-                await loadDiff(for: file, staged: selectedFileIsStaged)
-            }
+            await diffLoadTask?.value
             await loadBranchesAndMeta(force: true)
         case .history:
             await loadHistory(reset: true)
@@ -774,7 +794,10 @@ final class RepositoryWorkspaceModel {
         if appStore?.statusSummaries[repository.id] != snapshot.summary {
             appStore?.statusSummaries[repository.id] = snapshot.summary
         }
-        guard !snapshot.summary.isMissing else { return }
+        guard !snapshot.summary.isMissing else {
+            refreshSelectedDiff()
+            return
+        }
         if operationInProgress != currentOperation { operationInProgress = currentOperation }
         // Rebuilding the file trees and reconciling changelists is unnecessary
         // when only file contents changed. Always reload the selected diff below.
@@ -790,10 +813,9 @@ final class RepositoryWorkspaceModel {
                 }
             }
             if let updated = stillExists {
-                selectedFile = updated
+                if sel != updated { selectedFile = updated }
+                refreshSelectedDiff()
                 if updated.isConflicted {
-                    diffLoadTask?.cancel()
-                    activeDiffFiles = []
                     if activeConflictFile?.path != updated.path
                         || activeConflictFile == nil
                         || activeConflictFile?.hasAnySelection == false {
@@ -802,10 +824,6 @@ final class RepositoryWorkspaceModel {
                 } else {
                     conflictLoadTask?.cancel()
                     activeConflictFile = nil
-                    diffLoadTask?.cancel()
-                    diffLoadTask = Task { [weak self] in
-                        await self?.loadDiff(for: updated, staged: self?.selectedFileIsStaged ?? false)
-                    }
                 }
             } else {
                 activeConflictFile = nil
@@ -825,7 +843,7 @@ final class RepositoryWorkspaceModel {
                 selectFile(first, staged: false)
             } else {
                 selectedFile = nil
-                activeDiffFiles = []
+                refreshSelectedDiff()
             }
             return
         }
@@ -835,24 +853,19 @@ final class RepositoryWorkspaceModel {
             selectFile(firstStaged, staged: true)
         } else {
             selectedFile = nil
-            activeDiffFiles = []
+            refreshSelectedDiff()
         }
     }
 
     func selectFile(_ file: GitFileChange, staged: Bool) {
         selectedFile = file
         selectedFileIsStaged = staged
+        refreshSelectedDiff()
         if file.isConflicted {
-            diffLoadTask?.cancel()
-            activeDiffFiles = []
             loadConflictFile(for: file, force: true)
         } else {
             conflictLoadTask?.cancel()
             activeConflictFile = nil
-            diffLoadTask?.cancel()
-            diffLoadTask = Task { [weak self] in
-                await self?.loadDiff(for: file, staged: staged)
-            }
         }
     }
 
@@ -1113,21 +1126,33 @@ final class RepositoryWorkspaceModel {
         }
     }
 
-    private func loadDiff(for file: GitFileChange, staged: Bool) async {
-        isLoadingDiff = true
-        defer { isLoadingDiff = false }
-        do {
-            let files: [DiffFile]
-            if changesViewMode == .changelists {
-                files = try await GitService.diffAgainstHead(at: repository.path, file: file)
+    private func refreshSelectedDiff() {
+        diffLoadTask?.cancel()
+        let target = selectedDiffTarget
+        if diffTarget != target {
+            diffTarget = target
+            diffFiles = []
+        }
+        guard let target else {
+            diffLoadTask = nil
+            return
+        }
+        diffLoadTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let files: [DiffFile]?
+            if target.mode == .changelists {
+                files = try? await GitService.diffAgainstHead(at: target.path, file: target.file)
             } else {
-                files = try await GitService.diff(at: repository.path, file: file, staged: staged)
+                files = try? await GitService.diff(at: target.path, file: target.file, staged: target.staged)
             }
-            guard !Task.isCancelled else { return }
-            activeDiffFiles = files
-        } catch {
-            guard !Task.isCancelled else { return }
-            activeDiffFiles = []
+            guard !Task.isCancelled, let self else { return }
+            self.diffLoadTask = nil
+            guard target == self.selectedDiffTarget else {
+                self.diffTarget = nil
+                self.diffFiles = []
+                return
+            }
+            self.diffFiles = files ?? []
         }
     }
 

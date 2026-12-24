@@ -7,9 +7,9 @@ import SwiftUI
 struct NavigationLens: Equatable {
     let frame: CGRect
     let strength: CGFloat
+    let baseHeight: CGFloat
 
-    static let slide = Animation.interpolatingSpring(stiffness: 196, damping: 21)
-    static let tabMotion = Animation.timingCurve(0.18, 0.82, 0.24, 1, duration: 0.16)
+    static let slide = Animation.interpolatingSpring(LensMotion.travel)
 
     // Distance to the item's edge, not its centre. A long label must keep
     // its entire hit area even when the next item is much shorter.
@@ -25,22 +25,22 @@ struct NavigationLens: Equatable {
         }?.key
     }
 
-    static func expanded(_ rect: CGRect, lift: CGFloat) -> CGRect {
+    static func expanded(_ rect: CGRect, lift: CGFloat, verticalGrowth: CGFloat = 0.35) -> CGRect {
         let t = min(1.15, max(0, lift))
-        return rect.insetBy(dx: -rect.width * 0.06 * t, dy: -rect.height * 0.175 * t)
+        return rect.insetBy(dx: -rect.width * 0.06 * t, dy: -rect.height * verticalGrowth * t / 2)
     }
 
-    // The middle magnifies by 12%. The outer 35% of the bevel pulls a
-    // progressively deeper sample in from the rim, with no jump at the join.
+    // The outer 35% of the bevel eases from true size at the edge to
+    // magnification in the centre. Bound the displacement for long titles.
     static func bandWidth(height: CGFloat, strength: CGFloat) -> CGFloat {
         height * (0.42 + 0.2775 * strength) * 0.35
     }
 
-    static func sampleInset(depth: CGFloat, height: CGFloat, strength: CGFloat) -> CGFloat {
-        guard height > 0 else { return 0 }
+    static func magnification(depth: CGFloat, width: CGFloat, height: CGFloat, strength: CGFloat) -> CGFloat {
+        guard height > 0, width > 0, strength > 0 else { return 1 }
         let t = min(1, max(0, depth / bandWidth(height: height, strength: strength)))
-        let edge = 1 - t * t * (3 - 2 * t)
-        return height * (6 + 31 * strength) / 80 * 0.9 * strength * pow(edge, 1.6)
+        let blend = t * t * (3 - 2 * t)
+        return 1 + min(0.12, 9 / width) * strength * blend
     }
 }
 
@@ -92,6 +92,63 @@ private struct GlassTrack: ViewModifier {
     }
 }
 
+// LeiBox GlassLens keeps the glass raised while travelling, even if a click
+// was shorter than one frame. Keep separate springs for the travel and the
+// press. The slider's velocity-dependent stretch only affects the artwork.
+// https://leibox.pantoria.cn/docs/animations/liquid-glass-slider
+struct LensMotion {
+    static let travel = Spring(stiffness: 576, damping: 36)
+    private static let press = Spring(stiffness: 484, damping: 26.4)
+    private(set) var rect: CGRect
+    private(set) var lift: CGFloat = 0
+    private var velocity = CGRect.AnimatableData.zero
+    private var liftVelocity: CGFloat = 0
+
+    init(rect: CGRect) { self.rect = rect }
+
+    // CGRect animates its origin and size separately. Track the centre so a
+    // change in label width alone can't pull the reflection sideways.
+    var direction: CGFloat {
+        let speed = velocity.first.first + velocity.second.first / 2
+        return min(1, max(-1, speed / 1000))
+    }
+
+    var bounds: CGRect {
+        let stretch = abs(direction) * 0.04
+        // Leave vertical room for the crest in a 40 pt scrolling tab strip.
+        // The small negative part of the spring compresses on landing.
+        let box = NavigationLens.expanded(rect, lift: lift, verticalGrowth: 0.22)
+        let compression = min(0.12, max(0, -lift))
+        return box.insetBy(dx: rect.width * (0.06 * compression - 0.5 * stretch),
+                           dy: rect.height * (0.11 * compression + 0.225 * stretch))
+    }
+
+    // Preserve velocity on retarget. Never use the animation clock to
+    // change the selection or to decide whether a click was successful.
+    mutating func step(to target: CGRect, held: Bool, scrubbing: Bool, dt: TimeInterval) -> Bool {
+        if scrubbing {
+            rect = target
+            velocity = .zero
+        } else {
+            Self.travel.update(value: &rect.animatableData, velocity: &velocity,
+                               target: target.animatableData, deltaTime: dt)
+        }
+        let travelling = abs(rect.midX - target.midX) > target.width * 0.06
+        let goal: CGFloat = held || travelling ? 1 : 0
+        Self.press.update(value: &lift, velocity: &liftVelocity, target: goal, deltaTime: dt)
+        let delta = rect.animatableData - target.animatableData
+        if delta.magnitudeSquared < 0.01 && velocity.magnitudeSquared < 4 &&
+            abs(lift - goal) < 0.005 && abs(liftVelocity) < 0.1 {
+            rect = target
+            velocity = .zero
+            lift = goal
+            liftVelocity = 0
+            return false
+        }
+        return true
+    }
+}
+
 private struct SelectionMotion<Selection: Equatable>: ViewModifier {
     let selection: Selection
     let space: Namespace.ID
@@ -101,64 +158,108 @@ private struct SelectionMotion<Selection: Equatable>: ViewModifier {
     @Environment(\.navigationTransparency) private var amount
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lens = LensMotion(rect: .zero)
+    @State private var lastFrame: TimeInterval?
+
+    private struct Target: Equatable {
+        let selection: Selection
+        let frame: CGRect?
+        let press: CGRect?
+        let scrubbing: Bool
+        let enabled: Bool
+    }
 
     func body(content: Content) -> some View {
-        let motion = !reduceMotion && amount > 0 && contrast != .increased
-        let rect = press ?? frame ?? .zero
-        let animation = motion && frame != nil && !scrubbing ? NavigationLens.tabMotion : nil
-        // One interruptible trip to the pressed item. Releasing at the same
-        // destination only settles the lens. Scrubbing tracks the pointer 1:1.
+        let enabled = !reduceMotion && amount > 0 && contrast != .increased
+        let target = Target(selection: selection, frame: frame, press: press, scrubbing: scrubbing, enabled: enabled)
+        let moving = enabled && frame != nil && (lastFrame != nil || press != nil)
+        let bounds = moving ? lens.bounds : frame ?? .zero
+        let strength = moving ? min(1, max(0, lens.lift)) : 0
         content
             .coordinateSpace(name: space)
-            .modifier(TravelingPill(rect: rect, lift: motion && press != nil ? 1 : 0))
-            .animation(animation, value: selection)
-            .animation(animation, value: press)
-    }
-}
-
-private struct TravelingPill: AnimatableModifier {
-    var rect: CGRect
-    var lift: CGFloat
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.navigationTransparency) private var amount
-
-    var animatableData: AnimatablePair<CGRect.AnimatableData, CGFloat> {
-        get { .init(rect.animatableData, lift) }
-        set { rect.animatableData = newValue.first; lift = newValue.second }
-    }
-
-    func body(content: Content) -> some View {
-        let palette = GlassPalette(scheme: scheme)
-        let glass = amount > 0 && contrast != .increased
-        let t = glass && !rect.isEmpty ? min(1, max(0, lift)) : 0
-        let bounds = NavigationLens.expanded(rect, lift: glass ? lift : 0)
-        content
-            .environment(\.navigationLens, t > 0.001 ? NavigationLens(frame: bounds, strength: t) : nil)
+            .environment(\.navigationLens, strength > 0.045
+                ? NavigationLens(frame: bounds, strength: strength, baseHeight: lens.rect.height) : nil)
             .background(alignment: .topLeading) {
                 if !bounds.isEmpty {
-                    Capsule()
-                        .fill((glass ? palette.restingPill : palette.selectedSegment).opacity(1 - t * 0.81))
-                        .overlay {
-                            if t > 0 {
-                                GlassEdge(shape: Capsule(), lift: t).opacity(t * 0.72)
-                            } else if contrast == .increased {
-                                Capsule().strokeBorder(Color.primary.opacity(0.5))
-                            }
-                        }
-                        .shadow(color: .black.opacity(0.28 * t), radius: bounds.height * 0.25, y: bounds.height * 0.16)
+                    LensPill(strength: strength, direction: moving ? lens.direction : 0)
                         .frame(width: bounds.width, height: bounds.height)
                         .offset(x: bounds.minX, y: bounds.minY)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
             }
+            .background {
+                // Only the moving control needs a display clock. Resting and
+                // held lenses, including controls in inactive panes, are idle.
+                if let lastFrame {
+                    TimelineView(.animation) { tick in
+                        Color.clear.onChange(of: tick.date) {
+                            let now = CACurrentMediaTime()
+                            advance(target, at: now, dt: now - lastFrame)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .onChange(of: target, initial: true) { old, next in
+                guard next.enabled, old.enabled, let from = old.frame, let to = next.frame,
+                      old.selection != next.selection || old.press != next.press || next.scrubbing else {
+                    lastFrame = nil
+                    lens = LensMotion(rect: next.frame ?? .zero)
+                    return
+                }
+                if lastFrame == nil && old.press == nil { lens = LensMotion(rect: from) }
+                if from == to && old.press == nil && next.press == nil { return }
+                let now = CACurrentMediaTime()
+                advance(next, at: now, dt: lastFrame.map { now - $0 } ?? 1.0 / 60)
+            }
+    }
+
+    private func advance(_ target: Target, at now: TimeInterval, dt: TimeInterval) {
+        guard let goal = target.press ?? target.frame else { return }
+        let running = lens.step(to: goal, held: target.press != nil, scrubbing: target.scrubbing,
+                                dt: min(1.0 / 30, max(0, dt)))
+        lastFrame = running ? now : nil
+    }
+}
+
+private struct LensPill: View {
+    let strength: CGFloat
+    let direction: CGFloat
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.navigationTransparency) private var amount
+
+    var body: some View {
+        let palette = GlassPalette(scheme: scheme)
+        let glass = amount > 0 && contrast != .increased
+        Capsule()
+            .fill(glass ? palette.restingPill.opacity(1 - amount * 0.22 - strength * 0.65) : palette.selectedSegment)
+            .overlay {
+                if glass {
+                    if strength > 0.01 {
+                        // A reflection rolls across the same surface as it moves.
+                        // No second stroke or shadow at the transition to clear glass.
+                        Capsule().fill(RadialGradient(
+                            colors: [.white.opacity(strength * (scheme == .dark ? 0.14 : 0.33)), .clear],
+                            center: UnitPoint(x: 0.5 + 0.42 * direction, y: -0.16),
+                            startRadius: 0, endRadius: 44
+                        ))
+                    }
+                    GlassEdge(shape: Capsule(), lift: strength).opacity(0.46 + 0.18 * strength)
+                } else if contrast == .increased {
+                    Capsule().strokeBorder(Color.primary.opacity(0.5))
+                }
+            }
+            .shadow(color: .black.opacity(glass ? 0.07 + 0.09 * strength : 0),
+                    radius: 1.8 + 4 * strength, y: 0.7 + 2 * strength)
     }
 }
 
 private struct RefractableLabel: ViewModifier {
     let frame: CGRect?
     @Environment(\.navigationLens) private var lens
+    @Environment(\.displayScale) private var scale
 
     func body(content: Content) -> some View {
         let covered = frame.map { lens?.frame.intersects($0) == true } ?? false
@@ -169,7 +270,7 @@ private struct RefractableLabel: ViewModifier {
                     let local = lens.frame.offsetBy(dx: -frame.minX, dy: -frame.minY)
                     Canvas { context, size in
                         guard let artwork = context.resolveSymbol(id: 0) else { return }
-                        draw(artwork, in: &context, size: size, rect: local, strength: lens.strength)
+                        draw(artwork, in: &context, size: size, rect: local, height: lens.baseHeight, strength: lens.strength)
                     } symbols: {
                         content.tag(0)
                     }
@@ -183,7 +284,7 @@ private struct RefractableLabel: ViewModifier {
     // Reuse a single resolved symbol. Sample concentric bands only where the
     // lens crosses artwork. Hard clip adjacent bands to avoid hairline gaps.
     private func draw(_ artwork: GraphicsContext.ResolvedSymbol, in context: inout GraphicsContext,
-                      size: CGSize, rect: CGRect, strength: CGFloat) {
+                      size: CGSize, rect: CGRect, height: CGFloat, strength: CGFloat) {
         let bounds = CGRect(origin: .zero, size: size)
         guard rect.intersects(bounds) else {
             context.draw(artwork, in: bounds)
@@ -193,9 +294,8 @@ private struct RefractableLabel: ViewModifier {
         outside.clip(to: Capsule().path(in: rect), style: FillStyle(antialiased: false), options: .inverse)
         outside.draw(artwork, in: bounds)
 
-        let height = rect.height / (1 + 0.35 * strength)
         let band = NavigationLens.bandWidth(height: height, strength: strength)
-        let steps = max(1, Int(ceil(band * 2)))
+        let steps = min(14, max(1, Int(ceil(band * scale * strength))))
         for i in 0...steps {
             let depth = CGFloat(i) * band / CGFloat(steps)
             let inner = depth + band / CGFloat(steps)
@@ -207,17 +307,13 @@ private struct RefractableLabel: ViewModifier {
             }
             var layer = context
             layer.clip(to: clip, style: FillStyle(eoFill: true, antialiased: false))
-            let pull = NavigationLens.sampleInset(depth: (depth + inner) / 2, height: height, strength: strength)
-            let zoom = 1 + 0.12 * strength
-            // The strongest bend crosses the outside edge of the letter.
-            // Diffuse that reflection, leaving the centre perfectly sharp.
-            let rim = strength * (1 - depth / band)
-            if rim > 0.01 {
-                layer.addFilter(.blur(radius: rim * 1.2))
-                layer.opacity = 1 - rim * 0.5
-            }
+            // Match the undistorted glyph exactly at the seam. Pulling a
+            // second sample from the centre here would repeat strokes of CJK
+            // characters. Only composite the bands, with no per-band blur.
+            let zoom = NavigationLens.magnification(depth: depth, width: rect.width,
+                                                    height: height, strength: strength)
             layer.translateBy(x: rect.midX, y: rect.midY)
-            layer.scaleBy(x: zoom * box.width / max(1, box.width - pull * 2), y: zoom)
+            layer.scaleBy(x: zoom, y: zoom)
             layer.translateBy(x: -rect.midX, y: -rect.midY)
             layer.draw(artwork, in: bounds)
         }

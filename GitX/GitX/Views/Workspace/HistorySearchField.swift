@@ -43,12 +43,12 @@ struct HistorySearchField: View {
                     }
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                 }
-                .foregroundStyle(filters.isEmpty ? Color.secondary : Color.accentColor)
+                .foregroundStyle(filters.isEmpty && !showingOptions ? Color.secondary : Color.accentColor)
                 .fixedSize()
                 .frame(height: 25)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SearchActionStyle(active: showingOptions))
             .help(hint)
             .accessibilityLabel(lang.t("筛选提交", "Filter commits"))
             .accessibilityValue(hint)

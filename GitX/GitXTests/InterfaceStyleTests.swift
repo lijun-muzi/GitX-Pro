@@ -64,17 +64,83 @@ struct InterfaceStyleTests {
         #expect(abs(moving.height - 43.2) < 0.001)
     }
 
-    @Test func refractionTapersFromRimWithoutBendingTheCenterAtRest() {
-        let h: CGFloat = 32
-        #expect(NavigationLens.sampleInset(depth: 0, height: h, strength: 0) == 0)
-        let band = NavigationLens.bandWidth(height: h, strength: 1)
-        let samples = (0...24).map {
-            NavigationLens.sampleInset(depth: CGFloat($0) / 24 * band, height: h, strength: 1)
+    @Test func workspaceStackOnlyKeepsTheLastVisitedOpenTab() {
+        let a = UUID(), b = UUID(), c = UUID()
+        let open = [a, b, c]
+        let first = WorkspaceStack.mountedIDs(a, recent: [], open: open)
+        #expect(first == [a])
+        let second = WorkspaceStack.mountedIDs(b, recent: first, open: open)
+        #expect(second == [b, a])
+        let back = WorkspaceStack.mountedIDs(a, recent: second, open: open)
+        #expect(back == [a, b])
+        let third = WorkspaceStack.mountedIDs(c, recent: back, open: open)
+        #expect(third == [c, a])
+        #expect(WorkspaceStack.mountedIDs(c, recent: third, open: [b, c]) == [c])
+    }
+
+    @Test(arguments: [60.0, 120.0])
+    func quickClickLiftsWhileTravellingAndSpringsBackWithoutAPress(hz: Double) {
+        let origin = CGRect(x: 0, y: 0, width: 145, height: 31)
+        let target = CGRect(x: 149, y: 0, width: 83, height: 31)
+        var lens = LensMotion(rect: origin)
+        var maxLift: CGFloat = 0
+        var rightmost = origin.midX
+        var settled = false
+        for _ in 0..<Int(hz) {
+            let moving = lens.step(to: target, held: false, scrubbing: false, dt: 1 / hz)
+            maxLift = max(maxLift, lens.lift)
+            rightmost = max(rightmost, lens.rect.midX)
+            #expect(lens.bounds.height < 40)
+            #expect(lens.bounds.width > 0)
+            if !moving {
+                settled = true
+                break
+            }
         }
-        #expect(samples[0] > 0)
-        #expect(samples.last == 0)
-        for (outer, inner) in zip(samples, samples.dropFirst()) {
-            #expect(outer >= inner && inner >= 0)
+        #expect(maxLift > 0.65)
+        #expect(rightmost > target.midX)
+        #expect(rightmost < target.midX + 6)
+        #expect(settled)
+        #expect(lens.bounds == target)
+        #expect(lens.lift == 0)
+    }
+
+    @Test func lensCanReverseBeforeLandingAndScrubWithoutMovingTheButtons() {
+        let origin = CGRect(x: 0, y: 0, width: 102, height: 30)
+        let target = origin.offsetBy(dx: 202, dy: 0)
+        var lens = LensMotion(rect: origin)
+        for _ in 0..<4 {
+            let moving = lens.step(to: target, held: true, scrubbing: false, dt: 1.0 / 60)
+            #expect(moving)
+        }
+        let inFlight = lens.rect.midX
+        #expect(inFlight > origin.midX && inFlight < target.midX)
+        let reversing = lens.step(to: origin, held: false, scrubbing: false, dt: 1.0 / 120)
+        #expect(reversing)
+        #expect(abs(lens.rect.midX - inFlight) < 25)
+        let pointer = origin.offsetBy(dx: 44, dy: 0)
+        _ = lens.step(to: pointer, held: true, scrubbing: true, dt: 1.0 / 60)
+        #expect(lens.rect == pointer)
+        for _ in 0..<60 {
+            if !lens.step(to: origin, held: false, scrubbing: false, dt: 1.0 / 60) { break }
+        }
+        #expect(lens.bounds == origin)
+    }
+
+    @Test func refractionMatchesTheOutsideAtTheRimAndStaysSharpAtRest() {
+        let h: CGFloat = 32
+        let band = NavigationLens.bandWidth(height: h, strength: 1)
+        for width: CGFloat in [26, 100, 420] {
+            #expect(NavigationLens.magnification(depth: band, width: width, height: h, strength: 0) == 1)
+            let samples = (0...24).map {
+                NavigationLens.magnification(depth: CGFloat($0) / 24 * band, width: width, height: h, strength: 1)
+            }
+            #expect(samples[0] == 1)
+            #expect(samples[24] > 1)
+            #expect((samples[24] - 1) * width <= 9.001)
+            for (outer, inner) in zip(samples, samples.dropFirst()) {
+                #expect(outer <= inner && inner <= 1.12)
+            }
         }
     }
 

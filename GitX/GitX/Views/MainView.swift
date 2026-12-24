@@ -67,8 +67,7 @@ struct MainView: View {
                                     StatsDashboardView(mode: .global)
                                 case let .repository(id):
                                     if let repo = store.repositories.first(where: { $0.id == id }) {
-                                        RepositoryWorkspaceView(model: store.workspaceModel(for: repo))
-                                            .id(repo.id)
+                                        WorkspaceStack(selected: repo, session: session)
                                     } else {
                                         GlobalDashboardView()
                                     }
@@ -211,6 +210,43 @@ struct MainView: View {
     private func resizeSidebar(from base: CGFloat, by delta: CGFloat, in windowWidth: CGFloat) {
         let width = WorkspaceLayoutMetrics.effectiveSidebarWidth(preferredWidth: base + delta, windowWidth: windowWidth)
         if width != sidebarWidth { sidebarWidth = width }
+    }
+}
+
+// Keep one previously displayed workspace in this window. The restored tab
+// list can include hundreds of repositories that have never been presented.
+struct WorkspaceStack: View {
+    let selected: SavedRepository
+    let session: WindowSession
+    @Environment(AppStore.self) private var store
+    @State private var recent: [UUID] = []
+
+    var body: some View {
+        let ids = Self.mountedIDs(selected.id, recent: recent, open: session.openTabRepoIds)
+        ZStack {
+            // Keep sibling order stable when switching between the same two tabs.
+            ForEach(ids.sorted(), id: \.self) { id in
+                if let repo = store.repositories.first(where: { $0.id == id }) {
+                    let active = selected.id == id
+                    RepositoryWorkspaceView(model: store.workspaceModel(for: repo), isActive: active)
+                        .disabled(!active)
+                        .allowsHitTesting(active)
+                        .accessibilityHidden(!active)
+                        .opacity(active ? 1 : 0)
+                        .animation(nil, value: active)
+                        .zIndex(active ? 1 : 0)
+                        .transition(.identity)
+                }
+            }
+        }
+        .onChange(of: ids, initial: true) { _, ids in recent = ids }
+    }
+
+    static func mountedIDs(_ selected: UUID, recent: [UUID], open: [UUID]) -> [UUID] {
+        guard let previous = recent.first(where: { $0 != selected && open.contains($0) }) else {
+            return [selected]
+        }
+        return [selected, previous]
     }
 }
 

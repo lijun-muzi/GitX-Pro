@@ -44,15 +44,11 @@ struct ActiveRepoTabBar: View {
     @State private var tabFrames: [UUID: CGRect] = [:]
     @State private var pressedTab: UUID?
     @State private var tabStripOverflows = false
+    @State private var visibleTabs: Set<UUID> = []
 
     private var selectedFrame: CGRect? {
         guard case let .repository(id) = session.selectedDestination else { return nil }
         return tabFrames[id]
-    }
-
-    private var openRepos: [SavedRepository] {
-        let lookup = Dictionary(store.repositories.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return session.openTabRepoIds.compactMap { lookup[$0] }
     }
 
     private var isCustomDragAppendingAtEnd: Bool {
@@ -67,7 +63,8 @@ struct ActiveRepoTabBar: View {
     }
 
     var body: some View {
-        let repos = openRepos
+        let lookup = Dictionary(store.repositories.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let repos = session.openTabRepoIds.compactMap { lookup[$0] }
         let stripHeight: CGFloat = 40
         HStack(spacing: 8) {
             GeometryReader { scrollGeo in
@@ -105,7 +102,14 @@ struct ActiveRepoTabBar: View {
                                     } action: { rect in
                                         tabFrames[repo.id] = rect
                                     }
-                                    .onDisappear { tabFrames[repo.id] = nil }
+                                    .onScrollVisibilityChange(threshold: 0.999) { visible in
+                                        if visible { visibleTabs.insert(repo.id) }
+                                        else { visibleTabs.remove(repo.id) }
+                                    }
+                                    .onDisappear {
+                                        tabFrames[repo.id] = nil
+                                        visibleTabs.remove(repo.id)
+                                    }
                                     .id(repo.id)
                                 }
                             }
@@ -149,7 +153,7 @@ struct ActiveRepoTabBar: View {
                     }
                     .onChange(of: session.selectedDestination) { _, newDest in
                         guard case let .repository(id) = newDest,
-                              tabStripOverflows || tabFrames[id] == nil else { return }
+                              (tabStripOverflows && !visibleTabs.contains(id)) || tabFrames[id] == nil else { return }
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
                             proxy.scrollTo(id)
                         }
@@ -209,7 +213,7 @@ struct ActiveRepoTabBar: View {
 
             if repos.count >= 2 {
                 PreviousRepoSwitchPill(
-                    previousRepo: previousRepository(in: store.repositories),
+                    previousRepo: previousRepository(in: lookup),
                     compact: compactSwitcher,
                     onSwitch: {
                         store.switchToPreviousRepository(in: session)
@@ -236,8 +240,7 @@ struct ActiveRepoTabBar: View {
         }
     }
 
-    private func previousRepository(in repositories: [SavedRepository]) -> SavedRepository? {
-        let validLookup = Dictionary(repositories.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    private func previousRepository(in validLookup: [UUID: SavedRepository]) -> SavedRepository? {
         let currentId: UUID?
         if case let .repository(id) = session.selectedDestination {
             currentId = id
@@ -274,7 +277,7 @@ private struct PreviousRepoSwitchPill: View {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.left.arrow.right")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isHovered ? accent : .secondary)
+                    .foregroundStyle(isHovered ? accent : GlassPalette(scheme: scheme).secondary)
 
                 if let previousRepo, !compact {
                     RepoAvatarBadge(
@@ -867,7 +870,7 @@ private final class TabDragSourceNSView: NSView {
         var releasedInside = false
         var cancelled = false
         var lastResolution: DragResolution = .none
-        var lastScreenPoint = NSEvent.mouseLocation
+        var lastScreenPoint = NSPoint.zero
         var activeGhostPanel: TabDragGhostPanel?
 
         // Preview on mouse-down. Only a release inside the same tab commits
@@ -894,12 +897,11 @@ private final class TabDragSourceNSView: NSView {
 
             case .leftMouseDragged:
                 let currentLocal = self.convert(event.locationInWindow, from: nil)
-                let screenPoint = NSEvent.mouseLocation
+                guard didBeginDrag || hypot(currentLocal.x - startInWindow.x, currentLocal.y - startInWindow.y) > 5 else { return }
+                let screenPoint = window.convertPoint(toScreen: event.locationInWindow)
                 lastScreenPoint = screenPoint
 
                 if !didBeginDrag {
-                    let distance = hypot(currentLocal.x - startInWindow.x, currentLocal.y - startInWindow.y)
-                    guard distance > 5 else { return }
                     didBeginDrag = true
                     self.onPress?(false)
                     let (resolution, state, badgeText, badgeColor) = self.evaluateTarget(at: screenPoint)
@@ -925,7 +927,7 @@ private final class TabDragSourceNSView: NSView {
 
             case .leftMouseUp:
                 releasedInside = self.bounds.contains(self.convert(event.locationInWindow, from: nil))
-                lastScreenPoint = NSEvent.mouseLocation
+                if didBeginDrag { lastScreenPoint = window.convertPoint(toScreen: event.locationInWindow) }
                 stop.pointee = true
 
             default:
@@ -934,8 +936,8 @@ private final class TabDragSourceNSView: NSView {
         }
 
         if !didBeginDrag {
-            onPress?(false)
             if !cancelled && releasedInside { onTap?() }
+            onPress?(false)
             return
         }
 

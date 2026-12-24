@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RepositoryWorkspaceView: View {
     @Bindable var model: RepositoryWorkspaceModel
+    var isActive = true
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
@@ -30,66 +31,75 @@ struct RepositoryWorkspaceView: View {
             }
             .frame(width: workspaceWidth, height: max(1, workspaceGeo.size.height), alignment: .topLeading)
         }
-        .sheet(isPresented: $showGitFlow) {
-            GitFlowSheet(model: model)
+        .background {
+            // A parked workspace must never present a sheet for a shared model.
+            if isActive { presentations }
         }
-        .sheet(isPresented: $model.showCreateBranchSheet) {
-            CreateBranchSheet(model: model)
+        .task(id: isActive) {
+            if isActive { await model.loadInitialIfNeeded() }
         }
-        .sheet(item: $model.pendingBranchDeletion) { plan in
-            BranchDeletionSheet(model: model, plan: plan)
-                .id(plan.id)
-        }
-        .sheet(isPresented: $model.showSaveStashSheet) {
-            SaveStashSheet(model: model)
-        }
-        .sheet(isPresented: $model.showCreateTagSheet) {
-            CreateTagSheet(model: model)
-        }
-        .sheet(isPresented: $model.showRepoSettingsSheet) {
-            RepoSettingsSheet(model: model)
-        }
-        .sheet(isPresented: $model.showCreateChangeListSheet, onDismiss: {
-            model.moveAfterCreatePaths = []
-        }) {
-            ChangeListSheet(
-                model: model,
-                initialPaths: model.moveAfterCreatePaths
-            )
-        }
-        .sheet(item: $model.editingChangeList) { list in
-            ChangeListSheet(model: model, editingList: list)
-        }
-        .sheet(isPresented: $model.showCreateWorktreeSheet, onDismiss: {
-            model.worktreeStartPoint = nil
-            model.worktreePresetBranch = nil
-        }) {
-            CreateWorktreeSheet(model: model)
-        }
-        .sheet(item: $model.pendingRemoveWorktree) { worktree in
-            RemoveWorktreeSheet(model: model, worktree: worktree)
-        }
-        .sheet(item: $model.pendingLockWorktree) { worktree in
-            LockWorktreeSheet(model: model, worktree: worktree)
-        }
-        .sheet(item: $confirmAbortDialog) { data in
-            GlassConfirmSheet(data: data)
-        }
-        .confirmationDialog(
-            lang.t("确认使用 --force-with-lease 强制推送？", "Confirm force push with --force-with-lease?"),
-            isPresented: $confirmForcePush,
-            titleVisibility: .visible
-        ) {
-            Button(lang.t("确认强制推送", "Force Push"), role: .destructive) {
-                Task { await model.push(forceWithLease: true) }
+    }
+
+    private var presentations: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .sheet(isPresented: $showGitFlow) {
+                GitFlowSheet(model: model)
             }
-            Button(lang.t("取消", "Cancel"), role: .cancel) {}
-        } message: {
-            Text(lang.t("强制推送可能会覆盖远端分支上的提交历史，请确保你了解风险。", "Force pushing may overwrite remote branch history. Make sure you understand the risk."))
-        }
-        .task {
-            await model.loadInitialIfNeeded()
-        }
+            .sheet(isPresented: $model.showCreateBranchSheet) {
+                CreateBranchSheet(model: model)
+            }
+            .sheet(item: $model.pendingBranchDeletion) { plan in
+                BranchDeletionSheet(model: model, plan: plan)
+                    .id(plan.id)
+            }
+            .sheet(isPresented: $model.showSaveStashSheet) {
+                SaveStashSheet(model: model)
+            }
+            .sheet(isPresented: $model.showCreateTagSheet) {
+                CreateTagSheet(model: model)
+            }
+            .sheet(isPresented: $model.showRepoSettingsSheet) {
+                RepoSettingsSheet(model: model)
+            }
+            .sheet(isPresented: $model.showCreateChangeListSheet, onDismiss: {
+                model.moveAfterCreatePaths = []
+            }) {
+                ChangeListSheet(
+                    model: model,
+                    initialPaths: model.moveAfterCreatePaths
+                )
+            }
+            .sheet(item: $model.editingChangeList) { list in
+                ChangeListSheet(model: model, editingList: list)
+            }
+            .sheet(isPresented: $model.showCreateWorktreeSheet, onDismiss: {
+                model.worktreeStartPoint = nil
+                model.worktreePresetBranch = nil
+            }) {
+                CreateWorktreeSheet(model: model)
+            }
+            .sheet(item: $model.pendingRemoveWorktree) { worktree in
+                RemoveWorktreeSheet(model: model, worktree: worktree)
+            }
+            .sheet(item: $model.pendingLockWorktree) { worktree in
+                LockWorktreeSheet(model: model, worktree: worktree)
+            }
+            .sheet(item: $confirmAbortDialog) { data in
+                GlassConfirmSheet(data: data)
+            }
+            .confirmationDialog(
+                lang.t("确认使用 --force-with-lease 强制推送？", "Confirm force push with --force-with-lease?"),
+                isPresented: $confirmForcePush,
+                titleVisibility: .visible
+            ) {
+                Button(lang.t("确认强制推送", "Force Push"), role: .destructive) {
+                    Task { await model.push(forceWithLease: true) }
+                }
+                Button(lang.t("取消", "Cancel"), role: .cancel) {}
+            } message: {
+                Text(lang.t("强制推送可能会覆盖远端分支上的提交历史，请确保你了解风险。", "Force pushing may overwrite remote branch history. Make sure you understand the risk."))
+            }
     }
 
     private func workspaceBody(workspaceWidth: CGFloat) -> some View {
@@ -433,7 +443,7 @@ struct RepositoryWorkspaceView: View {
         }
         .padding(.horizontal, 5)
         .frame(minHeight: 36)
-        .navigationGlass(in: Capsule())
+        .navigationGlass(in: Capsule(), role: .button)
         .modifier(ToolbarReflection())
     }
 
@@ -637,12 +647,24 @@ struct RepositoryWorkspaceView: View {
 
 // MARK: - Unified Workspace Toolbar Components
 
-private struct WorkspaceHoverBackground<S: Shape>: View {
+/// The toolbar shares one glass surface. Only the pressed label moves, leaving
+/// the hit area (including the adjoining menu trigger) in its original place.
+private struct WorkspaceToolbarButtonStyle<S: Shape>: ButtonStyle {
     let shape: S
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        shape.fill(GitXTheme.subtleFill(scheme: scheme))
+    @Environment(\.navigationTransparency) private var amount
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = isEnabled && configuration.isPressed
+        let animate = amount > 0 && !reduceMotion && contrast != .increased
+        return configuration.label
+            .scaleEffect(pressed && animate ? 1.055 : 1)
+            .animation(pressed || !animate ? nil : .spring(response: 0.2, dampingFraction: 0.72), value: pressed)
+            .opacity(pressed && !animate ? 0.72 : 1)
+            .contentShape(shape)
     }
 }
 
@@ -668,23 +690,17 @@ private struct WorkspaceToolbarPillButton: View {
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(isHovered ? Color.primary : Color.primary.opacity(0.84))
+            .foregroundStyle(isHovered && !disabled ? Color.primary : Color.primary.opacity(0.84))
             .padding(.horizontal, iconOnly ? 8 : (compact ? 8.5 : 11))
             .frame(height: 34)
-            .background {
-                if isHovered {
-                    WorkspaceHoverBackground(shape: Capsule(style: .continuous))
-                }
-            }
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkspaceToolbarButtonStyle(shape: Capsule()))
         .opacity(disabled ? 0.5 : 1)
         .accessibilityLabel(title)
         .help(title)
         .actionPointer()
         .disabled(disabled)
-        .onHover { isHovered = $0 && !disabled }
+        .onHover { isHovered = $0 }
     }
 }
 
@@ -706,6 +722,7 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
 
     var body: some View {
         let accent = GlassPalette(scheme: scheme).accent
+        let hovering = isHovered && !disabled
         HStack(spacing: 0) {
             Button(action: primaryAction) {
                 HStack(spacing: compact ? 4 : 5) {
@@ -729,9 +746,8 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
                 .padding(.leading, compact ? 8.5 : 11)
                 .padding(.trailing, compact ? 3 : 4)
                 .frame(height: 34)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkspaceToolbarButtonStyle(shape: Rectangle()))
             .help(title)
             .accessibilityLabel(title)
             .accessibilityValue(badge > 0 ? "\(badge)" : "")
@@ -741,7 +757,7 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(isHighlighted ? accent : Color.secondary)
+                    .foregroundStyle(isHighlighted ? accent : (hovering ? Color.primary : Color.secondary))
                     .frame(width: compact ? 16 : 19, height: 34)
                     .contentShape(Rectangle())
             }
@@ -750,18 +766,16 @@ private struct WorkspaceSplitActionButton<MenuContent: View>: View {
             .accessibilityLabel(lang.t("\(title)选项", "\(title) options"))
             .fixedSize()
         }
-        .foregroundStyle(isHighlighted ? accent : Color.primary.opacity(0.88))
+        .foregroundStyle(isHighlighted ? accent : Color.primary.opacity(hovering ? 1 : 0.88))
         .background {
             if isHighlighted {
-                Capsule().fill(Color(hex: 0x3B82F6).opacity(isHovered ? 0.2 : 0.14))
-            } else if isHovered {
-                WorkspaceHoverBackground(shape: Capsule())
+                Capsule().fill(Color(hex: 0x3B82F6).opacity(hovering ? 0.2 : 0.14))
             }
         }
         .opacity(disabled ? 0.5 : 1)
         .actionPointer()
         .disabled(disabled)
-        .onHover { isHovered = $0 && !disabled }
+        .onHover { isHovered = $0 }
     }
 }
 
@@ -780,14 +794,8 @@ private struct WorkspaceIconPillButton: View {
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(isHovered ? Color.primary : GlassPalette(scheme: scheme).secondary)
                 .frame(width: compact ? 28 : 31, height: 34)
-                .background {
-                    if isHovered {
-                        WorkspaceHoverBackground(shape: Circle())
-                    }
-                }
-                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkspaceToolbarButtonStyle(shape: Circle()))
         .accessibilityLabel(help)
         .actionPointer()
         .onHover { isHovered = $0 }

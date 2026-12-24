@@ -127,14 +127,18 @@ final class AppStore {
         }
     }
 
-    func handleAppDidBecomeActive() {
+    private var visibleRepositoryIDs: Set<UUID> {
         var visibleRepoIds = Set<UUID>()
         for session in windowSessions.values {
             if case let .repository(repoId) = session.selectedDestination {
                 visibleRepoIds.insert(repoId)
             }
         }
-        for repoId in visibleRepoIds {
+        return visibleRepoIds
+    }
+
+    func handleAppDidBecomeActive() {
+        for repoId in visibleRepositoryIDs {
             guard let model = workspaceCache[repoId] else { continue }
             Task {
                 await model.syncIfStale()
@@ -649,6 +653,9 @@ final class AppStore {
         guard settings.changesViewMode != mode else { return }
         settings.changesViewMode = mode
         saveSettings()
+        for id in visibleRepositoryIDs {
+            workspaceCache[id]?.refreshDiffForModeChange()
+        }
     }
 
     func setUseChangesTreeView(_ enabled: Bool) {

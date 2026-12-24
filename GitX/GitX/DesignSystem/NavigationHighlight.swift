@@ -28,12 +28,20 @@ private struct SidebarSelection<Selection: Equatable>: View {
     var body: some View {
         GeometryReader { proxy in
             let rect = proxy[anchor]
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(GlassPalette(scheme: scheme).selection)
-                .strokeBorder(contrast == .increased ? Color.primary.opacity(0.5) : .clear)
+            let glass = amount > 0 && contrast != .increased
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            shape
+                .fill(GlassPalette(scheme: scheme).selection.opacity(glass ? 1 - amount * 0.28 : 1))
+                .overlay {
+                    if glass {
+                        GlassEdge(shape: shape).opacity(0.65)
+                    } else if contrast == .increased {
+                        shape.strokeBorder(Color.primary.opacity(0.5))
+                    }
+                }
                 .frame(width: rect.width, height: rect.height)
                 .position(x: rect.midX, y: rect.midY)
-                .animation(reduceMotion || amount == 0 || contrast == .increased ? nil : NavigationLens.slide, value: selection)
+                .animation(reduceMotion || !glass ? nil : NavigationLens.slide, value: selection)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

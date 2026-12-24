@@ -34,20 +34,15 @@ struct ChangesView: View {
                 )
 
                 HStack(spacing: 8) {
-                    HStack(spacing: 6) {
+                    WorkspaceSearchField(
+                        text: $model.fileFilterText,
+                        prompt: lang.t("过滤文件...", "Filter files..."),
+                        hint: lang.t("按文件名或路径过滤", "Filter by file name or path")
+                    ) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
-                        TextField(lang.t("过滤文件...", "Filter files..."), text: $model.fileFilterText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12))
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(GitXTheme.cardSurface(scheme: scheme), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(GitXTheme.cardBorder(scheme: scheme), lineWidth: 1)
+                            .accessibilityHidden(true)
                     }
 
                     Button {
