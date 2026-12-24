@@ -44,3 +44,6 @@ doc/GitX/
 id_rsa
 *.mobileprovision
 *.provisionprofile
+
+# Personal project instructions
+/AGENTS.md
