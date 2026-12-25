@@ -1,19 +1,33 @@
-# Changelog
+# GitX-Pro changelog
 
-All notable changes to **GitX** will be documented in this file.
+See [GitHub Releases](https://github.com/lijun-muzi/GitX-Pro/releases) for each build, its commit, and the current Apple Silicon ZIP. [Installation and update instructions](README.md#install-and-update) apply to GitX-Pro.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.1.36](https://github.com/lijun-muzi/GitX-Pro/releases/tag/v0.1.36) — 2026-12-25
 
-## [Unreleased]
+- The default light background is solid white at every glass transparency level. The optional soft gradient and dark appearance remain available.
 
-## [0.1.5] - 2026-12-23
+## [0.1.35](https://github.com/lijun-muzi/GitX-Pro/releases/tag/v0.1.35) — 2026-12-25
 
-### GitX-Pro
+- Each window reuses up to four recently visited workspaces. The tab highlight follows changes in label width and settles after a long jump without lifting again.
 
-- 本地与远程分支按目录展示，支持折叠、拖动调整栏宽和双击恢复。
-- 工具栏增加 Git Flow 初始化和图标悬停说明。
-- 手动检查更新时通过 GitHub CLI 获取私有仓库的最新正式版，校验后自动安装并重启。
+## Earlier GitX-Pro releases
+
+| Releases | Highlights |
+| --- | --- |
+| [0.1.28–0.1.34](https://github.com/lijun-muzi/GitX-Pro/compare/v0.1.27...v0.1.34) | Unified the Liquid Glass interface, refined lens motion and refraction, and fixed sidebar button visibility, refresh animation, and update progress. |
+| [0.1.23–0.1.27](https://github.com/lijun-muzi/GitX-Pro/compare/v0.1.22...v0.1.27) | Added expandable diff context, mouse-wheel tab scrolling, remote tracking branch checkout, branch deletion scope, glass transparency, background choice, and separate author and email filters. |
+| [0.1.16–0.1.22](https://github.com/lijun-muzi/GitX-Pro/compare/v0.1.15...v0.1.22) | Introduced Liquid Glass, Git identity and SSH key management, and fixes for renamed files, non-ASCII paths, and worktree locks. |
+| [0.1.6–0.1.15](https://github.com/lijun-muzi/GitX-Pro/compare/v0.1.5...v0.1.15) | Automated releases, added multi-field commit search and adjustable history columns, and extended Git Flow to start and finish branches. |
+
+## [0.1.5](https://github.com/lijun-muzi/GitX-Pro/releases/tag/v0.1.5) — 2026-12-23
+
+- Started GitX-Pro from GitX v0.1.4 with a resizable branch tree, Git Flow initialization, toolbar hints, and updates from this repository via GitHub CLI.
+
+---
+
+# Upstream GitX history
+
+The entries below are preserved from [zcnovice/GitX](https://github.com/zcnovice/GitX). Their DMG, Intel, and upgrade notes describe historical GitX builds. For GitX-Pro, use the [current release](https://github.com/lijun-muzi/GitX-Pro/releases/latest).
 
 ## [0.1.4] - 2026-12-23
 

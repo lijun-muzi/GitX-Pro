@@ -1,166 +1,82 @@
-# GitX-Pro
-
 <p align="center">
-  <strong>A lightweight, modern native macOS Git client built with SwiftUI &amp; AppKit.</strong><br/>
-  A fast, low-memory, frosted-glass alternative to Sourcetree.
+  <img src="GitX/GitX/Assets.xcassets/AppIcon.appiconset/icon_128x128.png" alt="" width="88">
+</p>
+<h1 align="center">GitX-Pro</h1>
+<p align="center">
+  A native Git client for macOS. Switch repositories, trace a change through the commit graph, and build a commit one task at a time.
+</p>
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a> · <strong>English</strong> ·
+  <a href="https://github.com/lijun-muzi/GitX-Pro/releases/latest">Download</a> ·
+  <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/zcnovice/GitX">Upstream GitX</a>
 </p>
 
-<p align="center">
-  <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%2015.5%2B-0A84FF?style=flat-square&logo=apple">
-  <img alt="Swift" src="https://img.shields.io/badge/Swift-5%20%7C%20SwiftUI%20%2B%20AppKit-F05138?style=flat-square&logo=swift">
-  <img alt="License" src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square">
-</p>
+![GitX-Pro in light mode, showing grouped repositories, the feature branch tree, a commit graph with author emails, and a diff for the selected commit.](docs/images/gitx-pro-history-en.png)
 
-<p align="center">
-  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
-</p>
+## Built on GitX
 
-<p align="center">
-  <img src="docs/images/gitx-ui.jpg" alt="GitX Modern Frosted-Glass macOS Interface" width="100%">
-</p>
+GitX-Pro is my independently maintained fork of [zcnovice’s GitX](https://github.com/zcnovice/GitX), starting from **v0.1.4**. I wanted to move between repositories, find the branch behind a commit, read the surrounding code, and get back to the change I was working on.
 
----
+Thank you to [zcnovice](https://github.com/zcnovice) and the GitX contributors for building the native SwiftUI and AppKit workspace, including changelists, worktrees, conflict resolution, and statistics. Sharing that work under the MIT license gave me the foundation to keep improving the parts of GitX I rely on most.
 
-## GitX-Pro v0.1.5
+## What changed in GitX-Pro
 
-This private fork of [GitX](https://github.com/zcnovice/GitX) adds collapsible branch folders, a resizable sidebar, Git Flow initialization and toolbar tooltips. Double-click the sidebar divider to reset its width.
+| Task | How it works in Pro |
+| --- | --- |
+| Switch repositories | Scroll along the tab strip with a mouse wheel. Each window reuses up to four recently visited workspaces to avoid rebuilding the graph and diff on every switch. |
+| Trace a commit | Filter by author name and email separately. Combine them with a message, SHA, branch or tag, and date range. Drag a column divider to make room for long values. |
+| Manage branches | Browse local and remote branches in collapsible folders. Selecting a remote branch checks out or creates a local tracking branch. Deletion defaults to local only. Removing the remote branch too requires an explicit choice and merge checks. |
+| Use Git Flow | Initialize Git Flow or use an existing configuration. Start and finish feature, release, and hotfix branches from the toolbar, with tagging and push options. |
+| Review a diff | Expand hidden lines, select path text, copy a file path, reveal a file in Finder, or open the source file. |
+| Adjust the interface | Liquid Glass controls sit above an opaque code view. Light mode defaults to a white background. Choose a soft gradient, switch to dark mode, or follow macOS. Glass transparency has its own slider. |
+| Configure Git | Open **Settings → Git & SSH** to edit your global name and email, generate SSH keys, copy a public key, or load a key into the SSH agent. |
 
-## New in [v0.1.3](CHANGELOG.md#013---2026-12-23)
+## Build a focused commit
 
-### Work on two branches at once
+Press `⌥1` to open **Changes** and choose **Changelists** or Git’s **Staging** area. In this example, only the trail markers and sample data are checked. The cache changes and the new file stay out of this commit. Click **8 unchanged lines** to see the code above the first edit.
 
-Keep your current edits in place while you review another branch or start a fix in a separate directory.
+![GitX-Pro in dark mode with two of four files selected, inline changes to Waypoint.swift, and a draft commit message.](docs/images/gitx-pro-changes-en.png)
 
-1. Press `⌥3` and choose **Worktrees → New Worktree**. You can also right-click a branch or a commit in History to use it as the starting point.
-2. Choose **New Branch**, **Existing Branch**, or **Detached HEAD**. Pick a destination and select **Open in GitX After Creating** to open the worktree in a new tab.
-3. Expand the parent repository in the sidebar to switch between open worktrees. If a branch is already checked out elsewhere, use **Open Worktree** in the branch list.
+- **Split your work.** Drag files into separate changelists, commit a group, or export a patch. In staging mode, stage, unstage, or discard individual hunks.
+- **Review another branch.** Right-click a branch or commit to create a separate worktree. Your edits stay in the original directory.
+- **Resolve conflicts.** Choose either side, keep both, or edit each block. Save and mark the file resolved, then use the banner to continue or abort the operation.
 
-Right-click a linked worktree to lock, unlock, move, or remove it. **Remove Worktree** deletes its directory and keeps the local branch by default. **Force Remove** can permanently discard uncommitted changes.
+## See all your repositories
 
-### Resolve conflicts in GitX
+Press `⌘1` for **Overview**. Filter for changes, unpushed commits, or missing repositories. Hover over a day in the heatmap to see which projects you worked on. Use `⌘2` for cross-repository statistics or `⌥4` inside a repository to explore contributors and frequently edited files.
 
-1. Open **Changes** (`⌥1`) and select a conflicted file. For each text block, choose **Accept Ours**, **Accept Theirs**, **Both** in either order, or **Edit**. With `diff3` markers, you can also inspect the common ancestor.
-2. Choose **Save & Mark Resolved** to write and stage the file. For binary or delete/modify conflicts, choose an available file version or delete the file.
-3. Once all files are resolved, use the banner to complete the merge or continue the rebase, cherry-pick, or revert. You can also abort the operation from the banner.
+![Overview with the optional soft gradient, a year of activity across ten demo repositories, and cards showing each working tree’s status.](docs/images/gitx-pro-overview-en.png)
 
-> During a rebase, **Ours** refers to the target base (HEAD) and **Theirs** to the commit Git is replaying.
+*All screenshots show GitX-Pro v0.1.36 running with isolated demo repositories and fictional data.*
 
----
+## Install and update
 
-## Why GitX?
+Release builds target **Apple Silicon (arm64)** and require **macOS 15.5 or later** and a local `git` executable. You need read access to this repository to download releases.
 
-Existing macOS Git clients like Sourcetree often suffer from dated interfaces and heavy memory consumption when multiple repositories stay open. **GitX** is engineered from the ground up with native SwiftUI, targeted AppKit virtualization, and the system `git` CLI to stay fast, crisp, and effortless.
+1. Download `GitX-Pro-v<version>-arm64.zip` from the [latest release](https://github.com/lijun-muzi/GitX-Pro/releases/latest). Unzip it and drag `GitX-Pro.app` into **Applications**.
+2. Press `⇧⌘O` to add a local repository or `⇧⌘N` to clone from a URL. You can also scan a folder or import repositories and groups from Sourcetree.
+3. For in-app updates, install the [GitHub CLI](https://cli.github.com/) and run `gh auth login` for GitHub.com with an account that can read this repository. GitX-Pro looks for `gh` in `/opt/homebrew/bin` and `/usr/local/bin`.
 
-### 1. Ultra-Low Memory Footprint (~76–100 MB vs. Sourcetree's 1.43 GB)
+Startup checks only notify you. **Save your work before choosing GitX-Pro → Check for Updates…** A manual check downloads a newer stable release and verifies its SHA-256 digest. For automatic installation, GitX-Pro also checks the bundle identifier, version, and signature before replacing the app and restarting. If the install location isn’t writable, quit the app and replace it manually.
 
-In side-by-side daily usage, GitX uses roughly **10×–18× less RAM** than Sourcetree (typically ~76 MB to just over 100 MB):
+> Release builds use an ad hoc signature and are not notarized by Apple. GitX-Pro shares the repository list and preferences in `~/Library/Application Support/GitX/` with the original GitX.
 
-<table>
-  <tr>
-    <th align="center">GitX (Native SwiftUI + AppKit)</th>
-    <th align="center">Sourcetree</th>
-  </tr>
-  <tr>
-    <td align="center">
-      <img src="docs/images/memory-gitx.png" alt="GitX Memory Usage: 76 MB" width="400"><br/>
-      <strong>76 MB</strong>
-    </td>
-    <td align="center">
-      <img src="docs/images/memory-sourcetree.png" alt="Sourcetree Memory Usage: 1.43 GB" width="400"><br/>
-      <strong>1.43 GB</strong>
-    </td>
-  </tr>
-</table>
+### Optional AI commit messages
 
-### 2. Modern Native macOS Interface
+The assistant is off by default. In **Settings → AI Assistant**, choose local Ollama, OpenAI, DeepSeek, or a compatible endpoint. Generating a message sends the selected or staged diff to that service. Check that the code can be shared before using a remote provider. Keep your local `settings.json` private because it stores the configured API key.
 
-GitX replaces cluttered legacy panels and gray system popups with a refined **frosted-glass design system**, ambient canvas accents, seamless Light / Dark / System themes (`⇧⌘D`), custom per-repository icons, native `NSVisualEffectView`-backed **frosted-glass context menus & confirmation sheets**, and an uncluttered workspace layout that feels right at home on modern macOS.
-
-### At a Glance: GitX vs. Sourcetree
-
-| Feature | GitX | Sourcetree |
-| :--- | :--- | :--- |
-| **Memory Usage** | **~76–100 MB** (measured at 76 MB) | **1.43 GB** in the same workload |
-| **UI & Theming** | Modern frosted-glass UI, glass context menus & dialogs, Light/Dark/System themes, custom repo icons | Legacy desktop layout |
-| **Changelists & Patches** | IDEA-style file changelists, "Do Not Commit" protection, exclusive group commit, collapsible file tree & Unified Patch export | Staging area only |
-| **Multi-Window & Tabs** | Pinned tabs, `⌃Tab` MRU switch, drag-to-tear-off windows, cross-window tab transfer & double-click titlebar zoom | Standard window tabs |
-| **Diff Rendering** | AppKit `NSTableView`-virtualized diff view, inline word highlights, fast large-file truncation | Standard diff viewer |
-| **Built-in Analytics** | Global & per-repo 53-week Contribution Heatmap, streaks, trends, contributors & hot files | Not built-in |
-| **AI Commit Messages** | Built-in support for Ollama (local), OpenAI, DeepSeek & custom compatible APIs | Not built-in |
-| **Real-Time Sync** | Smart `FSEvents` classification (worktree vs. `.git` metadata), preserves selection | Basic polling / refresh |
-| **Auto-Updates** | Built-in GitHub Releases updater with SHA-256 verification & atomic in-place relaunch | External updater framework |
-| **Sourcetree Migration** | One-click import of repositories & folder groups from `browser.plist` | — |
-| **Bilingual UI** | Instant runtime switch between English & Simplified Chinese | System-level only |
-
----
-
-## Core Features
-
-- **One-Click Sourcetree Migration & Organization**: Import existing repositories and folder groups directly from `~/Library/Application Support/SourceTree/browser.plist`, batch-scan folders, clone from URLs, organize with drag-and-drop sidebar groups, assign custom repo icons, and jump anywhere with the `⌘K` Quick Switcher.
-- **IDEA-Style Changelists & Patch Workflow**:
-  - Group uncommitted files into custom color-coded **Changelists** alongside a dedicated **New / Unversioned** section and optional **Staging Area** mode.
-  - Protect local configs or temporary debug files with **Do Not Commit** rules that remember paths and automatically re-group them on future edits.
-  - Drag and drop files across changelists, toggle between flat list and **collapsible directory tree** views, and right-click groups, files, directories, or blank space via custom **frosted-glass context menus**.
-  - **Exclusive group commit & draft sync**: right-click any changelist to commit only that group, auto-prefilling and preserving per-changelist commit drafts while focusing the composer.
-  - Per-group or per-file **rollback**, **shelve/stash**, **open source / reveal in Finder**, and full **Unified Patch** export (`.patch` file or clipboard copy) for both tracked and untracked files.
-- **Browser-Grade Multi-Tab & Multi-Window**: Keep active repositories pinned in the top tab bar, bounce between recent projects with `⌃Tab`, step across tabs with `⇧⌘[` / `⇧⌘]`, drag any tab out to tear off a standalone window, drop tabs across windows with live highlight feedback, and **double-click** blank sidebar or tab-bar titlebar areas to smoothly maximize/restore the window.
-- **Visual Commit Graph & Full Git Workflow**:
-  - Interactive topological multi-branch commit graph with a pinned real-time **Working Copy (WIP)** row.
-  - Collapsible Branch / Stash / Tag / Worktree drawer (`⌥⌘B`).
-  - File-level and **hunk-level** stage, unstage, and discard with inline word-level diff highlights.
-  - Virtualized `NSTableView` diff viewer built for large files, plus fast truncation previews for oversized untracked files.
-  - Amend, Cherry-pick, Revert, Reset, Merge, Pull (with optional rebase), Push (with tags / force-with-lease), Fetch (prune), and one-click **Fetch All** (`⇧⌘F`).
-- **Smart Real-Time Refresh (`FSEvents`)**: Native macOS `FSEvents` watcher that separates worktree edits from `.git` metadata updates, ignores transient `.lock` / `objects/` churn, automatically syncs external CLI/IDE commits, and preserves your active commit selection.
-- **Private updates** use GitHub CLI to check GitX-Pro releases and verify the checksum, bundle identifier, version and code signature before replacing the app and restarting.
-- **Contribution Analytics & Insights**: Dedicated Global and per-repository dashboards powered by a single-`Canvas` 53-week Contribution Heatmap, current & longest streaks, 12-week commit trends, contributor breakdowns, and hot-file churn rankings.
-- **Built-in AI Commit Assistant**: Optional LLM integration supporting **Ollama (local)**, **OpenAI**, **DeepSeek**, and any custom OpenAI-compatible API endpoint to generate clean Conventional Commits messages straight from your checked changelist files or staged diff.
-- **100% Native System `git` Compatibility**: Runs non-sandboxed and delegates Git operations to your system `git` CLI — seamlessly honoring existing SSH keys/agents, GPG signing, `~/.gitconfig`, Git Hooks, and Git LFS.
-- **Instant Bilingual UI**: Switch between English and Simplified Chinese on the fly in Settings (`⌘,`) with full persistence.
-
----
-
-## Keyboard Shortcuts
+## Keyboard shortcuts
 
 | Shortcut | Action |
-| :--- | :--- |
-| `⌘K` | Quick Switch Repository |
-| `⌃Tab` | Switch to Previous (MRU) Repository |
-| `⇧⌘[` / `⇧⌘]` | Previous / Next Open Tab |
-| `⇧⌘W` | Close Current Repository Tab |
-| `⌘1` / `⌘2` | Global Overview / Statistics |
+| --- | --- |
+| `⌘K` / `⌃Tab` | Search repositories / Return to the previous repository |
+| `⇧⌘[` / `⇧⌘]` / `⇧⌘W` | Previous tab / Next tab / Close tab |
 | `⌥1` / `⌥2` / `⌥3` / `⌥4` | Changes / History / Branches & Stashes / Repository Stats |
-| `⌘\` | Toggle Sidebar |
-| `⌥⌘B` | Show / Hide Branch Drawer |
-| `⇧⌘D` | Toggle Dark / Light Mode |
-| `⌘N` | New Window |
-| `⇧⌘O` | Add Local Repository |
-| `⇧⌘N` | Clone from URL |
-| `⌘R` | Refresh All Repositories |
-| `⇧⌘F` | Fetch All Repositories |
-| `⌘,` | Open Settings |
+| `⌘\` / `⌥⌘B` | Toggle the sidebar / Toggle the branch drawer |
+| `⌘R` / `⇧⌘F` | Refresh repository status / Fetch all repositories |
+| `⇧⌘D` / `⌘,` | Toggle light and dark mode / Open Settings |
 
----
-
-## Requirements & Installation
-
-### System Requirements
-
-- **macOS 15.5** or later
-- System `git` installed (pre-installed with Xcode Command Line Tools)
-- In-app updates require GitHub CLI. Run `gh auth login` with an account that can read this private repository.
-
-### Install and update
-
-1. Download the ZIP for your Mac from [GitX-Pro Releases](https://github.com/lijun-muzi/GitX-Pro/releases). Quit GitX, unpack the ZIP and move `GitX-Pro.app` to `/Applications`. Existing repositories and settings carry over.
-2. **GitX-Pro → Check for Updates…** installs the latest stable release and restarts automatically. Launch checks only notify. Drafts and pre-releases do not trigger installation.
-
-### Automated releases
-
-Each push to `main` queues [Publish GitX-Pro](https://github.com/lijun-muzi/GitX-Pro/actions/workflows/release.yml). The workflow increments the latest stable patch version (e.g. `v0.1.5` → `v0.1.6`), [builds and verifies](scripts/build-pro.sh) the Apple Silicon ZIP, then tags the pushed commit and publishes it as Latest. Version and build numbers go directly into the app bundle without a separate commit or Xcode project edit.
-
-Retry failed builds in Actions. Already released commits are skipped and existing tags are never overwritten. Publishing uses the built-in `GITHUB_TOKEN`. The client still uses your local `gh` login for private downloads.
-
-### Option 2: Build from Source
+## Build from source
 
 ```bash
 gh repo clone lijun-muzi/GitX-Pro
@@ -168,57 +84,10 @@ cd GitX-Pro
 open GitX/GitX.xcodeproj
 ```
 
-Select the **GitX** scheme in Xcode and press `⌘R` to build and run.
+Select the `GitX` scheme in Xcode. Alternatively, run `./scripts/build-pro.sh` to build a ZIP under `build/release/`. [GitHub Actions](.github/workflows/release.yml) supplies the version and build numbers for official releases. See the [contributing guide](CONTRIBUTING.md) for development and isolated testing.
 
-Or run unit and integration tests from the terminal:
+## Credits and license
 
-```bash
-xcodebuild test -project GitX/GitX.xcodeproj -scheme GitX -destination 'platform=macOS' -only-testing:GitXTests
-```
+The glass tab motion and refraction draw on Bilal Abdullah Gürşen’s [liquid-glass](https://github.com/bilalgursen/liquid-glass) and the [LeiBox examples](https://leibox.pantoria.cn/docs/animations/liquid-glass-tabs).
 
-> **Note on App Sandbox**: GitX intentionally disables App Sandbox so it can invoke system `git`, read `~/.ssh` and `~/.gitconfig`, and execute repository Git Hooks without restriction.
-
----
-
-## Project Structure
-
-```text
-GitX/
-├── GitX/
-│   ├── Assets.xcassets/       # AppIcon and AccentColor
-│   ├── DesignSystem/          # Theme, GlassContextMenu, GlassConfirmSheet
-│   ├── Models/                # AppSettings, ChangeList, ContributionStats, GitBranch, GitCommit, GitDiff,
-│   │                          # GitConflict, GitFileChange, GitWorktree, Repository
-│   ├── Services/              # GitRunner, GitService, AppUpdateService, DiffParser, CommitGraphLayout,
-│   │                          # DirectoryWatcher, StatsService, AICommitService, SourcetreeImporter,
-│   │                          # RepoStorePersistence, RepoIconCache, Localization
-│   ├── State/                 # AppStore, WindowSession, RepositoryWorkspaceModel
-│   ├── Views/
-│   │   ├── Dashboard/         # GlobalDashboardView
-│   │   ├── Settings/          # SettingsView
-│   │   ├── Sheets/            # ChangeListSheet, UpdateSheet, CloneRepoSheet, QuickSwitcherOverlay,
-│   │   │                      # RepoActionSheets, ScanReposSheet, SourcetreeImportSheet, WorktreeSheets
-│   │   ├── Sidebar/           # SidebarView
-│   │   ├── Stats/             # ContributionHeatmapView, StatsDashboardView
-│   │   ├── Workspace/         # ActiveRepoTabBar, BranchesStashesView, ChangesView, DiffView, HistoryView,
-│   │   │                      # ConflictResolverView, RepoRefDrawerView, RepositoryWorkspaceView
-│   │   ├── MainView.swift
-│   │   └── WindowTitlebarInteraction.swift
-│   ├── ContentView.swift
-│   ├── GitX.entitlements
-│   └── GitXApp.swift
-├── GitXTests/                 # Unit and integration tests
-├── GitXUITests/               # UI tests
-└── GitX.xcodeproj
-```
-
----
-
-## Documentation & Contributing
-
-- [Changelog](CHANGELOG.md) — version history and recent improvements.
-- [Contributing Guide](CONTRIBUTING.md) — build setup, coding guidelines, and pull request checklist.
-
-## License
-
-This project is licensed under the **MIT License** — Copyright (c) 2026 zcnovice. See the [LICENSE](LICENSE) file for full details.
+GitX-Pro retains the upstream [MIT license](LICENSE) and copyright notice. Copyright © 2026 zcnovice.
