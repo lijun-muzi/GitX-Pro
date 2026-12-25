@@ -1,9 +1,52 @@
 import AppKit
 import SwiftUI
 
-struct RepositoryWorkspaceView: View {
-    @Bindable var model: RepositoryWorkspaceModel
-    var isActive = true
+private enum WorkspaceActiveKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var workspaceIsActive: Bool {
+        get { self[WorkspaceActiveKey.self] }
+        set { self[WorkspaceActiveKey.self] = newValue }
+    }
+}
+
+// Changing isEnabled above the entire workspace forces every history row,
+// toolbar button and branch to restyle on each switch. The stack already gates
+// pointer and accessibility events. Separately gate editors and key equivalents.
+private struct WorkspaceInput: ViewModifier {
+    @Environment(\.workspaceIsActive) private var active
+
+    func body(content: Content) -> some View {
+        content.disabled(!active)
+    }
+}
+
+extension View {
+    func workspaceInput() -> some View {
+        modifier(WorkspaceInput())
+    }
+}
+
+private struct WorkspaceActivation<Sheets: View>: View {
+    let model: RepositoryWorkspaceModel
+    @ViewBuilder let sheets: () -> Sheets
+    @Environment(\.workspaceIsActive) private var active
+
+    var body: some View {
+        if active {
+            sheets().task { await model.loadInitialIfNeeded() }
+        }
+    }
+}
+
+struct RepositoryWorkspaceView: View, Equatable {
+    let model: RepositoryWorkspaceModel
+
+    // Observation invalidates the parts that read model properties; merely
+    // changing the order of the tabs leaves this workspace's identity intact.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.model === rhs.model }
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
@@ -33,15 +76,13 @@ struct RepositoryWorkspaceView: View {
         }
         .background {
             // A parked workspace must never present a sheet for a shared model.
-            if isActive { presentations }
-        }
-        .task(id: isActive) {
-            if isActive { await model.loadInitialIfNeeded() }
+            WorkspaceActivation(model: model) { presentations }
         }
     }
 
     private var presentations: some View {
-        Color.clear
+        @Bindable var model = model
+        return Color.clear
             .allowsHitTesting(false)
             .sheet(isPresented: $showGitFlow) {
                 GitFlowSheet(model: model)
@@ -217,6 +258,7 @@ struct RepositoryWorkspaceView: View {
     }
 
     private func workspaceHeader(density: WorkspaceHeaderDensity) -> some View {
+        @Bindable var model = model
         let isCompact = density != .regular
         let iconOnlySecondaryActions = density == .minimal
 

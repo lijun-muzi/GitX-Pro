@@ -114,7 +114,8 @@ struct ActiveRepoTabBar: View {
                                 }
                             }
                             .navigationHighlight(session.selectedDestination, in: tabSpace, frame: selectedFrame,
-                                                 press: pressedTab.flatMap { tabFrames[$0] })
+                                                 press: pressedTab.flatMap { tabFrames[$0] },
+                                                 travel: LensMotion.tabTravel)
                             .glassTrack(visible: !repos.isEmpty)
                             .background(TabBarHoverLockOverlay())
 

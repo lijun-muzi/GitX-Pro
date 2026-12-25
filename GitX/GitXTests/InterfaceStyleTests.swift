@@ -65,9 +65,9 @@ struct InterfaceStyleTests {
         #expect(abs(moving.height - 43.2) < 0.001)
     }
 
-    @Test func workspaceStackOnlyKeepsTheLastVisitedOpenTab() {
-        let a = UUID(), b = UUID(), c = UUID()
-        let open = [a, b, c]
+    @Test func workspaceStackReusesOnlyRecentlyVisitedOpenTabs() {
+        let a = UUID(), b = UUID(), c = UUID(), d = UUID(), e = UUID()
+        let open = [a, b, c, d, e] + (0..<100).map { _ in UUID() }
         let first = WorkspaceStack.mountedIDs(a, recent: [], open: open)
         #expect(first == [a])
         let second = WorkspaceStack.mountedIDs(b, recent: first, open: open)
@@ -75,8 +75,67 @@ struct InterfaceStyleTests {
         let back = WorkspaceStack.mountedIDs(a, recent: second, open: open)
         #expect(back == [a, b])
         let third = WorkspaceStack.mountedIDs(c, recent: back, open: open)
-        #expect(third == [c, a])
-        #expect(WorkspaceStack.mountedIDs(c, recent: third, open: [b, c]) == [c])
+        #expect(third == [c, a, b])
+        #expect(WorkspaceStack.mountedIDs(c, recent: third, open: [b, c]) == [c, b])
+        let fourth = WorkspaceStack.mountedIDs(d, recent: third, open: open)
+        let revisited = WorkspaceStack.mountedIDs(b, recent: fourth, open: open)
+        #expect(revisited == [b, d, c, a])
+        #expect(WorkspaceStack.mountedIDs(e, recent: revisited, open: open) == [e, b, d, c])
+    }
+
+    private struct InputProbe: NSViewRepresentable {
+        func makeNSView(context: Context) -> NSTextField { NSTextField() }
+        func updateNSView(_ view: NSTextField, context: Context) {
+            view.isEnabled = context.environment.isEnabled
+        }
+    }
+
+    @Test func parkedWorkspaceDisablesInputWithoutRestylingTheEntireTable() throws {
+        func page(_ active: Bool) -> some View {
+            HStack {
+                InputProbe().workspaceInput()
+                InputProbe()
+            }
+            .environment(\.workspaceIsActive, active)
+        }
+        let host = NSHostingView(rootView: page(true))
+        host.frame.size = CGSize(width: 250, height: 40)
+        for active in [true, false, true] {
+            host.rootView = page(active)
+            host.layoutSubtreeIfNeeded()
+            let fields = descendants(host).compactMap { $0 as? NSTextField }
+            #expect(fields.filter(\.isEnabled).count == (active ? 2 : 1))
+        }
+    }
+
+    @Test(arguments: [60.0, 120.0])
+    func longTabJumpLandsOnceAndFollowsChangingBadgeWidths(hz: Double) {
+        let origin = CGRect(x: 0, y: 0, width: 172, height: 31)
+        var target = CGRect(x: 720, y: 0, width: 78, height: 31)
+        var lens = LensMotion(rect: origin)
+        var previous = lens.rect.midX
+        var peak = lens.lift
+        var crossing: Int?
+        var settled = false
+        for tick in 0..<Int(hz) {
+            if tick == Int(hz / 12) { target.size.width += 18 }
+            let moving = lens.step(to: target, held: false, scrubbing: false, dt: 1 / hz,
+                                   travel: LensMotion.tabTravel)
+            #expect(abs(lens.rect.midX - previous) < 6500 / hz)
+            previous = lens.rect.midX
+            peak = max(peak, lens.lift)
+            if crossing == nil && lens.rect.midX >= target.midX { crossing = tick }
+            if let crossing {
+                #expect(lens.rect.midX < target.midX + 10)
+                // By this point the initial lift has decayed. Overshooting a
+                // narrow target must not trigger another bulge on the way back.
+                if Double(tick - crossing) / hz >= 0.12 { #expect(lens.lift < 0.35) }
+            }
+            if !moving { settled = true; break }
+        }
+        #expect(peak > 0.8 && crossing != nil && settled)
+        #expect(lens.bounds == target)
+        #expect(lens.opticalStrength == 0)
     }
 
     @Test(arguments: [60.0, 120.0])

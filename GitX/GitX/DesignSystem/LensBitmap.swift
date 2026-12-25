@@ -66,6 +66,9 @@ struct LensBitmap {
 
     func refracted(by lens: NavigationLens) -> CGImage? {
         let width = input.width, height = input.height
+        let region = lens.frame.intersection(CGRect(x: 0, y: 0, width: CGFloat(width) / scale,
+                                                    height: CGFloat(height) / scale))
+        guard lens.strength > 0, lens.baseHeight > 0, !region.isEmpty else { return input.makeImage() }
         guard let output = Self.bitmap(width: width, height: height),
               let src = input.data?.assumingMemoryBound(to: Pixel.self),
               let dst = output.data?.assumingMemoryBound(to: Pixel.self) else { return nil }
@@ -84,13 +87,28 @@ struct LensBitmap {
             return top * (1 - fy) + bottom * fy
         }
 
-        let region = lens.frame.intersection(CGRect(x: 0, y: 0, width: CGFloat(width) / scale,
-                                                   height: CGFloat(height) / scale))
-        guard !region.isEmpty else { return input.makeImage() }
+        // Between the two curved ends every pixel on a scanline shares the
+        // same depth. Compute its projection once, reserving the full ray and
+        // colour separation for the caps, even when the lens spans two labels.
+        let midX = lens.frame.midX, midY = lens.frame.midY
+        let radius = lens.frame.height / 2
+        let straightHalfWidth = max(0, lens.frame.width / 2 - radius)
+        let columns = Int(region.minX * scale)..<min(width, Int(ceil(region.maxX * scale)))
         for row in Int(region.minY * scale)..<min(height, Int(ceil(region.maxY * scale))) {
-            for col in Int(region.minX * scale)..<min(width, Int(ceil(region.maxX * scale))) {
-                let p = CGPoint(x: (CGFloat(col) + 0.5) / scale, y: (CGFloat(row) + 0.5) / scale)
-                guard let ray = lens.ray(at: p) else { continue }
+            let py = (CGFloat(row) + 0.5) / scale
+            let depth = radius - abs(py - midY)
+            guard depth > 0 else { continue }
+            let zoom = NavigationLens.magnification(depth: depth, width: lens.frame.width,
+                                                     height: lens.baseHeight, strength: lens.strength)
+            let sourceY = midY + (py - midY) / zoom
+            for col in columns {
+                let px = (CGFloat(col) + 0.5) / scale
+                if abs(px - midX) < straightHalfWidth {
+                    let pixel = sample(midX + (px - midX) / zoom, sourceY)
+                    dst[row * width + col] = Pixel(clamping: SIMD4<Int32>(pixel + 0.5))
+                    continue
+                }
+                guard let ray = lens.ray(at: CGPoint(x: px, y: py)) else { continue }
                 let x = ray.point.x, y = ray.point.y
                 let green = sample(x, y)
                 var color = green

@@ -62,9 +62,10 @@ extension View {
 
     func navigationHighlight<Selection: Equatable>(
         _ selection: Selection, in space: Namespace.ID, frame: CGRect?, press: CGRect? = nil,
-        scrubbing: Bool = false
+        scrubbing: Bool = false, travel: Spring = LensMotion.travel
     ) -> some View {
-        modifier(SelectionMotion(selection: selection, space: space, frame: frame, press: press, scrubbing: scrubbing))
+        modifier(SelectionMotion(selection: selection, space: space, frame: frame, press: press,
+                                 scrubbing: scrubbing, travel: travel))
     }
 
     // Apply to pure SwiftUI artwork only. Buttons, drag sources and accessibility
@@ -98,11 +99,15 @@ private struct GlassTrack: ViewModifier {
 // https://leibox.pantoria.cn/docs/animations/liquid-glass-slider
 struct LensMotion {
     static let travel = Spring(stiffness: 576, damping: 36)
+    // Repository tabs are much farther apart than segments. Give the text
+    // time to pass through the lens and damp the overshoot on long jumps.
+    static let tabTravel = Spring(stiffness: 361, damping: 31)
     private static let press = Spring(stiffness: 484, damping: 26.4)
     private(set) var rect: CGRect
     private(set) var lift: CGFloat = 0
     private var velocity = CGRect.AnimatableData.zero
     private var liftVelocity: CGFloat = 0
+    private var landedAt: CGRect?
 
     init(rect: CGRect) { self.rect = rect }
 
@@ -132,16 +137,21 @@ struct LensMotion {
 
     // Preserve velocity on retarget. Never use the animation clock to
     // change the selection or to decide whether a click was successful.
-    mutating func step(to target: CGRect, held: Bool, scrubbing: Bool, dt: TimeInterval) -> Bool {
+    mutating func step(to target: CGRect, held: Bool, scrubbing: Bool, dt: TimeInterval,
+                       travel: Spring = Self.travel) -> Bool {
+        let start = rect.midX - target.midX
+        if landedAt != target { landedAt = nil }
         if scrubbing {
             rect = target
             velocity = .zero
         } else {
-            Self.travel.update(value: &rect.animatableData, velocity: &velocity,
-                               target: target.animatableData, deltaTime: dt)
+            travel.update(value: &rect.animatableData, velocity: &velocity,
+                          target: target.animatableData, deltaTime: dt)
         }
-        let travelling = abs(rect.midX - target.midX) > target.width * 0.06
-        let goal: CGFloat = held || travelling ? 1 : 0
+        // Once the centre arrives, recoil must not cause a second lift.
+        let remaining = rect.midX - target.midX
+        if abs(remaining) <= target.width * 0.06 || start * remaining < 0 { landedAt = target }
+        let goal: CGFloat = held || landedAt == nil ? 1 : 0
         Self.press.update(value: &lift, velocity: &liftVelocity, target: goal, deltaTime: dt)
         let delta = rect.animatableData - target.animatableData
         if delta.magnitudeSquared < 0.01 && velocity.magnitudeSquared < 4 &&
@@ -162,6 +172,7 @@ private struct SelectionMotion<Selection: Equatable>: ViewModifier {
     let frame: CGRect?
     let press: CGRect?
     let scrubbing: Bool
+    let travel: Spring
     @Environment(\.navigationTransparency) private var amount
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -210,12 +221,15 @@ private struct SelectionMotion<Selection: Equatable>: ViewModifier {
             }
             .onChange(of: target, initial: true) { old, next in
                 guard next.enabled, old.enabled, let from = old.frame, let to = next.frame,
-                      old.selection != next.selection || old.press != next.press || next.scrubbing else {
+                      old.selection != next.selection || old.press != next.press || next.scrubbing || lastFrame != nil else {
                     lastFrame = nil
                     lens = LensMotion(rect: next.frame ?? .zero)
                     return
                 }
                 if lastFrame == nil && old.press == nil { lens = LensMotion(rect: from) }
+                // Badge or title widths can change while switching. Keep the
+                // current velocity and let the next tick use the new bounds.
+                if lastFrame != nil && old.press == next.press && old.selection == next.selection { return }
                 if from == to && old.press == nil && next.press == nil { return }
                 let now = CACurrentMediaTime()
                 advance(next, at: now, dt: lastFrame.map { now - $0 } ?? 1.0 / 60)
@@ -225,7 +239,7 @@ private struct SelectionMotion<Selection: Equatable>: ViewModifier {
     private func advance(_ target: Target, at now: TimeInterval, dt: TimeInterval) {
         guard let goal = target.press ?? target.frame else { return }
         let running = lens.step(to: goal, held: target.press != nil, scrubbing: target.scrubbing,
-                                dt: min(1.0 / 30, max(0, dt)))
+                                dt: min(1.0 / 45, max(0, dt)), travel: travel)
         lastFrame = running ? now : nil
     }
 }

@@ -36,6 +36,7 @@ struct WorkspaceSearchField<Leading: View>: View {
         .padding(.horizontal, 9)
         .frame(height: 31)
         .background { SearchFieldSurface(focused: focused) }
+        .workspaceInput()
     }
 }
 

@@ -755,6 +755,7 @@ struct HistoryView: View {
             if model.isSelectingUncommittedInHistory, let file = model.selectedFile {
                 if file.isConflicted {
                     ConflictResolverView(model: model, file: file)
+                        .workspaceInput()
                         .padding(.leading, splitInset)
                         .frame(minWidth: WorkspaceLayoutMetrics.historyDetailRightMinWidth)
                 } else {
@@ -972,6 +973,7 @@ struct HistoryView: View {
                 .buttonStyle(GlassPrimaryButtonStyle(size: .compact))
                 .disabled(!model.canCommit)
             }
+            .workspaceInput()
         }
     }
 

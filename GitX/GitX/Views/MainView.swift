@@ -213,23 +213,29 @@ struct MainView: View {
     }
 }
 
-// Keep one previously displayed workspace in this window. The restored tab
-// list can include hundreds of repositories that have never been presented.
+// Keep a small working set per window. Switching through three or four tabs
+// should not rebuild a history table and diff on every click. Restoring a tab
+// strip must never mount repositories that haven't actually been displayed.
 struct WorkspaceStack: View {
+    static let capacity = 4
     let selected: SavedRepository
     let session: WindowSession
     @Environment(AppStore.self) private var store
-    @State private var recent: [UUID] = []
+    // Record the order after each presentation. Updating this bookkeeping
+    // alone must not trigger a second workspace layout in the same frame.
+    private final class Visits { var ids: [UUID] = [] }
+    @State private var visits = Visits()
 
     var body: some View {
-        let ids = Self.mountedIDs(selected.id, recent: recent, open: session.openTabRepoIds)
+        let ids = Self.mountedIDs(selected.id, recent: visits.ids, open: session.openTabRepoIds)
         ZStack {
-            // Keep sibling order stable when switching between the same two tabs.
+            // Keep sibling order stable when the most recent tab changes.
             ForEach(ids.sorted(), id: \.self) { id in
                 if let repo = store.repositories.first(where: { $0.id == id }) {
                     let active = selected.id == id
-                    RepositoryWorkspaceView(model: store.workspaceModel(for: repo), isActive: active)
-                        .disabled(!active)
+                    RepositoryWorkspaceView(model: store.workspaceModel(for: repo))
+                        .equatable()
+                        .environment(\.workspaceIsActive, active)
                         .allowsHitTesting(active)
                         .accessibilityHidden(!active)
                         .opacity(active ? 1 : 0)
@@ -239,14 +245,16 @@ struct WorkspaceStack: View {
                 }
             }
         }
-        .onChange(of: ids, initial: true) { _, ids in recent = ids }
+        .onChange(of: ids, initial: true) { _, ids in visits.ids = ids }
     }
 
     static func mountedIDs(_ selected: UUID, recent: [UUID], open: [UUID]) -> [UUID] {
-        guard let previous = recent.first(where: { $0 != selected && open.contains($0) }) else {
-            return [selected]
+        var ids = [selected]
+        for id in recent where open.contains(id) && !ids.contains(id) {
+            ids.append(id)
+            if ids.count == capacity { break }
         }
-        return [selected, previous]
+        return ids
     }
 }
 

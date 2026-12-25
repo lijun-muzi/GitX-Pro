@@ -141,6 +141,7 @@ struct ChangesView: View {
 
                 // Isolated subview so typing never re-renders file lists or DiffView
                 CommitComposerView(model: model)
+                    .workspaceInput()
             }
             .padding(.leading, 16)
             .padding(.trailing, 8)
@@ -152,6 +153,7 @@ struct ChangesView: View {
                 if let file = model.selectedFile {
                     if file.isConflicted {
                         ConflictResolverView(model: model, file: file)
+                            .workspaceInput()
                     } else {
                         DiffView(
                             files: model.activeDiffFiles,
