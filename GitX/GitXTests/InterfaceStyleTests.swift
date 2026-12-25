@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Metal
 import ScreenCaptureKit
 import SwiftUI
 import Testing
@@ -539,49 +540,59 @@ struct InterfaceStyleTests {
         }
     }
 
-    @Test(arguments: [true, false])
-    func themeSweepStartsAtTheControlAndReachesAllCorners(highlight: Bool) throws {
-        let host = CALayer()
-        host.bounds = CGRect(x: 0, y: 0, width: 1320, height: 840)
-        let origin = CGPoint(x: 158, y: 808)
-        let image = try #require(ImageRenderer(content: Color.white.frame(width: 8, height: 8)).cgImage)
-        ThemeTransition.reveal(image, on: host, from: origin, dark: true, highlight: highlight)
-
-        let cover = try #require(host.sublayers?.first)
-        let mask = try #require(cover.sublayers?.first?.mask as? CAGradientLayer)
-        #expect(cover.sublayers?.count == (highlight ? 2 : 1))
-        #expect(mask.type == .radial)
-        #expect(abs(mask.startPoint.x * mask.bounds.width - origin.x) < 0.01)
-        #expect(abs(mask.startPoint.y * mask.bounds.height - origin.y) < 0.01)
-        let rx = (mask.endPoint.x - mask.startPoint.x) * mask.bounds.width
-        let ry = (mask.endPoint.y - mask.startPoint.y) * mask.bounds.height
-        #expect(abs(rx - ry) < 0.01)
-        let clearThrough = try #require(mask.locations?.first?.doubleValue)
-        #expect(rx * clearThrough >= hypot(host.bounds.width - origin.x, origin.y) - 0.01)
+    @Test
+    func themeSweepGathersBeforeTheBandEntersFromTheTop() {
+        let start = ThemeBandFrame(elapsed: 0)
+        #expect(start.front < 0)
+        #expect(start.gather == 0 && start.strength == 0)
+        let middle = ThemeBandFrame(elapsed: 0.310)
+        #expect(abs(middle.gather - 0.25) < 0.001)
+        #expect(abs(middle.progress - 0.04) < 0.001)
+        let release = ThemeBandFrame(elapsed: 0.620)
+        #expect(release.front < 0)
+        #expect(release.strength == 1 && release.gather == 1)
+        #expect(release.rippleStrength == 0)
+        let rebound = ThemeBandFrame(elapsed: 0.760)
+        #expect(rebound.front > 0)
+        #expect(rebound.rippleStrength > 0.7)
+        // 140 ms into the 220 ms quadratic release, 80 ms remain.
+        #expect(abs(rebound.gather - (80.0 / 220) * (80.0 / 220)) < 0.001)
     }
 
     @Test
-    func themeSweepReversesAtTheVisibleRadiusWithoutStacking() throws {
-        let host = CALayer()
-        host.bounds = CGRect(x: 0, y: 0, width: 1180, height: 780)
-        let image = try #require(ImageRenderer(content: Color.white.frame(width: 8, height: 8)).cgImage)
-        let origin = CGPoint(x: 158, y: 748)
-        ThemeTransition.reveal(image, on: host, from: origin, dark: true, highlight: false)
-        let first = try #require(host.sublayers?.first?.sublayers?.first?.mask as? CAGradientLayer)
-        // A detached test layer has no display clock. Start at a known radius.
-        let halfway = CABasicAnimation(keyPath: "locations")
-        halfway.fromValue = [0.46, 0.5]
-        halfway.toValue = first.locations
-        first.add(halfway, forKey: "sweep")
+    func themeSweepRevealsThePageBeforeTheAfterglowEnds() {
+        let halfway = ThemeBandFrame(elapsed: 1.070)
+        #expect(abs(halfway.front - 0.5) < 0.02)
+        #expect(halfway.gather == 0)
+        let bottom = ThemeBandFrame(elapsed: 1.620)
+        #expect(abs(bottom.front - 1) < 0.03)
+        #expect(bottom.rippleStrength == 0)
+        let tail = ThemeBandFrame(elapsed: 2.020)
+        #expect(tail.front > 1 + 0.12 + 0.6 / sqrt(28))
+        #expect(tail.strength > 0)
+        let end = ThemeBandFrame(elapsed: 3.320)
+        #expect(end.strength < 0.0001 && end.progress == 1)
+        let frames = (0...400).map { ThemeBandFrame(elapsed: Double($0) / 120) }
+        #expect(zip(frames, frames.dropFirst()).allSatisfy { $0.front <= $1.front })
+    }
 
-        ThemeTransition.reveal(image, on: host, from: CGPoint(x: 130, y: 748), dark: false, highlight: false)
-        #expect(host.sublayers?.count == 1)
-        let reverse = try #require(host.sublayers?.first?.sublayers?.first?.mask as? CAGradientLayer)
-        let travel = try #require(reverse.animation(forKey: "sweep") as? CABasicAnimation)
-        #expect(reverse.startPoint == first.startPoint)
-        #expect((travel.fromValue as? [NSNumber])?.last == 0.5)
-        #expect(reverse.locations?.last == 0)
-        #expect(travel.duration < 0.42)
+    @Test
+    func themeSweepCompilesOnMetalDevices() {
+        if MTLCreateSystemDefaultDevice() != nil {
+            #expect(ThemeBandRenderer.shared != nil)
+        }
+    }
+
+    @Test
+    func themeSweepPreservesSnapshotChannels() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let renderer = try #require(ThemeBandRenderer.shared)
+        let image = try #require(renderer.makeSnapshot(size: CGSize(width: 8, height: 8), scale: 1.25))
+        image.setColor(NSColor(deviceRed: 0.1, green: 0.8, blue: 0.4, alpha: 1), atX: 0, y: 0)
+        let texture = try #require(renderer.texture(from: image))
+        #expect(texture.pixelFormat == .rgba8Unorm)
+        let bytes = try #require(image.bitmapData)
+        #expect(bytes[0] < bytes[2] && bytes[2] < bytes[1] && bytes[3] == 255)
     }
 
     @Test(arguments: AppThemeMode.allCases)

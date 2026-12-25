@@ -115,6 +115,8 @@ final class AppStore {
 
         if NSApp != nil {
             applyAppearance()
+            // Warm the Metal pipeline off the input path before the first theme change.
+            Task.detached(priority: .utility) { _ = ThemeBandRenderer.shared }
             appActiveObserver = NotificationCenter.default.addObserver(
                 forName: NSApplication.didBecomeActiveNotification,
                 object: nil,
