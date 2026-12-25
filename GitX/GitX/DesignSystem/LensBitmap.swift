@@ -22,12 +22,15 @@ extension NavigationLens {
 
         let zoom = Self.magnification(depth: depth, width: frame.width, height: baseHeight, strength: strength)
         let centre = CGPoint(x: frame.midX + dx / zoom, y: frame.midY + dy / zoom)
+        // Extend the curved ends' refraction without increasing the peak
+        // displacement or colour separation, or changing the central zoom.
         let band = min(radius, Self.bandWidth(height: baseHeight, strength: strength))
-        guard depth < band, x != 0 else { return Ray(point: centre, spread: .zero) }
+        let refractionWidth = min(radius, band * 1.18)
+        guard depth < refractionWidth, x != 0 else { return Ray(point: centre, spread: .zero) }
 
         // Ease the bend and dispersion to zero on both sides of the bevel.
         // The angles at the two ends are opposite, so their spectra mirror.
-        let t = depth / band
+        let t = depth / refractionWidth
         let arc = 4 * t * (1 - t) * x / distance
         let amount = strength * band * arc * arc / distance
         return Ray(point: CGPoint(x: centre.x - x * amount * 0.16, y: centre.y - y * amount * 0.16),

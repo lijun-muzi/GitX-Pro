@@ -216,6 +216,11 @@ struct InterfaceStyleTests {
         #expect(lens.ray(at: CGPoint(x: 0, y: 18)) == nil)
         #expect(lens.ray(at: CGPoint(x: 45, y: 2))?.spread == .zero)
 
+        // Refraction extends just past the zoom transition, not into the label centre.
+        let inner = try #require(lens.ray(at: CGPoint(x: band, y: 18)))
+        #expect(inner.spread.dx < -0.1)
+        #expect(lens.ray(at: CGPoint(x: band * 1.25, y: 18))?.spread == .zero)
+
         // Each colour must sample the original strokes in order across the bevel.
         var last = [CGFloat](repeating: 0, count: 3)
         for i in 1...100 {
