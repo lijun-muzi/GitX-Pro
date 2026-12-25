@@ -107,13 +107,16 @@ struct AppWindowBackground: View {
     var body: some View {
         ZStack {
             let canvas = GlassPalette(scheme: scheme).canvas
-            if amount > 0 { WindowMaterial() }
-            // Fade the window material continuously through the header and
-            // margins. Individual data and code panels own their solid fills.
-            LinearGradient(
-                colors: [canvas.opacity(1 - amount), canvas],
-                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55)
-            )
+            // Keep the default light canvas opaque even behind glass controls.
+            if amount > 0 && (scheme == .dark || style == .softGradient) {
+                WindowMaterial()
+                LinearGradient(
+                    colors: [canvas.opacity(1 - amount), canvas],
+                    startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55)
+                )
+            } else {
+                canvas
+            }
             if style == .softGradient {
                 // Keep the tint independent of the glass transparency slider.
                 wash(Color(hex: scheme == .dark ? 0x3A5F90 : 0x9DCBFF), from: .topLeading)

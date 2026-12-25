@@ -291,6 +291,22 @@ struct InterfaceStyleTests {
         }
     }
 
+    @Test(arguments: [0, GlassTransparency.standard, GlassTransparency.maximum])
+    func defaultLightCanvasStaysWhiteBehindGlass(transparency: Int) throws {
+        let amount = GlassTransparency.fraction(transparency, reduceTransparency: false)
+        let canvas = AppWindowBackground(style: .standard)
+            .environment(\.colorScheme, .light)
+            .environment(\.navigationTransparency, amount)
+            .frame(width: 32, height: 64)
+            .background(Color.black)
+        let image = try #require(ImageRenderer(content: canvas).cgImage)
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        for y in [0, bitmap.pixelsHigh / 2, bitmap.pixelsHigh - 1] {
+            let pixel = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: y)?.usingColorSpace(.sRGB))
+            #expect(min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) > 0.999)
+        }
+    }
+
     @Test func missingOrUnknownBackgroundKeepsTheDefaultAndOtherPreferences() throws {
         #expect(AppSettings().backgroundStyle == .standard)
         for field in ["", ",\"backgroundStyle\":\"unknown\""] {
