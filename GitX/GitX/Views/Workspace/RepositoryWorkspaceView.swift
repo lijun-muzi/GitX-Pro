@@ -152,26 +152,9 @@ struct RepositoryWorkspaceView: View, Equatable {
             }
 
             if let error = model.errorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Color(hex: 0xEF4444))
-                    Text(error)
-                        .font(.system(size: 12))
-                        .lineLimit(2)
-                    Spacer()
-                    Button {
-                        model.errorMessage = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color(hex: 0xEF4444).opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
+                InlineErrorBanner(message: error) { model.errorMessage = nil }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
             }
 
             if model.statusSummary.isMissing {

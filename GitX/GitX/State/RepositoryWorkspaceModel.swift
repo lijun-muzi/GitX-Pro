@@ -963,7 +963,6 @@ final class RepositoryWorkspaceModel {
             }
         } catch {
             errorMessage = error.localizedDescription
-            appStore?.showToast(error.localizedDescription, isError: true)
         }
     }
 
@@ -1004,7 +1003,6 @@ final class RepositoryWorkspaceModel {
             }
         } catch {
             errorMessage = error.localizedDescription
-            appStore?.showToast(error.localizedDescription, isError: true)
         }
     }
 
@@ -1038,7 +1036,6 @@ final class RepositoryWorkspaceModel {
             }
         } catch {
             errorMessage = error.localizedDescription
-            appStore?.showToast(error.localizedDescription, isError: true)
         }
     }
 
@@ -1104,7 +1101,6 @@ final class RepositoryWorkspaceModel {
                 )
             } else {
                 errorMessage = error.localizedDescription
-                appStore?.showToast(error.localizedDescription, isError: true)
             }
         }
     }
@@ -1161,6 +1157,7 @@ final class RepositoryWorkspaceModel {
     func performAction(
         _ label: String,
         successMessage: ((RepositoryStatusSummary) throws -> String)? = nil,
+        onFailure: ((String) -> Void)? = nil,
         operation: @escaping () async throws -> Void
     ) async {
         isBusy = true
@@ -1199,9 +1196,11 @@ final class RepositoryWorkspaceModel {
                         "Detected \(conflictedFiles.count) conflicted file(s); resolve them on the right"
                     )
                 )
+            } else if let onFailure {
+                // A sheet that stays open owns its error instead of the workspace behind it.
+                onFailure(error.localizedDescription)
             } else {
                 errorMessage = error.localizedDescription
-                appStore?.showToast(error.localizedDescription, isError: true)
             }
         }
     }
@@ -1360,7 +1359,6 @@ final class RepositoryWorkspaceModel {
             Task { await appStore?.loadGlobalStats(force: true) }
         } catch {
             errorMessage = error.localizedDescription
-            appStore?.showToast(error.localizedDescription, isError: true)
         }
     }
 
@@ -2233,8 +2231,7 @@ final class RepositoryWorkspaceModel {
         }
     }
 
-    @discardableResult
-    func createWorktree(destinationPath: String, mode: WorktreeBranchMode, openAfterCreate: Bool) async -> Bool {
+    func createWorktree(destinationPath: String, mode: WorktreeBranchMode, openAfterCreate: Bool) async throws {
         let executionPath = mainWorktree?.path ?? repository.path
         isBusy = true
         busyMessage = L10n.t("正在创建工作树...", "Creating worktree...")
@@ -2248,24 +2245,17 @@ final class RepositoryWorkspaceModel {
                 }
             }
         }
-        do {
-            try await GitService.addWorktree(at: executionPath, destinationPath: destinationPath, mode: mode)
-            await loadBranchesAndMeta(force: true)
-            if historyLoadedOnce {
-                await loadHistory(reset: true, preserveSelection: true)
+        try await GitService.addWorktree(at: executionPath, destinationPath: destinationPath, mode: mode)
+        await loadBranchesAndMeta(force: true)
+        if historyLoadedOnce {
+            await loadHistory(reset: true, preserveSelection: true)
+        }
+        appStore?.showToast(L10n.t("已创建工作树", "Worktree created"))
+        if openAfterCreate {
+            let targetCanonical = WorktreePathHelper.canonicalPath(destinationPath)
+            if let created = worktrees.first(where: { WorktreePathHelper.canonicalPath($0.path) == targetCanonical }) {
+                _ = await appStore?.openWorktree(created, from: repository, inNewWindow: false)
             }
-            appStore?.showToast(L10n.t("已创建工作树", "Worktree created"))
-            if openAfterCreate {
-                let targetCanonical = WorktreePathHelper.canonicalPath(destinationPath)
-                if let created = worktrees.first(where: { WorktreePathHelper.canonicalPath($0.path) == targetCanonical }) {
-                    _ = await appStore?.openWorktree(created, from: repository, inNewWindow: false)
-                }
-            }
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            appStore?.showToast(error.localizedDescription, isError: true)
-            return false
         }
     }
 
@@ -2336,7 +2326,6 @@ final class RepositoryWorkspaceModel {
                 startWatchingIfNeeded()
             }
             errorMessage = error.localizedDescription
-            appStore?.showToast(error.localizedDescription, isError: true)
         }
     }
 
@@ -2446,12 +2435,15 @@ final class RepositoryWorkspaceModel {
             }
             pendingBranchDeletion = plan
         } catch {
-            appStore?.showToast(error.localizedDescription, isError: true)
+            errorMessage = error.localizedDescription
         }
     }
 
-    func confirmBranchDeletion(_ plan: BranchDeletionPlan, scope: BranchDeletionPlan.Scope) async {
+    func confirmBranchDeletion(
+        _ plan: BranchDeletionPlan, scope: BranchDeletionPlan.Scope, force: Bool = false
+    ) async {
         guard pendingBranchDeletion?.id == plan.id, !isBusy, repository.path == plan.path,
+              !force || plan.allowsForceDeletion(in: scope),
               let name = plan.names.first, scope == .local || plan.remoteName != nil else { return }
         pendingBranchDeletion = nil
         let label: String
@@ -2459,12 +2451,14 @@ final class RepositoryWorkspaceModel {
             label = L10n.t("清理 \(plan.names.count) 个已合并的本地分支", "Clean up \(plan.names.count) merged local branches")
         } else if scope == .localAndRemote, let remote = plan.remoteName {
             label = L10n.t("删除本地分支 \(name) 和远程分支 \(remote)", "Delete local branch \(name) and remote branch \(remote)")
+        } else if force {
+            label = L10n.t("强制删除本地分支 \(name)", "Force delete local branch \(name)")
         } else {
             label = L10n.t("删除本地分支 \(name)", "Delete local branch \(name)")
         }
         await performAction(label) {
             do {
-                try await GitService.deleteBranches(plan, scope: scope)
+                try await GitService.deleteBranches(plan, scope: scope, force: force)
             } catch {
                 // A remote deletion or part of a batch may have succeeded before a later failure.
                 await self.refreshBranchViews()

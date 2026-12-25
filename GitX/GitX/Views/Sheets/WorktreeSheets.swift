@@ -34,6 +34,7 @@ struct CreateWorktreeSheet: View {
     @State private var hasEditedPathManually: Bool = false
     @State private var openAfterCreate: Bool = true
     @State private var isSubmitting: Bool = false
+    @State private var creationError: String?
 
     private var mainRepoPath: String {
         model.mainWorktree?.path ?? model.repository.path
@@ -210,6 +211,10 @@ struct CreateWorktreeSheet: View {
                     }
                 }
                 .glassCard()
+
+                if let creationError {
+                    InlineErrorBanner(message: creationError) { self.creationError = nil }
+                }
 
                 if let error = validationError, !isSubmitting {
                     HStack(spacing: 8) {
@@ -505,16 +510,19 @@ struct CreateWorktreeSheet: View {
 
         let targetPath = trimmedDestination
         let shouldOpen = openAfterCreate
+        creationError = nil
         isSubmitting = true
         Task {
-            let ok = await model.createWorktree(
-                destinationPath: targetPath,
-                mode: branchMode,
-                openAfterCreate: shouldOpen
-            )
-            isSubmitting = false
-            if ok {
+            defer { isSubmitting = false }
+            do {
+                try await model.createWorktree(
+                    destinationPath: targetPath,
+                    mode: branchMode,
+                    openAfterCreate: shouldOpen
+                )
                 dismiss()
+            } catch {
+                creationError = error.localizedDescription
             }
         }
     }

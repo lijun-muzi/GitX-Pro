@@ -6,10 +6,14 @@ struct BranchDeletionSheet: View {
     @Environment(\.appLanguage) private var lang
     @Environment(\.dismiss) private var dismiss
     @State private var scope: BranchDeletionPlan.Scope = .local
+    @State private var forceDelete = false
 
     private var confirmTitle: String {
         if plan.isCleanup {
             return lang.t("删除 \(plan.names.count) 个本地分支", "Delete \(plan.names.count) Local Branches")
+        }
+        if forceDelete && scope == .local {
+            return lang.t("强制删除本地分支", "Force Delete Local Branch")
         }
         return scope == .local
             ? lang.t("删除本地分支", "Delete Local Branch")
@@ -65,16 +69,26 @@ struct BranchDeletionSheet: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.radioGroup)
-                        if scope == .localAndRemote {
-                            note(lang.t("远程分支会从服务器删除，影响所有协作者。两端的提交都必须已合入当前分支。",
-                                        "This affects all collaborators. Both branches must be merged into the current branch."),
-                                 warning: true)
-                        } else {
-                            note(lang.t("远程分支将保留，其他协作者不受影响。", "The remote branch will be kept for other collaborators."))
-                        }
+                        .onChange(of: scope) { forceDelete = false }
+                        Divider()
+                    }
+                    Toggle(lang.t("强制删除", "Force delete"), isOn: $forceDelete)
+                        .toggleStyle(.checkbox)
+                        .disabled(!plan.allowsForceDeletion(in: scope))
+                    if scope == .localAndRemote {
+                        note(lang.t("远程分支会从服务器删除，影响所有协作者。两端的提交都必须已合入当前分支。",
+                                    "This affects all collaborators. Both branches must be merged into the current branch."),
+                             warning: true)
+                    } else if forceDelete {
+                        note(lang.t("将跳过合并检查，未合并的提交可能丢失。远程分支不受影响。",
+                                    "Skips the merge check. Unmerged commits may be lost. Remote branches are unaffected."),
+                             warning: true)
+                    } else if plan.remoteName != nil {
+                        note(lang.t("默认安全删除。Git 会检查分支是否已合并，远程分支将保留。",
+                                    "Git checks that the branch is merged before deleting it. The remote branch is kept."))
                     } else {
-                        note(lang.t("无法确认关联的远程分支，只能删除本地分支。",
-                                    "No remote tracking branch could be verified. Only local deletion is available."))
+                        note(lang.t("无法确认关联的远程分支，只能删除本地分支。默认检查分支是否已合并。",
+                                    "No remote tracking branch could be verified. Git checks for unmerged commits before local deletion."))
                     }
                 }
             }
@@ -87,7 +101,8 @@ struct BranchDeletionSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button(confirmTitle, role: .destructive) {
                     let selection = scope
-                    Task { await model.confirmBranchDeletion(plan, scope: selection) }
+                    let force = forceDelete
+                    Task { await model.confirmBranchDeletion(plan, scope: selection, force: force) }
                 }
                 .buttonStyle(GlassDestructiveButtonStyle(filled: true, size: .regular))
                 .disabled(model.isBusy || (scope == .localAndRemote && plan.remoteName == nil))

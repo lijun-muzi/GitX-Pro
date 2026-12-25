@@ -159,13 +159,96 @@ struct BranchDeletionTests {
             let lock = demo.root.appendingPathComponent(".git/refs/heads/\(demo.local).lock")
             try Data().write(to: lock)
             await model.confirmBranchDeletion(plan, scope: .localAndRemote)
-            #expect(store.toast?.isError == true)
+            #expect(store.toast == nil)
             #expect(model.errorMessage?.contains(demo.local) == true)
             #expect(model.localBranches.contains { $0.shortName == demo.local })
             #expect(!model.remoteBranches.contains { $0.shortName == plan.remoteName })
             #expect(try await demo.exists("refs/heads/\(demo.local)"))
             #expect(try await !demo.exists("refs/heads/\(demo.remote)", onServer: true))
         }
+    }
+
+    @Test func unmergedLocalDeletionKeepsBranchAndShowsOnlyTheFullInlineError() async throws {
+        try await withDemo { demo in
+            try await demo.git("switch", demo.local)
+            try await demo.git("commit", "--allow-empty", "-m", "Unmerged demo work")
+            try await demo.git("switch", "main")
+            let store = AppStore(persistence: RepoStorePersistence(baseDirectory: demo.root.appendingPathComponent(".git/store")))
+            let model = RepositoryWorkspaceModel(repository: SavedRepository(name: "Demo", path: demo.path), appStore: store)
+            let branch = try await demo.branch(demo.local)
+            await model.requestBranchDeletion(.branch(branch))
+            let plan = try #require(model.pendingBranchDeletion)
+            await model.confirmBranchDeletion(plan, scope: .local)
+
+            let message = try #require(model.errorMessage)
+            #expect(message.contains(demo.local))
+            #expect(store.toast == nil)
+            #expect(try await demo.exists("refs/heads/\(demo.local)"))
+            let result = try await GitRunner.shared.run(args: ["branch", "-d", "--", demo.local], in: demo.path, allowFailure: true)
+            #expect(!result.succeeded)
+            #expect(message == result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func forceRequiresFreshConfirmationAndOnlyDeletesLocalBranch(tracking: Bool) async throws {
+        try await withDemo { demo in
+            if !tracking { try await demo.git("branch", "--unset-upstream", demo.local) }
+            try await demo.git("switch", demo.local)
+            try await demo.git("commit", "--allow-empty", "-m", "Only on the demo branch")
+            try await demo.git("switch", "main")
+            let store = AppStore(persistence: RepoStorePersistence(baseDirectory: demo.root.appendingPathComponent(".git/store")))
+            let model = RepositoryWorkspaceModel(repository: SavedRepository(name: "Demo", path: demo.path), appStore: store)
+            let branch = try await demo.branch(demo.local)
+            await model.requestBranchDeletion(.branch(branch))
+            let safe = try #require(model.pendingBranchDeletion)
+            #expect((safe.remoteName != nil) == tracking)
+            await model.confirmBranchDeletion(safe, scope: .local)
+            #expect(model.errorMessage != nil)
+            #expect(try await demo.exists("refs/heads/\(demo.local)"))
+
+            await model.requestBranchDeletion(.branch(branch))
+            let retry = try #require(model.pendingBranchDeletion)
+            await model.confirmBranchDeletion(safe, scope: .local, force: true)
+            #expect(model.pendingBranchDeletion?.id == retry.id)
+            #expect(try await demo.exists("refs/heads/\(demo.local)"))
+
+            await model.confirmBranchDeletion(retry, scope: .local, force: true)
+            #expect(model.pendingBranchDeletion == nil)
+            #expect(model.errorMessage == nil)
+            #expect(store.toast?.isError == false)
+            #expect(!model.localBranches.contains { $0.shortName == demo.local })
+            #expect(try await !demo.exists("refs/heads/\(demo.local)"))
+            #expect(try await demo.exists("refs/heads/\(demo.remote)", onServer: true))
+            #expect(try await demo.exists("refs/heads/\(demo.local)", onServer: true))
+        }
+    }
+
+    @Test func forceRejectsRemoteDeletionAndEvenSingleItemCleanup() async throws {
+        try await withDemo { demo in
+            let plan = try await demo.plan()
+            let cleanup = try await GitService.branchDeletionPlan(at: demo.path, for: .merged)
+            #expect(cleanup.names == [demo.local])
+            await #expect(throws: GitService.BranchDeletionError.self) {
+                try await GitService.deleteBranches(plan, scope: .localAndRemote, force: true)
+            }
+            await #expect(throws: GitService.BranchDeletionError.self) {
+                try await GitService.deleteBranches(cleanup, scope: .local, force: true)
+            }
+            #expect(try await demo.exists("refs/heads/\(demo.local)"))
+            #expect(try await demo.exists("refs/heads/\(demo.remote)", onServer: true))
+        }
+    }
+
+    @Test func inlineErrorGrowsPastTwoLinesButKeepsLongOutputScrollable() {
+        func height(lines: Int) -> CGFloat {
+            let message = Array(repeating: "Demo error", count: lines).joined(separator: "\n")
+            let view = InlineErrorBanner(message: message) {}.frame(width: 420)
+            return NSHostingView(rootView: view).fittingSize.height
+        }
+        #expect(height(lines: 3) > height(lines: 2))
+        #expect(height(lines: 50) > height(lines: 3))
+        #expect(height(lines: 50) == height(lines: 100))
     }
 
     @Test func staleRemoteLeaseAndRefreshedTrackingTipBothStopDeletion() async throws {
@@ -201,6 +284,9 @@ struct BranchDeletionTests {
             let plan = try await demo.plan()
             try await demo.git("worktree", "add", ".git/occupied", demo.local)
             await #expect(throws: GitService.BranchDeletionError.self) {
+                try await GitService.deleteBranches(plan, scope: .local, force: true)
+            }
+            await #expect(throws: GitService.BranchDeletionError.self) {
                 try await GitService.deleteBranches(plan, scope: .localAndRemote)
             }
             try await demo.git("worktree", "remove", ".git/occupied")
@@ -209,6 +295,9 @@ struct BranchDeletionTests {
             try await demo.git("commit", "--allow-empty", "-m", "Still in progress")
             try await demo.git("switch", "main")
             await #expect(throws: GitService.BranchDeletionError.self) { try await GitService.deleteBranches(plan, scope: .local) }
+            await #expect(throws: GitService.BranchDeletionError.self) {
+                try await GitService.deleteBranches(plan, scope: .local, force: true)
+            }
             let updated = try await demo.plan()
             await #expect(throws: GitError.self) { try await GitService.deleteBranches(updated, scope: .local) }
             try await demo.git("push", "team", "\(demo.local):refs/heads/\(demo.remote)")

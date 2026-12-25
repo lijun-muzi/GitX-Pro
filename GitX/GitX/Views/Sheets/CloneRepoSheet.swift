@@ -71,23 +71,7 @@ struct CloneRepoSheet: View {
                 .glassCard()
 
                 if let errorMessage {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color(hex: 0xEF4444))
-                        Text(errorMessage)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Color(hex: 0xEF4444))
-                            .lineLimit(3)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Color(hex: 0xEF4444).opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color(hex: 0xEF4444).opacity(0.28), lineWidth: 1)
-                    }
+                    InlineErrorBanner(message: errorMessage) { self.errorMessage = nil }
                 }
             }
         } footer: {

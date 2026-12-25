@@ -113,6 +113,20 @@ struct BranchWorkflowTests {
         }
     }
 
+    @Test @MainActor func sheetFailureOnlyAppearsInsideTheSheet() async throws {
+        try await withRepository { path in
+            let (store, model) = demoWorkspace(at: path)
+            let details = "Demo failure\nFirst hint\nSecond hint\nLast line"
+            var sheetError: String?
+            await model.performAction("Demo", onFailure: { sheetError = $0 }) {
+                throw GitError.commandFailed(args: ["demo"], exitCode: 1, stderr: details)
+            }
+            #expect(sheetError == details)
+            #expect(model.errorMessage == nil)
+            #expect(store.toast == nil)
+        }
+    }
+
     @Test @MainActor func remoteCheckoutRejectsWrongUpstreamAndOccupiedWorktree() async throws {
         try await withRepository { path in
             let git = GitRunner.shared
@@ -122,14 +136,16 @@ struct BranchWorkflowTests {
             try await git.run(args: ["update-ref", "refs/remotes/other/topic", "HEAD"], in: path)
             try await git.run(args: ["branch", "--track", "topic", "other/topic"], in: path)
             await model.checkoutBranch(target)
-            #expect(store.toast?.isError == true)
+            #expect(model.errorMessage != nil)
+            #expect(store.toast == nil)
             #expect(model.statusSummary.currentBranch == "main")
             #expect(try await git.run(args: ["rev-parse", "--symbolic-full-name", "topic@{u}"], in: path).stdout == "refs/remotes/other/topic\n")
 
             try await git.run(args: ["branch", "--set-upstream-to", target.name, "topic"], in: path)
             try await git.run(args: ["worktree", "add", ".git/occupied", "topic"], in: path)
             await model.checkoutBranch(target)
-            #expect(store.toast?.isError == true)
+            #expect(model.errorMessage != nil)
+            #expect(store.toast == nil)
             #expect(model.statusSummary.currentBranch == "main")
             #expect(try await git.run(args: ["symbolic-ref", "HEAD"], in: path).stdout == "refs/heads/main\n")
         }
@@ -168,7 +184,7 @@ struct BranchWorkflowTests {
             await model.checkoutBranch(target)
             #expect(model.statusSummary.isDetachedHead)
             #expect(model.errorMessage != nil)
-            #expect(store.toast?.isError == true)
+            #expect(store.toast == nil)
         }
     }
 

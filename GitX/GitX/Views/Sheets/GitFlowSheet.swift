@@ -90,12 +90,7 @@ struct GitFlowSheet: View {
                     settingsForm
                 }
                 if let error {
-                    Text(error)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.red)
-                        .lineLimit(4)
-                        .textSelection(.enabled)
-                        .help(error)
+                    InlineErrorBanner(message: error) { self.error = nil }
                 }
             }
             .disabled(model.isBusy)
@@ -352,7 +347,7 @@ struct GitFlowSheet: View {
     private func submit() async {
         guard canSubmit else { return }
         error = nil
-        await model.performAction(actionTitle) {
+        await model.performAction(actionTitle, onFailure: { error = $0 }) {
             do {
                 switch page {
                 case .settings:
@@ -367,7 +362,6 @@ struct GitFlowSheet: View {
                                                        pushTo: push ? remote : nil)
                 }
             } catch {
-                self.error = error.localizedDescription
                 await model.loadBranchesAndMeta(force: true)
                 await model.loadHistory(reset: true, preserveSelection: true)
                 throw error

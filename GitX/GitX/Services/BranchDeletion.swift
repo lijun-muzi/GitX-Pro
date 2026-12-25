@@ -25,6 +25,10 @@ struct BranchDeletionPlan: Identifiable, Sendable {
     fileprivate let remote: Remote?
 
     var names: [String] { locals.map(\.name) }
+    func allowsForceDeletion(in scope: Scope) -> Bool {
+        scope == .local && !isCleanup && locals.count == 1
+    }
+
     var remoteName: String? {
         guard remote != nil, let local = locals.first else { return nil }
         return local.remote + "/" + local.remoteRef.dropFirst("refs/heads/".count)
@@ -104,8 +108,12 @@ extension GitService {
         }
     }
 
-    static func deleteBranches(_ plan: BranchDeletionPlan, scope: BranchDeletionPlan.Scope) async throws {
-        guard let first = plan.locals.first else { throw BranchDeletionError.changed }
+    static func deleteBranches(
+        _ plan: BranchDeletionPlan, scope: BranchDeletionPlan.Scope, force: Bool = false
+    ) async throws {
+        guard let first = plan.locals.first, !force || plan.allowsForceDeletion(in: scope) else {
+            throw BranchDeletionError.changed
+        }
         let path = plan.path
         let current = try await deletionCandidates(at: path, name: plan.isCleanup ? nil : first.name)
         guard current == plan.locals else { throw BranchDeletionError.changed }
@@ -153,8 +161,10 @@ extension GitService {
                     "The remote branch was deleted, but local branch \(first.name) could not be deleted. Refresh to check it."
                 ))
             }
-        } else {
+        } else if plan.isCleanup {
             try await git.run(args: ["branch", "-d", "--"] + plan.names, in: path)
+        } else {
+            try await deleteBranch(at: path, name: first.name, force: force)
         }
     }
 }
