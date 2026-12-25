@@ -638,9 +638,12 @@ final class AppStore {
     }
 
     func setThemeMode(_ mode: AppThemeMode) {
-        settings.themeMode = mode
-        saveSettings()
-        applyAppearance()
+        guard settings.themeMode != mode else { return }
+        ThemeTransition.perform {
+            settings.themeMode = mode
+            applyAppearance()
+        }
+        persistence.saveSettings(settings)
     }
 
     func setLanguage(_ language: AppLanguage) {

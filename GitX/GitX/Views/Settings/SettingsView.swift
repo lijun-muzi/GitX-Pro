@@ -96,7 +96,7 @@ struct SettingsView: View {
             .ignoresSafeArea(edges: .top)
         }
         .frame(width: 620, height: 520)
-        .background(SettingsWindowConfigurator(themeMode: store.settings.themeMode))
+        .background(SettingsWindowConfigurator())
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: selectedTab)
         .task {
             gitPathText = await GitRunner.shared.gitPath ?? ""
@@ -165,11 +165,7 @@ struct SettingsView: View {
                         options: AppThemeMode.allCases,
                         selection: Binding(
                             get: { store.settings.themeMode },
-                            set: { newMode in
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                    store.setThemeMode(newMode)
-                                }
-                            }
+                            set: { store.setThemeMode($0) }
                         ),
                         label: { $0.label(in: lang) }
                     )
@@ -806,8 +802,6 @@ private final class SettingsWindowAccessorNSView: NSView {
 }
 
 private struct SettingsWindowConfigurator: NSViewRepresentable {
-    let themeMode: AppThemeMode
-
     func makeNSView(context: Context) -> SettingsWindowAccessorNSView {
         let view = SettingsWindowAccessorNSView()
         view.onWindowReady = { window in
@@ -837,14 +831,5 @@ private struct SettingsWindowConfigurator: NSViewRepresentable {
         window.titleVisibility = .hidden
         window.titlebarSeparatorStyle = .none
         window.isMovableByWindowBackground = true
-
-        switch themeMode {
-        case .system:
-            window.appearance = nil
-        case .light:
-            window.appearance = NSAppearance(named: .aqua)
-        case .dark:
-            window.appearance = NSAppearance(named: .darkAqua)
-        }
     }
 }

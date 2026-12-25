@@ -539,6 +539,51 @@ struct InterfaceStyleTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func themeSweepStartsAtTheControlAndReachesAllCorners(highlight: Bool) throws {
+        let host = CALayer()
+        host.bounds = CGRect(x: 0, y: 0, width: 1320, height: 840)
+        let origin = CGPoint(x: 158, y: 808)
+        let image = try #require(ImageRenderer(content: Color.white.frame(width: 8, height: 8)).cgImage)
+        ThemeTransition.reveal(image, on: host, from: origin, dark: true, highlight: highlight)
+
+        let cover = try #require(host.sublayers?.first)
+        let mask = try #require(cover.sublayers?.first?.mask as? CAGradientLayer)
+        #expect(cover.sublayers?.count == (highlight ? 2 : 1))
+        #expect(mask.type == .radial)
+        #expect(abs(mask.startPoint.x * mask.bounds.width - origin.x) < 0.01)
+        #expect(abs(mask.startPoint.y * mask.bounds.height - origin.y) < 0.01)
+        let rx = (mask.endPoint.x - mask.startPoint.x) * mask.bounds.width
+        let ry = (mask.endPoint.y - mask.startPoint.y) * mask.bounds.height
+        #expect(abs(rx - ry) < 0.01)
+        let clearThrough = try #require(mask.locations?.first?.doubleValue)
+        #expect(rx * clearThrough >= hypot(host.bounds.width - origin.x, origin.y) - 0.01)
+    }
+
+    @Test
+    func themeSweepReversesAtTheVisibleRadiusWithoutStacking() throws {
+        let host = CALayer()
+        host.bounds = CGRect(x: 0, y: 0, width: 1180, height: 780)
+        let image = try #require(ImageRenderer(content: Color.white.frame(width: 8, height: 8)).cgImage)
+        let origin = CGPoint(x: 158, y: 748)
+        ThemeTransition.reveal(image, on: host, from: origin, dark: true, highlight: false)
+        let first = try #require(host.sublayers?.first?.sublayers?.first?.mask as? CAGradientLayer)
+        // A detached test layer has no display clock. Start at a known radius.
+        let halfway = CABasicAnimation(keyPath: "locations")
+        halfway.fromValue = [0.46, 0.5]
+        halfway.toValue = first.locations
+        first.add(halfway, forKey: "sweep")
+
+        ThemeTransition.reveal(image, on: host, from: CGPoint(x: 130, y: 748), dark: false, highlight: false)
+        #expect(host.sublayers?.count == 1)
+        let reverse = try #require(host.sublayers?.first?.sublayers?.first?.mask as? CAGradientLayer)
+        let travel = try #require(reverse.animation(forKey: "sweep") as? CABasicAnimation)
+        #expect(reverse.startPoint == first.startPoint)
+        #expect((travel.fromValue as? [NSNumber])?.last == 0.5)
+        #expect(reverse.locations?.last == 0)
+        #expect(travel.duration < 0.42)
+    }
+
     @Test(arguments: AppThemeMode.allCases)
     func transparencyAndThemePersistIndependently(theme: AppThemeMode) async throws {
         try await withDemo { persistence, _, _ in

@@ -132,9 +132,7 @@ struct GitXApp: App {
             .keyboardShortcut("\\", modifiers: .command)
 
             Button(lang.t("切换深色 / 浅色模式", "Toggle Dark / Light Mode")) {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    store.toggleDarkMode()
-                }
+                store.toggleDarkMode()
             }
             .keyboardShortcut("d", modifiers: [.command, .shift])
 
