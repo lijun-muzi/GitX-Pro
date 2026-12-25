@@ -32,6 +32,12 @@ struct ThemeBandFrame {
     }
 
     var front: Float { -0.2 + (1.32 + sqrt(4.6 / 28)) * progress }
+
+    func hasReached(_ picker: CGRect, from origin: CGPoint, in size: CGSize) -> Bool {
+        // Same bowed front as bandFragment, in top-left window coordinates.
+        let offset = min(1, 2 * abs(picker.midX - origin.x) / size.width)
+        return CGFloat(front) >= picker.midY / size.height + 0.12 * offset * offset
+    }
 }
 
 // Compile once, including for the command-line release build which has no
@@ -87,7 +93,7 @@ final class ThemeBandRenderer: Sendable {
     }
 
     func draw(_ frame: ThemeBandFrame, layer: CAMetalLayer, image: MTLTexture,
-              origin: CGPoint, dark: Bool, reversing: Bool) -> MTLCommandBuffer? {
+              origin: CGPoint, picker: CGRect?, dark: Bool, reversing: Bool) -> MTLCommandBuffer? {
         guard let drawable = layer.nextDrawable(), let command = queue.makeCommandBuffer() else { return nil }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
@@ -99,7 +105,8 @@ final class ThemeBandRenderer: Sendable {
             SIMD4(Float(layer.bounds.width), Float(layer.bounds.height), Float(origin.x), Float(origin.y)),
             SIMD4(frame.front, frame.progress, frame.gather, frame.strength),
             SIMD4(frame.ripplePosition, frame.rippleStrength, hue, time),
-            SIMD4(dark ? 1 : 0, reversing ? 1 : 0, 0, 0)
+            SIMD4(dark ? 1 : 0, reversing ? 1 : 0, 0, 0),
+            picker.map { SIMD4(Float($0.midX), Float($0.midY), Float($0.width), Float($0.height)) } ?? .zero
         ]
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentTexture(image, index: 0)
@@ -188,6 +195,18 @@ final class ThemeBandRenderer: Sendable {
         float front = args[1].x, progress = args[1].y, pull = args[1].z, strength = args[1].w;
         float hue = args[2].z, time = args[2].w;
         bool dark = args[3].x > 0, reversing = args[3].y > 0;
+        // The interactive capsule stays live throughout both sweep directions.
+        // Fade the displacement outside it too, or the outgoing picture will
+        // refract a second copy of a glyph just beyond the rim.
+        float4 track = args[4];
+        float coverage = 1.0, warp = 1.0;
+        if (track.w > 0.0) {
+            float2 q = abs(uv * size - track.xy);
+            q.x = max(0.0, q.x - 0.5 * (track.z - track.w));
+            float edge = length(q) - 0.5 * track.w;
+            coverage = smoothstep(-1.0, 1.0, edge);
+            warp = smoothstep(1.0, 46.0, edge);
+        }
         float2 delta = uv*size - origin;
         float dist = length(delta), span = min(size.x,size.y);
 
@@ -201,9 +220,10 @@ final class ThemeBandRenderer: Sendable {
         float zone = 0.6 / sqrt(28.0);
         float old = smoothstep(-zone, zone, axis);
         if (reversing) old = 1.0 - old;
+        old *= coverage;
         float3 picture = 0.0;
         if (old > 0.0) {
-            float4 sample = lean(page,uv,size,delta,dist,span,pull,args[2].xy);
+            float4 sample = lean(page,uv,size,delta,dist,span,pull*warp,args[2].xy * float2(1.0,warp));
             picture = sample.rgb + (1.0 - sample.a) * (dark ? 1.0 : 0.11);
         }
         float band = exp(-d*d*28.0);

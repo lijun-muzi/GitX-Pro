@@ -577,6 +577,19 @@ struct InterfaceStyleTests {
     }
 
     @Test
+    func themeSweepChangesPickerMaterialWhenTheCrestArrives() {
+        let size = CGSize(width: 1200, height: 800)
+        let picker = CGRect(x: 112, y: 752, width: 90, height: 32)
+        let click = CGPoint(x: picker.midX, y: picker.midY)
+        let offset = CGPoint(x: size.width, y: size.height / 2)
+        #expect(!ThemeBandFrame(elapsed: 0.620).hasReached(picker, from: click, in: size))
+        let arrival = ThemeBandFrame(elapsed: 1.620)
+        #expect(arrival.hasReached(picker, from: click, in: size))
+        #expect(!arrival.hasReached(picker, from: offset, in: size))
+        #expect(ThemeBandFrame(elapsed: 2.020).hasReached(picker, from: offset, in: size))
+    }
+
+    @Test
     func themeSweepCompilesOnMetalDevices() {
         if MTLCreateSystemDefaultDevice() != nil {
             #expect(ThemeBandRenderer.shared != nil)
@@ -601,6 +614,7 @@ struct InterfaceStyleTests {
             let store = AppStore(persistence: persistence)
             for transparency in [0, 75] {
                 store.setThemeMode(theme)
+                #expect(store.displayedThemeMode == theme)
                 store.setGlassTransparency(transparency)
                 var expected = AppSettings(glassTransparency: transparency, themeMode: theme)
                 #expect(store.settings == expected)
@@ -608,6 +622,7 @@ struct InterfaceStyleTests {
 
                 expected.themeMode = theme == .dark ? .light : .dark
                 store.setThemeMode(expected.themeMode)
+                #expect(store.displayedThemeMode == expected.themeMode)
                 #expect(store.settings == expected)
                 #expect(persistence.loadSettings() == expected)
             }

@@ -813,25 +813,27 @@ struct SidebarFooter: View {
     }
 
     private var themeSwitcher: some View {
-        GlassPillSegmentedControl(
-            options: [AppThemeMode.light, .dark, .system],
-            selection: Binding(get: { store.settings.themeMode }, set: { store.setThemeMode($0) }),
-            label: { $0.label(in: lang) },
-            symbol: { mode in
-                switch mode {
-                case .light: return "sun.max.fill"
-                case .dark: return "moon.fill"
-                case .system: return "circle.lefthalf.filled"
-                }
-            },
-            selectedTint: themeTint,
-            compact: true
-        )
+        LiveThemePicker { trackScheme in
+            GlassPillSegmentedControl(
+                options: [AppThemeMode.light, .dark, .system],
+                selection: Binding(get: { store.settings.themeMode }, set: { store.setThemeMode($0, fromPicker: true) }),
+                label: { $0.label(in: lang) },
+                symbol: { mode in
+                    switch mode {
+                    case .light: return "sun.max.fill"
+                    case .dark: return "moon.fill"
+                    case .system: return "circle.lefthalf.filled"
+                    }
+                },
+                selectedTint: themeTint(for: trackScheme),
+                compact: true
+            )
+        }
         .navigationGlass(in: Capsule())
         .modifier(ToolbarReflection())
     }
 
-    private var themeTint: Color {
+    private func themeTint(for scheme: ColorScheme) -> Color {
         switch store.settings.themeMode {
         case .light: return Color(hex: scheme == .dark ? 0xFFC35A : 0xB45A00)
         case .dark: return Color(hex: scheme == .dark ? 0xB9B9FF : 0x5552B8)

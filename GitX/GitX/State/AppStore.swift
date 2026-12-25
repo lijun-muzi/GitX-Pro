@@ -44,6 +44,8 @@ final class AppStore {
     var activeFilter: RepoFilter = .all
     var settings: AppSettings = AppSettings()
     private var glassTransparencyPreview: Int?
+    private var themeBeforeSweep: AppThemeMode?
+    @ObservationIgnored private var themeSweepTask: Task<Void, Never>?
 
     // Multi-window session management
     let primarySession: WindowSession
@@ -639,13 +641,24 @@ final class AppStore {
         if let glassTransparencyPreview { setGlassTransparency(glassTransparencyPreview) }
     }
 
-    func setThemeMode(_ mode: AppThemeMode) {
+    // Let the picker change immediately while the windows still display the
+    // outgoing theme. Capturing a full window during the spring stalls it.
+    var displayedThemeMode: AppThemeMode { themeBeforeSweep ?? settings.themeMode }
+
+    func setThemeMode(_ mode: AppThemeMode, fromPicker: Bool = false) {
         guard settings.themeMode != mode else { return }
-        ThemeTransition.perform {
-            settings.themeMode = mode
-            applyAppearance()
-        }
+        themeSweepTask?.cancel()
+        themeSweepTask = nil
+        let old = displayedThemeMode
+        themeBeforeSweep = old == mode ? nil : old
+        settings.themeMode = mode
         persistence.saveSettings(settings)
+        guard old != mode else { return }
+        themeSweepTask = ThemeTransition.perform(to: mode, fromPicker: fromPicker) { [weak self] in
+            guard let self else { return }
+            self.themeBeforeSweep = nil
+            self.applyAppearance()
+        }
     }
 
     func setLanguage(_ language: AppLanguage) {

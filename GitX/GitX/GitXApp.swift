@@ -17,7 +17,7 @@ struct GitXApp: App {
                         .environment(\.appLanguage, store.settings.language)
                         .environment(\.locale, store.settings.language.locale)
                         .glassInterface(transparency: store.glassTransparency)
-                        .preferredColorScheme(store.settings.themeMode.colorScheme)
+                        .preferredColorScheme(store.displayedThemeMode.colorScheme)
                 } else {
                     UpgradeStartupView {
                         if store == nil { store = AppStore() }
@@ -40,7 +40,7 @@ struct GitXApp: App {
                     .environment(\.appLanguage, store.settings.language)
                     .environment(\.locale, store.settings.language.locale)
                     .glassInterface(transparency: store.glassTransparency)
-                    .preferredColorScheme(store.settings.themeMode.colorScheme)
+                    .preferredColorScheme(store.displayedThemeMode.colorScheme)
                     .frame(minWidth: 900, minHeight: 620)
             }
         }
@@ -55,7 +55,7 @@ struct GitXApp: App {
                     .environment(\.appLanguage, store.settings.language)
                     .environment(\.locale, store.settings.language.locale)
                     .glassInterface(transparency: store.glassTransparency)
-                    .preferredColorScheme(store.settings.themeMode.colorScheme)
+                    .preferredColorScheme(store.displayedThemeMode.colorScheme)
             }
         }
         .windowStyle(.hiddenTitleBar)

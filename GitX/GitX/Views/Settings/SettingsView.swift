@@ -161,14 +161,16 @@ struct SettingsView: View {
 
                     Spacer(minLength: 8)
 
-                    GlassPillSegmentedControl(
-                        options: AppThemeMode.allCases,
-                        selection: Binding(
-                            get: { store.settings.themeMode },
-                            set: { store.setThemeMode($0) }
-                        ),
-                        label: { $0.label(in: lang) }
-                    )
+                    LiveThemePicker { _ in
+                        GlassPillSegmentedControl(
+                            options: AppThemeMode.allCases,
+                            selection: Binding(
+                                get: { store.settings.themeMode },
+                                set: { store.setThemeMode($0, fromPicker: true) }
+                            ),
+                            label: { $0.label(in: lang) }
+                        )
+                    }
                     .fixedSize()
                 }
 

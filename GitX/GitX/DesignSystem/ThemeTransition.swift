@@ -1,6 +1,55 @@
 import AppKit
 import Metal
 import QuartzCore
+import SwiftUI
+
+// Keep the real picker interactive. Only its material waits for the crest.
+struct LiveThemePicker<Content: View>: View {
+    @ViewBuilder var content: (ColorScheme) -> Content
+    @Environment(\.colorScheme) private var scheme
+    @State private var heldScheme: ColorScheme?
+
+    var body: some View {
+        content(heldScheme ?? scheme)
+            .environment(\.colorScheme, heldScheme ?? scheme)
+            .background {
+                if let heldScheme {
+                    Capsule().fill(GlassPalette(scheme: heldScheme).grouped)
+                }
+            }
+            .background(ThemePickerAnchor(scheme: $heldScheme).allowsHitTesting(false).accessibilityHidden(true))
+    }
+}
+
+// Resolve the actual track after sidebar resizing, layout and localization.
+private struct ThemePickerAnchor: NSViewRepresentable {
+    let scheme: Binding<ColorScheme?>
+    func makeNSView(context: Context) -> ThemePickerTrack { ThemePickerTrack() }
+    func updateNSView(_ view: ThemePickerTrack, context: Context) { view.scheme = scheme }
+}
+
+private final class ThemePickerTrack: NSView {
+    private static let tracks = NSHashTable<ThemePickerTrack>.weakObjects()
+    var scheme: Binding<ColorScheme?>?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { Self.tracks.add(self) } else { Self.tracks.remove(self) }
+    }
+
+    static func find(in host: NSView) -> ThemePickerTrack? {
+        tracks.allObjects.first {
+            $0.isDescendant(of: host) && !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty
+        }
+    }
+
+    func frame(in host: NSView) -> CGRect {
+        let rect = convert(bounds, to: host)
+        return CGRect(x: rect.minX - host.bounds.minX,
+                      y: host.isFlipped ? rect.minY - host.bounds.minY : host.bounds.maxY - rect.maxY,
+                      width: rect.width, height: rect.height)
+    }
+}
 
 // One active window follows the LeiBox day/night sweep. The other windows
 // cross-fade without taking a second picture of the workspace.
@@ -9,7 +58,45 @@ final class ThemeTransition {
     private static let key = "GitX.ThemeTransition"
     private static var active: ThemeTransition?
 
-    static func perform(_ change: () -> Void) {
+    static func perform(to mode: AppThemeMode, fromPicker: Bool, _ change: @escaping @MainActor () -> Void) -> Task<Void, Never>? {
+        guard let app = NSApp else { change(); return nil }
+        let appearance = app.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
+        if (mode == .dark && appearance == .darkAqua) || (mode == .light && appearance == .aqua) {
+            // Leaving System for its current appearance needs no snapshot.
+            change()
+            return nil
+        }
+        let workspace = NSWorkspace.shared
+        guard fromPicker, let event = app.currentEvent, let window = event.window,
+              !workspace.accessibilityDisplayShouldReduceMotion,
+              !workspace.accessibilityDisplayShouldIncreaseContrast,
+              !workspace.accessibilityDisplayShouldReduceTransparency else {
+            transition(event: app.currentEvent, lead: 0, change)
+            return nil
+        }
+        return Task { @MainActor [weak window] in
+            // Give the lens the first part of the existing anticipation phase.
+            // If the user moved on, commit the theme without covering new input.
+            let lead = 0.2
+            var interrupted = false
+            let observer = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .leftMouseDown, .rightMouseDown]) {
+                interrupted = true
+                return $0
+            }
+            defer { if let observer { NSEvent.removeMonitor(observer) } }
+            do { try await Task.sleep(for: .seconds(lead)) } catch { return }
+            guard !Task.isCancelled else { return }
+            guard !interrupted, let window, window.isVisible, !window.isMiniaturized,
+                  let host = window.contentView, ThemePickerTrack.find(in: host) != nil else {
+                active?.stop()
+                change()
+                return
+            }
+            transition(event: event, lead: lead, change)
+        }
+    }
+
+    private static func transition(event: NSEvent?, lead: TimeInterval, _ change: () -> Void) {
         guard let app = NSApp else { return change() }
         let workspace = NSWorkspace.shared
         let windows = app.windows.filter {
@@ -18,7 +105,6 @@ final class ThemeTransition {
         }
         let motion = !workspace.accessibilityDisplayShouldReduceMotion
             && !workspace.accessibilityDisplayShouldIncreaseContrast
-        let event = app.currentEvent
         let window = windows.first { $0 === event?.window }
             ?? windows.first(where: \.isKeyWindow) ?? windows.first(where: \.isMainWindow)
 
@@ -34,7 +120,7 @@ final class ThemeTransition {
         for candidate in windows {
             guard let layer = candidate.contentView?.layer else { continue }
             if candidate === window, let sweep {
-                sweep.start(on: layer, dark: after == .darkAqua, interrupting: previous)
+                sweep.start(on: layer, dark: after == .darkAqua, lead: lead, interrupting: previous)
             } else {
                 let fade = CATransition()
                 fade.type = .fade
@@ -48,6 +134,8 @@ final class ThemeTransition {
     private let renderer: ThemeBandRenderer
     private let image: MTLTexture
     private let surface = CAMetalLayer()
+    private weak var track: ThemePickerTrack?
+    private let picker: CGRect?
     private var origin: CGPoint
     private var dark = false
     private var reversing = false
@@ -55,7 +143,6 @@ final class ThemeTransition {
     private var started: CFTimeInterval = 0
     private var link: CADisplayLink?
     private var monitor: Any?
-    private var awaitingRelease = false
     private var cleanup: Task<Void, Never>?
     private var lastCommand: MTLCommandBuffer?
 
@@ -71,6 +158,9 @@ final class ThemeTransition {
         view.cacheDisplay(in: view.bounds, to: bitmap)
         guard let texture = renderer.texture(from: bitmap) else { return nil }
         self.view = view
+        let track = ThemePickerTrack.find(in: view)
+        self.track = track
+        picker = track?.frame(in: view)
         self.renderer = renderer
         image = texture
         origin = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -89,9 +179,10 @@ final class ThemeTransition {
         surface.drawableSize = CGSize(width: texture.width, height: texture.height)
     }
 
-    private func start(on host: CALayer, dark: Bool, interrupting previous: ThemeTransition?) {
+    private func start(on host: CALayer, dark: Bool, lead: TimeInterval, interrupting previous: ThemeTransition?) {
         guard let view else { return }
         self.dark = dark
+        elapsed = lead
         if let previous, previous.view === view, previous.dark != dark, previous.elapsed < 2 {
             // When the old and live themes trade places, run the same front
             // backwards with an inverted veil rather than flashing a new one.
@@ -119,7 +210,7 @@ final class ThemeTransition {
         link = display
         display.add(to: .main, forMode: .common)
         // Release the cached picture on real interaction. Never swallow input.
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .leftMouseDown, .leftMouseUp, .rightMouseDown]) {
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .leftMouseDown, .rightMouseDown]) {
             [weak self] event in
             self?.handle(event)
             return event
@@ -133,22 +224,10 @@ final class ThemeTransition {
     }
 
     private func handle(_ event: NSEvent) {
-        if event.type == .leftMouseUp {
-            // Give the control this event to reverse the sweep. If a nearby
-            // button was pressed instead, uncover its live feedback immediately.
-            if awaitingRelease {
-                awaitingRelease = false
-                DispatchQueue.main.async { [weak self] in self?.stop() }
-            }
-            return
-        }
         if event.type == .leftMouseDown, let view, event.window === view.window {
             let point = view.convert(event.locationInWindow, from: nil)
             let y = view.isFlipped ? point.y - view.bounds.minY : view.bounds.maxY - point.y
-            if abs(point.x - view.bounds.minX - origin.x) < 112 && abs(y - origin.y) < 20 {
-                awaitingRelease = true
-                return
-            }
+            if let picker, picker.contains(CGPoint(x: point.x - view.bounds.minX, y: y)) { return }
         }
         if event.type == .keyDown, event.modifierFlags.contains([.command, .shift]),
            event.charactersIgnoringModifiers?.lowercased() == "d" { return }
@@ -169,11 +248,18 @@ final class ThemeTransition {
     }
 
     private func render() -> MTLCommandBuffer? {
-        renderer.draw(ThemeBandFrame(elapsed: elapsed), layer: surface, image: image,
-                      origin: origin, dark: dark, reversing: reversing)
+        let frame = ThemeBandFrame(elapsed: elapsed)
+        if let track, let picker {
+            let reached = frame.hasReached(picker, from: origin, in: surface.bounds.size)
+            let held: ColorScheme? = reached == reversing ? (dark ? .light : .dark) : nil
+            if track.scheme?.wrappedValue != held { track.scheme?.wrappedValue = held }
+        }
+        return renderer.draw(frame, layer: surface, image: image, origin: origin,
+                             picker: picker, dark: dark, reversing: reversing)
     }
 
     private func stop() {
+        track?.scheme?.wrappedValue = nil
         link?.invalidate()
         link = nil
         cleanup?.cancel()
