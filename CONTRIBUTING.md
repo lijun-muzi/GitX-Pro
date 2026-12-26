@@ -61,6 +61,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/) for pull reques
 ## Development Guidelines
 
 - **Keep it native & lightweight** — Prefer SwiftUI for standard views and AppKit virtualization (such as `NSTableView` or `Canvas`) for large datasets, keeping memory usage low and scrolling fluid.
+- **Historical file diffs** — Reuse `DiffView` and keep unchanged sections collapsed by default. Follow the [manual expansion and wrapping guidelines](docs/history-diff-interaction.md).
 - **Non-sandboxed `git` CLI architecture** — Use `GitRunner` and `GitService` to call the local Git executable and respect the user’s Git configuration.
 - **Bilingual UI (`en` & `zh-CN`)** — All user-facing strings should use `L10n` / `lang.t("中文", "English")` so runtime language switching stays consistent across the entire app.
 - **Design System consistency** — Reuse [InterfaceStyle](GitX/GitX/DesignSystem/InterfaceStyle.swift) and [NavigationLens](GitX/GitX/DesignSystem/NavigationLens.swift). Check the default white canvas, soft gradient, dark appearance, and reduced transparency.

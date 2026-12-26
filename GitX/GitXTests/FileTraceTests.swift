@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import GitX
 
@@ -32,9 +34,11 @@ struct FileTraceTests {
             let moved = try #require(page.entries.first { $0.hash == rename })
             let movedPatch = try await demo.service.diff(moved)
             #expect(movedPatch.first?.rawText.contains("\nrename from ") == true)
+            #expect(movedPatch.first?.contextGaps.isEmpty == true)
             let original = try #require(page.entries.last)
             let originalPatch = try await demo.service.diff(original)
             #expect(originalPatch.first?.newPath == first && originalPatch.first?.additionsCount == 5)
+            #expect(originalPatch.first?.contextGaps.isEmpty == true)
             let before = try await demo.service.blame(original.origin)
             #expect(before.map(\.code) == ["alpha", "beta", "gamma", "delta", "epsilon"])
             #expect(before.allSatisfy { $0.hash == root && $0.author == "Demo" })
@@ -43,6 +47,110 @@ struct FileTraceTests {
             #expect(after.last?.code == "new")
             let limited = try await demo.service.history(.workingTree(path: last, headPath: last), limit: 2)
             #expect(limited.hasMore && limited.entries.map(\.hash) == [tip, edit])
+        }
+    }
+
+    @Test func historicalRenameSharesAllThreeGapsWithCommitHistory() async throws {
+        try await withDemo { demo in
+            let old = "old\t名字.txt", path = ":(glob)新 名[123].txt"
+            var original = (1...920).map { "第 \($0) 行" }
+            original[25] = ""
+            original[401] = "\t" + String(repeating: "🌈", count: 1600)
+            try demo.write(original.joined(separator: "\r\n"), to: old)
+            try await demo.commit("Base")
+            try await demo.git("mv", "--", old, path)
+            var edited = original
+            edited.removeSubrange(630...631)
+            edited.insert("inserted", at: 270)
+            try demo.write(edited.joined(separator: "\r\n"), to: path)
+            let revision = try await demo.commit("Move and edit")
+            try demo.write("later change\n", to: path)
+            try await demo.commit("Advance HEAD")
+            try demo.write("local edits\n", to: old)
+            try demo.write("local edits\n", to: path)
+
+            let page = try await demo.service.history(.commit(path: path, hash: revision))
+            let entry = try #require(page.entries.first)
+            try #require(entry.oldPath == old)
+            let files = try await demo.service.diff(entry)
+            let file = try #require(files.first)
+            let branch = try await GitService.commitFileDiff(at: demo.root.path, hash: revision,
+                filePath: path, oldPath: old, runner: demo.service.runner)
+            #expect(file.oldPath == old && file.newPath == path)
+            #expect(file.hunks == branch.first?.hunks)
+            #expect(file.contextGaps == branch.first?.contextGaps)
+            #expect(file.additionsCount == 1 && file.deletionsCount == 2)
+            try #require(file.hunks.count == 2 && file.contextGaps.count == 3)
+            #expect(file.contextGaps.values.allSatisfy { $0.lines.count > 200 })
+            #expect(file.contextGaps[0]?.lines.first == original[0] + "\r")
+            #expect(file.contextGaps[0]?.lines[25] == "\r")
+            #expect(file.contextGaps[1]?.lines.contains(original[401] + "\r") == true)
+            #expect(file.contextGaps[2]?.lines.last == original.last)
+            for (i, offset) in [0, 1, -1].enumerated() {
+                let gap = try #require(file.contextGaps[i])
+                #expect(gap.oldStart + offset == gap.newStart)
+                #expect(gap.line(at: 49).oldLineNumber == gap.oldStart + 49)
+                #expect(gap.line(at: 49).newLineNumber == gap.newStart + 49)
+            }
+        }
+    }
+
+    @Test func historicalMergeUsesFirstParentForHiddenLines() async throws {
+        try await withDemo { demo in
+            let path = "merge.txt"
+            let base = (1...60).map { "line \($0)\n" }.joined()
+            try demo.write(base, to: path)
+            try await demo.commit("Start")
+            try await demo.git("checkout", "-b", "topic")
+            try demo.write(base.replacingOccurrences(of: "line 30\n", with: "topic\n"), to: path)
+            try await demo.commit("Topic edit")
+            try await demo.git("checkout", "main")
+            try demo.write("parent\n" + base, to: path)
+            try await demo.commit("First parent edit")
+            try await demo.git("merge", "--no-ff", "-m", "Merge topic", "topic")
+            let hash = try await demo.git("rev-parse", "HEAD")
+            let entry = FileHistoryEntry(hash: hash, author: "Demo", date: Date(), subject: "Merge topic",
+                                         status: "M", path: path, oldPath: nil)
+            let files = try await demo.service.diff(entry)
+            let file = try #require(files.first)
+            #expect(file.contextGaps[0]?.lines.first == "parent")
+            #expect(file.contextGaps[1]?.lines.last == "line 60")
+            #expect(file.hunks.first?.lines.first { $0.kind == .addition }?.content == "topic")
+            #expect(file.additionsCount == 1 && file.deletionsCount == 1)
+        }
+    }
+
+    @Test func smallPatchCanExpandALargeBaseButKeepsLineAndByteLimits() async throws {
+        try await withDemo { demo in
+            let path = "example.txt"
+            let tail = String(repeating: "x", count: 2 * FileTraceService.byteLimit)
+            let original = "first\n2\n3\n4\n5\n" + tail
+            try demo.write(original, to: path)
+            try await demo.commit("Large base")
+            try demo.write("edited\n" + original, to: path)
+            let hash = try await demo.commit("Small insertion")
+            let page = try await demo.service.history(.commit(path: path, hash: hash))
+            let entry = try #require(page.entries.first)
+            let files = try await demo.service.diff(entry)
+            let file = try #require(files.first)
+            #expect(file.contextGaps[1]?.lines.last?.utf8.count == tail.utf8.count)
+            #expect(DiffPreview.contextGaps(for: file, original: original + String(repeating: "\n", count: 200_001)).isEmpty)
+
+            // A missing/over-budget object must preserve the loaded patch, without a content request.
+            let parsed = DiffParser.parse(diffText: file.rawText)
+            for record in ["missing", "blob 16777217"] {
+                let fallback = await DiffPreview.addingContext(to: parsed) { args, input, _ in
+                    try #require(args == ["cat-file", "--batch-check"])
+                    let id = String(decoding: input, as: UTF8.self).trimmingCharacters(in: .newlines)
+                    return "\(id) \(record)\n"
+                }
+                #expect(fallback == parsed)
+            }
+            let cancelled = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await demo.service.diff(entry)
+            }
+            await #expect(throws: CancellationError.self) { try await cancelled.value }
         }
     }
 
@@ -136,6 +244,7 @@ struct FileTraceTests {
             #expect(entry.status == "D")
             let patch = try await demo.service.diff(entry)
             #expect(patch.first?.deletionsCount == 1)
+            #expect(patch.first?.contextGaps.isEmpty == true)
             await #expect(throws: FileTraceError.missing) { try await demo.service.blame(source) }
             for staged in [false, true] {
                 if staged { try await demo.git("add", "--", path) }
@@ -163,6 +272,7 @@ struct FileTraceTests {
             let entry = try #require(page.entries.first)
             let diff = try await demo.service.diff(entry)
             #expect(diff.first?.isBinary == true)
+            #expect(diff.first?.contextGaps.isEmpty == true)
             for path in ["many", "large"] {
                 await #expect(throws: FileTraceError.tooLarge) {
                     try await demo.service.blame(.commit(path: path, hash: root))
@@ -331,5 +441,149 @@ struct FileTraceTests {
         try #require(URL(fileURLWithPath: top).resolvingSymlinksInPath().path == root.path)
         try #require(remotes.isEmpty)
         try await test(demo)
+    }
+}
+
+extension FileTraceTests {
+    @Test func wrappedFragmentsRespectGlyphsAndDoNotTruncateSource() async throws {
+        try await withDemo { _ in
+            for text in [String(repeating: "abcdefghij", count: 600),
+                         String(repeating: "\t👩🏽‍💻中文 e\u{301}  ", count: 100)] {
+                let narrow = try #require(DiffLineWrap.layout(text, width: 95))
+                let wide = try #require(DiffLineWrap.layout(text, width: 318))
+                #expect(narrow.count > wide.count)
+                for (layout, width) in [(narrow, CGFloat(95)), (wide, CGFloat(318))] {
+                    var rebuilt = ""
+                    for i in 0..<layout.count {
+                        let range = try #require(Range(layout.range(at: i), in: text))
+                        let fragment = String(text[range])
+                        let size = (fragment as NSString).size(withAttributes: [.font: DiffLineWrap.font])
+                        #expect(size.width <= width + 0.5)
+                        rebuilt += fragment
+                    }
+                    #expect(rebuilt.utf8.elementsEqual(text.utf8))
+                }
+            }
+            #expect(DiffLineWrap.layout("", width: 95) == nil)
+            #expect(DiffLineWrap.layout("short", width: 95) == nil)
+        }
+    }
+
+    @Test(arguments: [250, 7200])
+    func wrapAndResizePreserveDisclosureSelectionAndSourceText(repeats: Int) async throws {
+        try await withDemo { @MainActor demo in
+            let path = "demo.txt"
+            var lines = (1...900).map { "line \($0)" }
+            let expandedLine = String(repeating: "\t演示 e\u{301} 👩🏽‍💻 ", count: 15)
+            lines[0] = expandedLine
+            try demo.write(lines.joined(separator: "\n"), to: path)
+            try await demo.commit("Three long gaps")
+            let longLine = String(repeating: "abcdefghij", count: repeats) + "end"
+            lines[299] = longLine
+            lines[599] = "second change"
+            try demo.write(lines.joined(separator: "\n"), to: path)
+            let hash = try await demo.commit("Edit two lines")
+            let history = try await demo.service.history(.commit(path: path, hash: hash))
+            let entry = try #require(history.entries.first)
+            let files = try await demo.service.diff(entry)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 420),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isRestorable = false
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let language: AppLanguage = repeats > 1000 ? .en : .zhHans
+            @MainActor func preview(_ wraps: Bool) -> some View {
+                DiffView(files: files, mode: .readOnly, wrapsLines: wraps)
+                    .environment(\.appLanguage, language)
+                    .environment(\.colorScheme, language == .en ? .dark : .light)
+            }
+            let host = NSHostingView(rootView: preview(false))
+            host.sizingOptions = []
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            @MainActor func descendants(_ view: NSView) -> [NSView] {
+                [view] + view.subviews.flatMap(descendants)
+            }
+            let table = try #require(descendants(host).compactMap { $0 as? DiffTableView }.first)
+            let scroll = try #require(table.enclosingScrollView)
+            @MainActor func click(_ row: Int, show count: Int) throws {
+                table.scrollRowToVisible(row)
+                host.layoutSubtreeIfNeeded()
+                let view = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+                let button = try #require(descendants(view).compactMap { $0 as? NSButton }
+                    .first { !$0.isHidden && $0.tag == count })
+                button.performClick(nil)
+                host.layoutSubtreeIfNeeded()
+            }
+            @MainActor func waitForLayout() async throws {
+                let width = floor(scroll.contentView.bounds.width) - 128
+                let wrap = try #require(DiffLineWrap.layout(longLine, width: width))
+                let expected = 22 + CGFloat(wrap.count - 1) * DiffLineWrap.lineHeight
+                for _ in 0..<100 {
+                    if table.rect(ofRow: 56).height == expected { return }
+                    try await Task.sleep(for: .milliseconds(10))
+                    host.layoutSubtreeIfNeeded()
+                }
+                try #require(table.rect(ofRow: 56).height == expected)
+            }
+
+            // Each hunk contributes its header, six context rows and two changed rows.
+            try #require(table.numberOfRows == 21)
+            let oldHeight = table.rect(ofRow: 6).height
+            #expect(scroll.hasHorizontalScroller)
+            table.selectRowIndexes(IndexSet(integer: 6), byExtendingSelection: false)
+            try click(0, show: 50)
+            try #require(table.numberOfRows == 71 && table.selectedRow == 56)
+            table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: true)
+            scroll.contentView.scroll(to: NSPoint(x: 100, y: 0))
+            host.rootView = preview(true)
+            host.layoutSubtreeIfNeeded()
+            #expect(!scroll.hasHorizontalScroller)
+            #expect(abs(table.tableColumns[0].width - scroll.contentView.bounds.width) < 1)
+            #expect(table.numberOfRows == 71)
+            #expect(table.selectedSourceText == expandedLine + "\n" + longLine)
+            try await waitForLayout()
+            #expect(table.rect(ofRow: 1).height > oldHeight)
+            #expect(scroll.contentView.bounds.minX == 0)
+            #expect(scroll.contentView.documentRect.width <= scroll.contentView.bounds.width + 1)
+            let firstGap = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+            firstGap.layoutSubtreeIfNeeded()
+            let buttons = descendants(firstGap).compactMap { $0 as? NSButton }.filter { !$0.isHidden }
+            #expect(buttons.count == 3)
+            #expect(buttons.allSatisfy { $0.frame.width > 0 && $0.frame.maxX <= firstGap.bounds.width })
+            let narrowHeight = table.rect(ofRow: 56).height
+            #expect(narrowHeight > oldHeight)
+
+            window.setContentSize(NSSize(width: 860, height: 420))
+            host.layoutSubtreeIfNeeded()
+            try await waitForLayout()
+            let wideHeight = table.rect(ofRow: 56).height
+            #expect(wideHeight < narrowHeight && wideHeight > oldHeight)
+            #expect(table.selectedSourceText == expandedLine + "\n" + longLine)
+            table.scrollRowToVisible(60)
+            host.layoutSubtreeIfNeeded()
+            let position = table.rect(ofRow: 60).minY - scroll.contentView.bounds.minY
+            let total = try #require(files.first?.contextGaps[1]?.lines.count)
+            for count in [50, 100, total, 0, 50] {
+                try click(60, show: count)
+                try await waitForLayout()
+                let current = table.rect(ofRow: 60).minY - scroll.contentView.bounds.minY
+                #expect(abs(current - position) <= 1)
+                #expect(table.selectedSourceText == expandedLine + "\n" + longLine)
+            }
+            try click(120, show: 50)
+            try click(0, show: 100)
+            #expect(table.numberOfRows == 221)
+            try click(0, show: 0)
+            #expect(table.selectedSourceText == longLine)
+            try click(10, show: 0)
+            try click(20, show: 0)
+            host.rootView = preview(false)
+            host.layoutSubtreeIfNeeded()
+            #expect(table.numberOfRows == 21 && table.selectedRow == 6)
+            #expect(table.rect(ofRow: 6).height == oldHeight)
+            #expect(scroll.hasHorizontalScroller)
+            #expect(table.selectedSourceText == longLine)
+        }
     }
 }

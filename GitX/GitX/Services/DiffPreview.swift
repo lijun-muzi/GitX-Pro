@@ -8,11 +8,21 @@ enum DiffPreview {
     private static let maxLines = 200_000
 
     static func parse(_ patch: String, at path: String, runner: GitRunner = .shared) async -> [DiffFile] {
-        var files = DiffParser.parse(diffText: patch)
+        await addingContext(to: DiffParser.parse(diffText: patch)) { args, input, _ in
+            try await runner.run(args: args, in: path, stdinData: input).stdout
+        }
+    }
+
+    typealias BatchRead = (_ args: [String], _ input: Data, _ outputLimit: Int) async throws -> String
+
+    /// Keep the caller's object access policy (including local-only, bounded reads in File History).
+    /// A missing or unreadable base must not hide a patch that was already loaded successfully.
+    static func addingContext(to files: [DiffFile], read: BatchRead) async -> [DiffFile] {
+        var files = files
         let ids = files.map(baseBlob)
         let unique = Set(ids.compactMap { $0 })
         guard !unique.isEmpty, !Task.isCancelled,
-              let originals = try? await loadBlobs(unique, at: path, runner: runner) else { return files }
+              let originals = try? await loadBlobs(unique, read: read) else { return files }
 
         var remaining = maxLines
         for (index, id) in ids.enumerated() {
@@ -35,11 +45,12 @@ enum DiffPreview {
     }
 
     /// Batch both queries so a stash with many files still takes just two Git invocations.
-    private static func loadBlobs(_ ids: Set<String>, at path: String, runner: GitRunner) async throws -> [String: String] {
-        func request(_ flag: String, _ names: [String]) async throws -> String {
+    private static func loadBlobs(_ ids: Set<String>, read: BatchRead) async throws -> [String: String] {
+        func request(_ flag: String, _ names: [String], payloadBytes: Int = 0) async throws -> String {
             try Task.checkCancellation()
             let input = Data((names.joined(separator: "\n") + "\n").utf8)
-            return try await runner.run(args: ["cat-file", flag], in: path, stdinData: input).stdout
+            // Allow for the SHA-256 ID, type, decimal size and delimiters of each batch record.
+            return try await read(["cat-file", flag], input, payloadBytes + 128 * names.count)
         }
         let info = try await request("--batch-check", ids.sorted())
         var budget = maxBytes
@@ -53,7 +64,7 @@ enum DiffPreview {
         }
         guard !requested.isEmpty else { return [:] }
 
-        let output = try await request("--batch", requested)
+        let output = try await request("--batch", requested, payloadBytes: maxBytes - budget)
         var bytes = output.utf8[...]
         var originals: [String: String] = [:]
         for id in requested {
@@ -77,7 +88,7 @@ enum DiffPreview {
               !original.utf8.contains(0), limit > 0 else { return [:] }
         var lines = original.utf8.split(separator: 10, maxSplits: limit + 1, omittingEmptySubsequences: false)
         if lines.last?.isEmpty == true { lines.removeLast() }
-        guard lines.count <= limit else { return [:] }
+        guard lines.count <= limit, !Task.isCancelled else { return [:] }
 
         var gaps: [Int: DiffContextGap] = [:]
         var old = 0, new = 0
@@ -87,6 +98,7 @@ enum DiffPreview {
                                          lines: lines[old..<end].map { String(decoding: $0, as: UTF8.self) })
         }
         for (index, hunk) in file.hunks.enumerated() {
+            guard !Task.isCancelled else { return [:] }
             // A zero-count range starts just after the numbered line (e.g. -0,0).
             let oldOffset = hunk.oldStart - (hunk.oldCount == 0 ? 0 : 1)
             let newOffset = hunk.newStart - (hunk.newCount == 0 ? 0 : 1)

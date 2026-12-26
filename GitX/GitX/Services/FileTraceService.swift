@@ -161,11 +161,19 @@ struct FileTraceService: Sendable {
         let data = try await git([
             "show", "--format=", "--no-show-signature", "--no-color", "--no-ext-diff", "--no-textconv",
             "--root", "--diff-merges=first-parent", "--find-renames", "--submodule=short",
-            "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", entry.hash, "--"
+            "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", "--full-index", entry.hash, "--"
         ] + paths)
+        // Use the old blob from this exact first-parent patch, even across a rename.
+        // Filter directory replacements before asking for any additional objects.
         let files = DiffParser.parse(diffText: String(decoding: data, as: UTF8.self))
+            .filter { $0.newPath == entry.path }
+        let preview = await DiffPreview.addingContext(to: files) { args, input, limit in
+            let output = try await git(args, input: input, maxBytes: limit)
+            guard let text = String(data: output, encoding: .utf8) else { throw FileTraceError.binary }
+            return text
+        }
         try Task.checkCancellation()
-        return files.filter { $0.newPath == entry.path }
+        return preview
     }
 
     func blame(_ origin: FileTraceOrigin) async throws -> [FileBlameLine] {
