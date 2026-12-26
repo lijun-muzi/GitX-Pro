@@ -191,7 +191,7 @@ struct GlassPillSegmentedControl<Option: Hashable & Identifiable>: View {
             }
         }
         .navigationHighlight(selection, in: namespace, frame: frames[selection.id],
-                             press: pressRect, scrubbing: isScrubbing)
+                             press: pressRect, scrubbing: isScrubbing, segmented: true)
         .contentShape(Rectangle())
         .simultaneousGesture(scrub, isEnabled: enabled)
         .glassTrack(visible: symbol == nil)

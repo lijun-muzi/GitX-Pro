@@ -62,10 +62,10 @@ extension View {
 
     func navigationHighlight<Selection: Equatable>(
         _ selection: Selection, in space: Namespace.ID, frame: CGRect?, press: CGRect? = nil,
-        scrubbing: Bool = false, travel: Spring = LensMotion.travel
+        scrubbing: Bool = false, travel: Spring = LensMotion.travel, segmented: Bool = false
     ) -> some View {
         modifier(SelectionMotion(selection: selection, space: space, frame: frame, press: press,
-                                 scrubbing: scrubbing, travel: travel))
+                                 scrubbing: scrubbing, travel: travel, segmented: segmented))
     }
 
     // Apply to pure SwiftUI artwork only. Buttons, drag sources and accessibility
@@ -109,12 +109,61 @@ struct LensMotion {
     private var liftVelocity: CGFloat = 0
     private var landedAt: CGRect?
 
+    // Segment labels can differ in width and can reflow while counts change.
+    // Move their centre independently, fitting the width earlier in the trip.
+    private static let segmentTravel = Spring(stiffness: 1_225, damping: 70)
+    private static let segmentSize = Spring(stiffness: 3_600, damping: 120)
+    private static let segmentPress = Spring(stiffness: 4_096, damping: 128)
+    private struct Segment {
+        enum Contact {
+            case button(CGRect), drag, awaitingSelection
+        }
+
+        var releaseDistance: CGFloat
+        var contact: Contact?
+
+        mutating func liftTarget(from rect: CGRect, to target: CGRect, held: Bool, scrubbing: Bool) -> CGFloat? {
+            if held {
+                contact = scrubbing ? .drag : .button(target)
+            } else if case let .button(pressed) = contact, pressed != target {
+                // Ignore one stale destination between gesture reset and
+                // Button.action. Drags and their cancellations never wait.
+                contact = .awaitingSelection
+                return nil
+            } else {
+                contact = nil
+            }
+            // Retire the impulse near mid-travel even while held. A release
+            // from rest or a scrub can then only lower the surface.
+            if scrubbing || abs(rect.midX - target.midX) <= releaseDistance { releaseDistance = 0 }
+            return held || releaseDistance > 0 ? 1 : 0
+        }
+
+        // A fast retarget can carry enough speed to pass a nearer destination
+        // even with critical damping. Keep the forward velocity up to ω · distance.
+        static func velocity(_ speed: CGFloat, remaining: CGFloat, spring: Spring) -> CGFloat {
+            let limit = spring.stiffness.squareRoot() * remaining
+            return min(max(speed, min(0, limit)), max(0, limit))
+        }
+    }
+    private var segment: Segment?
+
     init(rect: CGRect) { self.rect = rect }
+
+    // Only a new choice or a pointer down starts a lift. Changes to the same
+    // label's frame after release must never arm a second one.
+    mutating func beginSegment(to target: CGRect, pressing: Bool = false) {
+        // A Button may commit after its simultaneous gesture has reset.
+        // The click is already in flight. Only a new press can start another.
+        guard pressing || segment?.contact == nil else { return }
+        let distance = abs(rect.midX - target.midX)
+        segment = Segment(releaseDistance: distance > target.width * 0.4 ? distance * 0.58 : 0)
+    }
 
     // CGRect animates its origin and size separately. Track the centre so a
     // change in label width alone can't pull the reflection sideways.
     var direction: CGFloat {
-        let speed = velocity.first.first + velocity.second.first / 2
+        let speed = velocity.first.first + (segment == nil ? velocity.second.first / 2 : 0)
         return min(1, max(-1, speed / 1000))
     }
 
@@ -122,11 +171,18 @@ struct LensMotion {
     // Bring the optics forward while travelling without changing the spring.
     var opticalStrength: CGFloat {
         let t = min(1, max(0, lift))
+        if segment != nil { return t }
         return t + abs(direction) * t * (1 - t)
     }
 
     var bounds: CGRect {
         let stretch = abs(direction) * 0.04
+        if segment != nil {
+            // Tie the stretch to the same envelope as refraction. Deceleration
+            // should not inflate the height or compress the resting pill.
+            let box = NavigationLens.expanded(rect, lift: lift, verticalGrowth: 0.18)
+            return box.insetBy(dx: -rect.width * 0.5 * stretch * lift, dy: 0)
+        }
         // Leave vertical room for the crest in a 40 pt scrolling tab strip.
         // The small negative part of the spring compresses on landing.
         let box = NavigationLens.expanded(rect, lift: lift, verticalGrowth: 0.22)
@@ -139,6 +195,12 @@ struct LensMotion {
     // change the selection or to decide whether a click was successful.
     mutating func step(to target: CGRect, held: Bool, scrubbing: Bool, dt: TimeInterval,
                        travel: Spring = Self.travel) -> Bool {
+        if segment != nil {
+            guard let goal = segment?.liftTarget(from: rect, to: target, held: held, scrubbing: scrubbing) else {
+                return true
+            }
+            return stepSegment(to: target, lift: goal, scrubbing: scrubbing, dt: dt)
+        }
         let start = rect.midX - target.midX
         if landedAt != target { landedAt = nil }
         if scrubbing {
@@ -153,6 +215,35 @@ struct LensMotion {
         if abs(remaining) <= target.width * 0.06 || start * remaining < 0 { landedAt = target }
         let goal: CGFloat = held || landedAt == nil ? 1 : 0
         Self.press.update(value: &lift, velocity: &liftVelocity, target: goal, deltaTime: dt)
+        return settle(at: target, lift: goal)
+    }
+
+    private mutating func stepSegment(to target: CGRect, lift goal: CGFloat, scrubbing: Bool, dt: TimeInterval) -> Bool {
+        if scrubbing {
+            rect = target
+            velocity = .zero
+        } else {
+            var centre = CGPoint(x: rect.midX, y: rect.midY)
+            let destination = CGPoint(x: target.midX, y: target.midY)
+            var size = rect.size
+            velocity.first.first = Segment.velocity(velocity.first.first, remaining: destination.x - centre.x,
+                                                    spring: Self.segmentTravel)
+            velocity.second.first = Segment.velocity(velocity.second.first, remaining: target.width - size.width,
+                                                     spring: Self.segmentSize)
+            Self.segmentTravel.update(value: &centre.animatableData, velocity: &velocity.first,
+                                      target: destination.animatableData, deltaTime: dt)
+            Self.segmentSize.update(value: &size.animatableData, velocity: &velocity.second,
+                                    target: target.size.animatableData, deltaTime: dt)
+            rect = CGRect(x: centre.x - size.width / 2, y: centre.y - size.height / 2,
+                          width: size.width, height: size.height)
+        }
+
+        liftVelocity = goal == 0 ? min(0, liftVelocity) : max(0, liftVelocity)
+        Self.segmentPress.update(value: &lift, velocity: &liftVelocity, target: goal, deltaTime: dt)
+        return settle(at: target, lift: goal)
+    }
+
+    private mutating func settle(at target: CGRect, lift goal: CGFloat) -> Bool {
         let delta = rect.animatableData - target.animatableData
         if delta.magnitudeSquared < 0.01 && velocity.magnitudeSquared < 4 &&
             abs(lift - goal) < 0.005 && abs(liftVelocity) < 0.1 {
@@ -173,6 +264,7 @@ private struct SelectionMotion<Selection: Equatable>: ViewModifier {
     let press: CGRect?
     let scrubbing: Bool
     let travel: Spring
+    let segmented: Bool
     @Environment(\.navigationTransparency) private var amount
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -190,12 +282,12 @@ private struct SelectionMotion<Selection: Equatable>: ViewModifier {
     func body(content: Content) -> some View {
         let enabled = !reduceMotion && amount > 0 && contrast != .increased
         let target = Target(selection: selection, frame: frame, press: press, scrubbing: scrubbing, enabled: enabled)
-        let moving = enabled && frame != nil && (lastFrame != nil || press != nil)
+        let moving = enabled && frame != nil && (lastFrame != nil || press != nil || (segmented && lens.lift > 0))
         let bounds = moving ? lens.bounds : frame ?? .zero
         let strength = moving ? lens.opticalStrength : 0
         content
             .coordinateSpace(name: space)
-            .environment(\.navigationLens, strength > 0.045
+            .environment(\.navigationLens, strength > (segmented ? 0.01 : 0.045)
                 ? NavigationLens(frame: bounds, strength: strength, baseHeight: lens.rect.height) : nil)
             .background(alignment: .topLeading) {
                 if !bounds.isEmpty {
@@ -220,6 +312,10 @@ private struct SelectionMotion<Selection: Equatable>: ViewModifier {
                 }
             }
             .onChange(of: target, initial: true) { old, next in
+                // An idle, held lens belongs to the pressed item, even if the
+                // selected item's badge reflows while the clock is stopped.
+                if segmented, old.enabled, next.enabled, old.frame != nil, next.frame != nil,
+                   next.press != nil, next.press == old.press, !lens.rect.isEmpty { return }
                 guard next.enabled, old.enabled, let from = old.frame, let to = next.frame,
                       old.selection != next.selection || old.press != next.press || next.scrubbing || lastFrame != nil else {
                     lastFrame = nil
@@ -232,6 +328,16 @@ private struct SelectionMotion<Selection: Equatable>: ViewModifier {
                 if lastFrame != nil && old.press == next.press && old.selection == next.selection { return }
                 if from == to && old.press == nil && next.press == nil { return }
                 let now = CACurrentMediaTime()
+                if segmented && old.press == nil {
+                    lens.beginSegment(to: next.press ?? to, pressing: next.press != nil)
+                }
+                if segmented && old.press != nil && next.press == nil && !old.scrubbing &&
+                    old.selection == next.selection && old.press != to {
+                    // Button selection and the gesture reset can arrive separately.
+                    // Let the next display tick consume the final destination.
+                    lastFrame = now
+                    return
+                }
                 advance(next, at: now, dt: lastFrame.map { now - $0 } ?? 1.0 / 60)
             }
     }
