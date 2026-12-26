@@ -53,7 +53,7 @@ struct FileTraceSheet: View {
                         Text(lang.t("空文件，没有可归属的行。", "This file has no lines to blame."))
                             .foregroundStyle(.secondary)
                     } else {
-                        blameTable(lines)
+                        FileBlameTable(lines: lines)
                     }
                 }
                 .id(origin)
@@ -172,9 +172,17 @@ struct FileTraceSheet: View {
             .scrollContentBackground(.hidden)
         }
     }
+}
 
-    private func blameTable(_ lines: [FileBlameLine]) -> some View {
-        SlimScrollView([.horizontal, .vertical]) {
+private struct FileBlameTable: View {
+    let lines: [FileBlameLine]
+    @Environment(\.appLanguage) private var lang
+    @State private var viewportWidth: CGFloat?
+    @State private var widestRow: CGFloat = 0
+    private let inset: CGFloat = 12
+
+    var body: some View {
+        SlimScrollView([.horizontal, .vertical], viewportWidth: $viewportWidth) {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
                     ForEach(lines) { line in
@@ -203,6 +211,12 @@ struct FileTraceSheet: View {
                                 .lineLimit(1)
                         }
                         .font(.system(size: 12, design: .monospaced))
+                        // The service caps each preview at 2 KiB. Measure only realized
+                        // rows, since the lazy stack otherwise sizes itself to the header.
+                        .fixedSize(horizontal: true, vertical: false)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded(.up) } action: { width in
+                            if width > widestRow { widestRow = width }
+                        }
                         .frame(height: 23)
                         .textSelection(.enabled)
                     }
@@ -217,11 +231,16 @@ struct FileTraceSheet: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32, alignment: .leading)
-                    .background(.regularMaterial)
+                    .background(Color(nsColor: .windowBackgroundColor))
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, inset)
+            .containerRelativeFrame(.horizontal, alignment: .leading) { containerWidth, _ in
+                // A non-overlay vertical scrollbar occupies part of the container.
+                max(viewportWidth ?? containerWidth, widestRow + 2 * inset)
+            }
         }
+        .defaultScrollAnchor(.topLeading, for: .alignment)
     }
 }
 
