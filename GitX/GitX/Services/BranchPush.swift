@@ -9,6 +9,7 @@ private struct PushSource: Equatable, Sendable {
     let mergeRef: String
     let pushRemote: String
     let setUpstream: Bool
+    let submoduleMode: String
 
     var local: String { String(ref.dropFirst("refs/heads/".count)) }
     var needsChoice: Bool { !mergeRef.isEmpty && !mergeRef.utf8.elementsEqual(ref.utf8) }
@@ -28,6 +29,7 @@ struct BranchPush: Equatable, Sendable {
     var local: String { source.local }
     var tip: String { source.tip }
     var needsChoice: Bool { source.needsChoice }
+    var onlySubmodules: Bool { source.submoduleMode == "only" }
     var upstreamLabel: String { source.remote + "/" + source.mergeRef.dropFirst("refs/heads/".count) }
     var sameNameLabel: String { source.pushRemote + "/" + local }
 }
@@ -51,7 +53,7 @@ extension GitService {
     // Read only the settings that affect branch routing. Preserve repeated
     // values (especially branch.merge and remote.push), including empty ones.
     private static func pushSettings(at path: String) async throws -> [String: [String]] {
-        let keys = "^(branch[.].*[.]merge|remote[.].*[.](push|mirror)|push[.](default|autosetupremote))$"
+        let keys = "^(branch[.].*[.]merge|remote[.].*[.](push|mirror)|push[.](default|autosetupremote|recursesubmodules)|submodule[.]recurse)$"
         let config = try await GitRunner.shared.run(
             args: ["config", "--null", "--get-regexp", keys], in: path, allowFailure: true
         )
@@ -104,7 +106,11 @@ extension GitService {
         guard remote != "." else { throw PushError.ambiguous }
         let mode = config["push.default"]?.last?.lowercased() ?? "simple"
         let autoSetup = config["push.autosetupremote"]?.last?.lowercased() ?? "false"
-        let setUpstream = merges.isEmpty && (mode != "current" || ["true", "yes", "on", "1"].contains(autoSetup))
+        let recurse = config["submodule.recurse"]?.last?.lowercased() ?? "false"
+        let submodules = config["push.recursesubmodules"]?.last?.lowercased()
+            ?? (["true", "yes", "on", "1"].contains(recurse) ? "on-demand" : "no")
+        let setUpstream = submodules != "only" && merges.isEmpty
+            && (mode != "current" || ["true", "yes", "on", "1"].contains(autoSetup))
         if merges.isEmpty || fields[5].utf8.elementsEqual(ref.utf8) {
             guard ["simple", "current", "upstream", "tracking"].contains(mode),
                   !(["upstream", "tracking"].contains(mode) && !merges.isEmpty && remote != fields[4]) else {
@@ -121,7 +127,7 @@ extension GitService {
             guard ["false", "off", "no", "0"].contains(mirror) else { throw PushError.ambiguous }
         }
         return PushSource(ref: ref, tip: fields[2], trackingRef: fields[3], remote: fields[4],
-                          mergeRef: fields[5], pushRemote: remote, setUpstream: setUpstream)
+                          mergeRef: fields[5], pushRemote: remote, setUpstream: setUpstream, submoduleMode: submodules)
     }
 
     private static func singlePushURL(at path: String, remote: String) async throws -> String {
@@ -136,6 +142,14 @@ extension GitService {
 
     static func pushPlan(at path: String, forceWithLease: Bool = false) async throws -> BranchPush {
         let source = try await pushSource(at: path)
+        // Git forwards a named refspec to the submodules. A destination
+        // selected for this repository does not authorize renaming their branches.
+        if source.needsChoice && source.submoduleMode == "only" {
+            throw PushError(message: L10n.t(
+                "push.recurseSubmodules=only 只推送子模块。无法确认子模块的异名目标，请在子模块中单独推送。",
+                "push.recurseSubmodules=only pushes submodules only. Push from each submodule to confirm its own destination."
+            ))
+        }
         let sameNameURL = try await singlePushURL(at: path, remote: source.pushRemote)
         var upstreamURL: String?
         if source.needsChoice && source.remote != source.pushRemote {
@@ -163,7 +177,10 @@ extension GitService {
         let upstream = target == .upstream
         let remote = upstream ? choice.source.remote : choice.source.pushRemote
         let destination = upstream ? choice.source.mergeRef : choice.source.ref
-        var args = ["push", "--no-follow-tags", "--recurse-submodules=no"]
+        // The refspec limits branch routing. Let Git apply the user's tag
+        // following and submodule policy, including checks that can veto a push.
+        var args = ["push"]
+        if choice.onlySubmodules { args.append("--recurse-submodules=only") }
         if target == .sameName {
             // Creation only. Never overwrite an existing branch, even on a force push.
             args.append("--force-with-lease=\(destination):")
@@ -172,12 +189,21 @@ extension GitService {
         } else if choice.forceWithLease {
             args.append("--force-with-lease=\(destination)")
         }
-        // -u needs a named local ref. Decide before pushing, without parsing
-        // localized stderr or ever redirecting a rejected push to another remote.
+        // Both -u and on-demand submodule pushes need a named local ref.
+        // An explicit choice still pins the exact commit reviewed in the sheet.
         if choice.source.setUpstream { args.append("--set-upstream") }
-        let source = choice.source.setUpstream ? choice.source.ref : choice.tip
+        let source = choice.needsChoice ? choice.tip : choice.source.ref
         args += ["--", remote, "\(source):\(destination)"]
-        try await GitRunner.shared.run(args: args, in: path)
+        do {
+            try await GitRunner.shared.run(args: args, in: path)
+        } catch let error as GitError where choice.needsChoice && choice.source.submoduleMode == "on-demand" {
+            // Keep Git's diagnostic and never retry a failed recursive push with a moving ref.
+            let hint = L10n.t(
+                "异名推送固定到已确认的提交。若 Git 需要递归推送子模块，请先在子模块中推送，再重试。",
+                "This push pins the confirmed commit. If Git needs a branch for an on-demand submodule push, push that submodule first and retry."
+            )
+            throw PushError(message: "\(error.localizedDescription)\n\(hint)")
+        }
     }
 
     static func push(at path: String, tags: Bool = false, forceWithLease: Bool = false) async throws {

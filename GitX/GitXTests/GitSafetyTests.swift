@@ -52,6 +52,35 @@ struct GitSafetyTests {
             return base
         }
 
+        // Create an independent child with a published base and one unpushed
+        // commit. No cloning, inherited templates or network remotes.
+        func stageUnpublishedSubmodule(first: Bool, mismatched: Bool) async throws -> String {
+            try await addRemote("team")
+            let url = bare("child")
+            try await git("init", "--bare", "--template=", "-b", local, url)
+            try await git("init", "--template=", "-b", local, "child")
+            let top = try await git("-C", "child", "rev-parse", "--show-toplevel")
+            let expected = root.appendingPathComponent("child").resolvingSymlinksInPath()
+            try #require(URL(fileURLWithPath: top).resolvingSymlinksInPath().path == expected.path)
+            try #require(try await git("-C", "child", "remote").isEmpty)
+            try await git("-C", "child", "remote", "add", "team", url)
+            try #require(try await git("-C", "child", "remote", "get-url", "--all", "team") == url)
+            try #require(try await git("-C", "child", "remote", "get-url", "--push", "--all", "team") == url)
+            try await git("-C", "child", "config", "user.name", "Demo")
+            try await git("-C", "child", "config", "user.email", "demo@example.invalid")
+            try await git("-C", "child", "config", "commit.gpgsign", "false")
+            try await git("-C", "child", "commit", "--allow-empty", "-m", "Published")
+            try await git("-C", "child", "push", "-u", "team", local)
+            try await git("submodule", "add", "--", url, "child")
+            try await git("commit", "-m", "Parent base")
+            if !first {
+                try await git("push", "-u", "team", "HEAD:refs/heads/\(mismatched ? upstream : local)")
+            }
+            try await git("-C", "child", "commit", "--allow-empty", "-m", "Unpublished")
+            try await git("add", "child")
+            return try await git("-C", "child", "rev-parse", "HEAD")
+        }
+
         func installHook(_ name: String, script: String) throws {
             let relative = ".git/hooks/\(name)"
             try write(relative, "#!/bin/sh\n" + script + "\n")
@@ -327,6 +356,77 @@ struct GitSafetyTests {
             }
             model.cancelPush(request)
             #expect(model.pendingPush == nil)
+        }
+    }
+
+    @Test(arguments: ["first", "same", "upstream", "create"])
+    func submoduleCheckBlocksUntilPublishedThenFollowsAnnotatedTags(route: String) async throws {
+        try await withDemo { demo in
+            let mismatched = route == "upstream" || route == "create"
+            let child = try await demo.stageUnpublishedSubmodule(first: route == "first", mismatched: mismatched)
+            try await demo.git("commit", "-m", "Reference unpublished child")
+            try await demo.git("tag", "-a", "annotated", "-m", "Follow this tag")
+            try await demo.git("tag", "lightweight")
+            try await demo.git("config", "push.followTags", "true")
+            try await demo.git("config", "push.recurseSubmodules", "check")
+            let before = try await demo.git("--git-dir=\(demo.bare("team"))", "for-each-ref")
+            let plan = try await GitService.pushPlan(at: demo.path)
+            let target: BranchPush.Target? = mismatched ? (route == "create" ? .sameName : .upstream) : nil
+            await #expect(throws: GitError.self) {
+                try await GitService.push(at: demo.path, choice: plan, target: target)
+            }
+            #expect(try await demo.git("--git-dir=\(demo.bare("team"))", "for-each-ref") == before)
+            #expect(try await demo.tip(demo.local, on: "child") != child)
+
+            try await demo.git("-C", "child", "push", "team", demo.local)
+            try await GitService.push(at: demo.path, choice: plan, target: target)
+            #expect(try await demo.tip(route == "upstream" ? demo.upstream : demo.local) == plan.tip)
+            let tags = try await demo.git("--git-dir=\(demo.bare("team"))", "tag", "--list")
+            #expect(tags == "annotated")
+            #expect(try await demo.git("config", "--get", "push.recurseSubmodules") == "check")
+        }
+    }
+
+    @Test(arguments: ["first", "same", "commit", "upstream"], ["only", "on-demand"])
+    func recursivePushRespectsParentScopeAndChildTargets(route: String, mode: String) async throws {
+        try await withDemo { demo in
+            let child = try await demo.stageUnpublishedSubmodule(first: route == "first", mismatched: route == "upstream")
+            try await demo.git("config", "push.recurseSubmodules", mode)
+            let parentBefore = try await demo.git("--git-dir=\(demo.bare("team"))", "for-each-ref")
+            let childBefore = try await demo.git("--git-dir=\(demo.bare("child"))", "for-each-ref")
+            let (store, model) = demo.workspace()
+            if route == "commit" {
+                await model.refreshStatusAndChanges()
+                model.commitSummary = "Commit child pointer"
+                model.pushAfterCommit = true
+                await model.submitCommit()
+                #expect(try await demo.git("log", "-1", "--format=%s") == "Commit child pointer")
+            } else {
+                try await demo.git("commit", "-m", "Child pointer")
+                await model.push()
+                if let request = model.pendingPush {
+                    await model.confirmPush(request, target: .upstream)
+                }
+            }
+
+            let parentAfter = try await demo.git("--git-dir=\(demo.bare("team"))", "for-each-ref")
+            if route == "upstream" {
+                #expect(model.errorMessage?.contains(L10n.t("子模块", "submodule")) == true)
+                #expect(parentAfter == parentBefore)
+                #expect(try await demo.git("--git-dir=\(demo.bare("child"))", "for-each-ref") == childBefore)
+            } else {
+                #expect(model.errorMessage == nil)
+                #expect(try await demo.tip(demo.local, on: "child") == child)
+                if mode == "only" {
+                    #expect(parentAfter == parentBefore)
+                    #expect(store.toast?.message.contains(L10n.t("主仓库未推送", "parent repository was not pushed")) == true)
+                    if route == "first" { #expect(try await demo.git("branch", "--format=%(upstream)").isEmpty) }
+                } else {
+                    let head = try await demo.git("rev-parse", "HEAD")
+                    #expect(try await demo.tip(demo.local) == head)
+                }
+            }
+            #expect(try await demo.git("config", "push.recurseSubmodules") == mode)
         }
     }
 
