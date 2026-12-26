@@ -20,6 +20,12 @@ struct HistoryView: View {
     @State private var tablePosition = ScrollPosition()
     @State private var viewportWidth: CGFloat?
     @State private var detailListWidth: CGFloat?
+    @AppStorage private var paneLayout: HistoryPaneLayout
+
+    init(model: RepositoryWorkspaceModel) {
+        self.model = model
+        _paneLayout = HistoryPaneLayout.preference(for: model.repository.id)
+    }
 
     private enum BranchScopeOption: String, CaseIterable, Identifiable {
         case all = "所有分支"
@@ -39,74 +45,46 @@ struct HistoryView: View {
             let isCompact = WorkspaceLayoutMetrics.isHistoryCompact(for: historyWidth)
             let columns = HistoryColumns(viewport: viewportWidth ?? max(1, historyWidth - 32),
                                          lanes: model.maxLanesOverall, overrides: widths)
-            let wrapSearch = historyWidth < (lang.isEnglish ? 825 : 650)
-
-            // Reserve room for the detail pane even with a multiline branch and wrapped search.
-            let paneHeight = max(0, (historyGeo.size.height - (wrapSearch ? 90 : 52)) / 2)
+            let wrapSearch = historyWidth < (lang.isEnglish ? 925 : 750)
+            let filterLayout = wrapSearch
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                : AnyLayout(HStackLayout(spacing: 10))
 
             VStack(spacing: 10) {
-                // Filter bar
-                HStack(spacing: isCompact ? 6 : 10) {
-                    GlassPillSegmentedControl(
-                        options: BranchScopeOption.allCases,
-                        selection: Binding(
-                            get: { model.historyAllBranches ? .all : .current },
-                            set: { option in
-                                let next = (option == .all)
-                                if model.historyAllBranches != next {
-                                    model.historyAllBranches = next
-                                    Task { await model.loadHistory(reset: true) }
-                                }
-                            }
-                        ),
-                        label: { $0.title(in: lang) },
-                        compact: isCompact
-                    )
-
-                    GlassFilterTogglePill(
-                        title: lang.t("显示远程", "Show Remotes"),
-                        icon: "cloud",
-                        isOn: $model.historyIncludeRemotes,
-                        compact: isCompact
-                    )
-                    .onChange(of: model.historyIncludeRemotes) { _, _ in
-                        Task { await model.loadHistory(reset: true) }
+                filterLayout {
+                    historyFilters(isCompact: isCompact)
+                        .fixedSize(horizontal: !wrapSearch, vertical: false)
+                    HStack(spacing: 8) {
+                        historySearch.frame(minWidth: wrapSearch ? 0 : 200, maxWidth: wrapSearch ? .infinity : 330)
+                        GlassPillSegmentedControl(
+                            options: HistoryPaneLayout.allCases,
+                            selection: $paneLayout,
+                            label: { $0.title(in: lang) },
+                            symbol: { $0.symbol },
+                            selectedTint: repositoryAccent,
+                            compact: true
+                        )
+                        .fixedSize()
+                        .navigationGlass(in: Capsule())
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel(lang.t("历史布局", "History Layout"))
+                        .workspaceInput()
                     }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .padding(.horizontal, 16)
 
-                    GlassFilterTogglePill(
-                        title: lang.t("拓扑排序", "Topo Order"),
-                        icon: "point.3.connected.trianglepath.dotted",
-                        isOn: $model.historyTopoOrder,
-                        compact: isCompact
-                    )
-                    .onChange(of: model.historyTopoOrder) { _, _ in
-                        Task { await model.loadHistory(reset: true) }
-                    }
-
-                    Spacer(minLength: 4)
-                    if !wrapSearch {
-                        historySearch.frame(minWidth: 200, maxWidth: 330)
+                HistoryPanes(layout: paneLayout) {
+                    historyTable(columns).workspacePanel()
+                } details: {
+                    if paneLayout == .detailsOnly && !model.isSelectingUncommittedInHistory && model.selectedCommit == nil {
+                        emptyDetails
+                    } else {
+                        commitDetailPane(width: max(0, historyWidth - 32))
                     }
                 }
                 .padding(.horizontal, 16)
-                if wrapSearch {
-                    historySearch.padding(.horizontal, 16)
-                }
-
-                VSplitView {
-                    historyTable(columns)
-                        .workspacePanel()
-                        .padding(.bottom, splitInset)
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: min(240, paneHeight), idealHeight: 360)
-
-                    // Bottom: Commit Detail & File Diff
-                    commitDetailPane(width: max(0, historyWidth - 32))
-                        .padding(.horizontal, 16)
-                        .padding(.top, splitInset)
-                        .padding(.bottom, 14)
-                        .frame(minHeight: min(220, paneHeight))
-                }
+                .padding(.bottom, 14)
             }
             .frame(width: historyWidth, height: max(1, historyGeo.size.height), alignment: .topLeading)
         }
@@ -137,6 +115,62 @@ struct HistoryView: View {
             guard !Task.isCancelled, model.historySearchPending else { return }
             await model.loadHistory(reset: true)
         }
+    }
+
+    private func historyFilters(isCompact: Bool) -> some View {
+        HStack(spacing: isCompact ? 6 : 10) {
+            GlassPillSegmentedControl(
+                options: BranchScopeOption.allCases,
+                selection: Binding(
+                    get: { model.historyAllBranches ? .all : .current },
+                    set: { option in
+                        let next = (option == .all)
+                        if model.historyAllBranches != next {
+                            model.historyAllBranches = next
+                            Task { await model.loadHistory(reset: true) }
+                        }
+                    }
+                ),
+                label: { $0.title(in: lang) },
+                compact: isCompact
+            )
+
+            GlassFilterTogglePill(
+                title: lang.t("显示远程", isCompact ? "Remotes" : "Show Remotes"),
+                icon: "cloud",
+                isOn: $model.historyIncludeRemotes,
+                compact: isCompact
+            )
+            .onChange(of: model.historyIncludeRemotes) { _, _ in
+                Task { await model.loadHistory(reset: true) }
+            }
+
+            GlassFilterTogglePill(
+                title: lang.t("拓扑排序", "Topo Order"),
+                icon: "point.3.connected.trianglepath.dotted",
+                isOn: $model.historyTopoOrder,
+                compact: isCompact
+            )
+            .onChange(of: model.historyTopoOrder) { _, _ in
+                Task { await model.loadHistory(reset: true) }
+            }
+        }
+    }
+
+    private var emptyDetails: some View {
+        VStack(spacing: 12) {
+            if model.isLoadingHistory {
+                ProgressView(lang.t("正在加载提交历史...", "Loading commit history..."))
+            } else {
+                Text(lang.t("尚未选择提交", "No commit selected"))
+                    .foregroundStyle(.secondary)
+            }
+            Button(lang.t("显示提交图", "Show Commit Graph")) { paneLayout = .split }
+                .buttonStyle(GlassSecondaryButtonStyle(size: .compact))
+                .workspaceInput()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .workspacePanel()
     }
 
     private var historySearch: some View {

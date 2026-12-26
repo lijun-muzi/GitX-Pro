@@ -64,7 +64,7 @@ final class WorkspacePaneHistory {
     }
 }
 
-private extension View {
+extension View {
     func workspacePane(visible: Bool) -> some View {
         self.transformEnvironment(\.workspaceIsActive) { $0 = $0 && visible }
             .allowsHitTesting(visible)
