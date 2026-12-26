@@ -14,6 +14,7 @@ struct DiffView: View {
     var copyMenu: FileCopyMenu? = nil
     var loadError: String? = nil
     var mode: DiffActionMode = .readOnly
+    var wrapsLines: Bool = false
     var onStageHunk: ((DiffFile, DiffHunk) -> Void)? = nil
     var onUnstageHunk: ((DiffFile, DiffHunk) -> Void)? = nil
     var onDiscardHunk: ((DiffFile, DiffHunk) -> Void)? = nil
@@ -54,6 +55,7 @@ struct DiffView: View {
                 NativeDiffTableView(
                     files: files,
                     mode: mode,
+                    wrapsLines: wrapsLines,
                     isDark: scheme == .dark,
                     language: lang,
                     onStageHunk: onStageHunk,
@@ -144,7 +146,7 @@ private struct DiffTotals: View, Equatable {
 
 // MARK: - Flattened Row Model
 
-private enum DiffTableRow {
+private enum DiffTableRow: Sendable {
     case binaryNotice
     case truncationNotice
     case fileBanner(String)
@@ -169,23 +171,39 @@ private enum DiffTableRow {
         }
         return nil
     }
+
+    static func wraps(for rows: ArraySlice<Self>, width: CGFloat) -> [Int: DiffLineWrap] {
+        var result: [Int: DiffLineWrap] = [:]
+        for index in rows.indices {
+            if Task.isCancelled { break }
+            guard case .codeLine(let line) = rows[index],
+                  let layout = DiffLineWrap.layout(line.content, width: width) else { continue }
+            result[index] = layout
+        }
+        return result
+    }
+
+    // Leave the main actor for large previews. Cancellation propagates from the current layout task.
+    static func largePreviewWraps(for rows: ArraySlice<Self>, width: CGFloat) async -> [Int: DiffLineWrap] {
+        wraps(for: rows, width: width)
+    }
 }
 
 private enum DiffRenderCache {
     static let maxDisplayLineLength = 1500
-    static let monoFont = NSFont.monospacedSystemFont(ofSize: 12.0, weight: .regular)
+    static let monoFont = DiffLineWrap.font
     static let monoBoldFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
     static let lineNumberFont = NSFont.monospacedSystemFont(ofSize: 11.0, weight: .regular)
     static let uiFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-    static let charAdvance: CGFloat = {
-        let sample = "MMMMMMMMMM" as NSString
-        return sample.size(withAttributes: [.font: monoFont]).width / 10.0
-    }()
+    static let charAdvance = DiffLineWrap.advance
 
     static let gutterWidth: CGFloat = 104 // 40 old + 6 + 40 new + 8 + 10 padding
+    static let codeStart = gutterWidth + 12
+    static let trailingInset: CGFloat = 12
 
     static func displayText(for content: String, language: AppLanguage = L10n.current) -> String {
-        if content.count > maxDisplayLineLength {
+        if content.utf8.count > maxDisplayLineLength,
+           content.prefix(maxDisplayLineLength + 1).count > maxDisplayLineLength {
             return String(content.prefix(maxDisplayLineLength)) + language.t(" … [行过长已截断]", " … [line truncated]")
         }
         return content
@@ -249,6 +267,7 @@ private struct DiffPalette {
 private struct NativeDiffTableView: NSViewRepresentable {
     let files: [DiffFile]
     let mode: DiffActionMode
+    let wrapsLines: Bool
     let isDark: Bool
     let language: AppLanguage
     var onStageHunk: ((DiffFile, DiffHunk) -> Void)?
@@ -262,7 +281,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
+        scrollView.hasHorizontalScroller = !wrapsLines
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
@@ -279,15 +298,14 @@ private struct NativeDiffTableView: NSViewRepresentable {
         tableView.columnAutoresizingStyle = .noColumnAutoresizing
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("DiffColumn"))
-        column.minWidth = WorkspaceLayoutMetrics.changesRightMinWidth
+        column.minWidth = wrapsLines ? 1 : WorkspaceLayoutMetrics.changesRightMinWidth
         column.width = 900
         tableView.addTableColumn(column)
 
         tableView.delegate = context.coordinator
         tableView.dataSource = context.coordinator
-        tableView.copyHandler = { [weak coordinator = context.coordinator, weak tableView] in
-            guard let tableView else { return }
-            coordinator?.copySelectedLines(from: tableView)
+        tableView.sourceText = { [weak coordinator = context.coordinator] selection in
+            coordinator?.sourceText(for: selection)
         }
 
         scrollView.documentView = tableView
@@ -297,6 +315,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
         context.coordinator.tableView = tableView
         context.coordinator.scrollView = scrollView
         context.coordinator.column = column
+        context.coordinator.wrapsLines = wrapsLines
         context.coordinator.observeResize()
 
         return scrollView
@@ -313,12 +332,20 @@ private struct NativeDiffTableView: NSViewRepresentable {
         let restyle = coordinator.isDark != isDark || coordinator.language != language
         coordinator.isDark = isDark
         coordinator.language = language
+        let rewrap = coordinator.wrapsLines != wrapsLines
+        if rewrap {
+            coordinator.wrapsLines = wrapsLines
+            coordinator.column?.minWidth = wrapsLines ? 1 : WorkspaceLayoutMetrics.changesRightMinWidth
+            nsView.hasHorizontalScroller = !wrapsLines
+            SlimScroller.install(in: nsView)
+        }
         // Unchanged arrays share storage, so repeated layout passes don't
         // hash the full patch. A new snapshot also compares gap contents.
         if coordinator.mode != mode || coordinator.files != files {
             updateCoordinatorData(coordinator, tableView: tableView)
-        } else if restyle {
-            tableView.reloadData()
+        } else {
+            if rewrap { coordinator.syncColumnWidth() }
+            if restyle { tableView.reloadData() }
         }
     }
 
@@ -370,6 +397,10 @@ private struct NativeDiffTableView: NSViewRepresentable {
         var language: AppLanguage = .zhHans
         var contentWidth: CGFloat = 600
         var files: [DiffFile] = []
+        var wrapsLines = false
+        private var wrapWidth: CGFloat?
+        private var layouts: [Int: DiffLineWrap] = [:]
+        private var layoutTask: Task<Void, Never>?
 
         var onStageHunk: ((DiffFile, DiffHunk) -> Void)?
         var onUnstageHunk: ((DiffFile, DiffHunk) -> Void)?
@@ -381,6 +412,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
         private var resizeObserver: NSObjectProtocol?
 
         deinit {
+            layoutTask?.cancel()
             if let resizeObserver {
                 NotificationCenter.default.removeObserver(resizeObserver)
             }
@@ -397,21 +429,77 @@ private struct NativeDiffTableView: NSViewRepresentable {
             }
         }
 
-        func syncColumnWidth() {
+        func syncColumnWidth(inserted: Range<Int>? = nil) {
             guard let clipWidth = scrollView?.contentView.bounds.width, let column else { return }
-            let target = max(clipWidth, contentWidth)
+            let target = wrapsLines ? max(1, floor(clipWidth)) : max(clipWidth, contentWidth)
             if abs(column.width - target) > 0.5 {
                 column.width = target
             }
+            // During initial placement the clip may briefly have no usable width.
+            let width = wrapsLines && target > DiffRenderCache.codeStart
+                ? max(1, target - DiffRenderCache.codeStart - DiffRenderCache.trailingInset) : nil
+            guard inserted != nil || wrapWidth != width else { return }
+            let incremental = wrapWidth == width && layoutTask == nil ? inserted : nil
+            wrapWidth = width
+            layoutTask?.cancel()
+            layoutTask = nil
+            guard let width else {
+                layouts.removeAll()
+                if inserted == nil { reloadLayout() }
+                return
+            }
+            let pending = rows[incremental ?? rows.indices]
+            guard !pending.isEmpty else { return }
+            if pending.count > 2_000 || pending.reduce(0, { $0 + ($1.copyText?.utf8.count ?? 0) }) > 64 * 1024 {
+                layoutTask = Task { @MainActor [weak self] in
+                    let result = await DiffTableRow.largePreviewWraps(for: pending, width: width)
+                    guard let self, !Task.isCancelled else { return }
+                    self.layoutTask = nil
+                    self.storeLayouts(result, incremental: incremental != nil)
+                    self.reloadLayout()
+                }
+            } else {
+                let result = DiffTableRow.wraps(for: pending, width: width)
+                storeLayouts(result, incremental: incremental != nil)
+                if inserted == nil { reloadLayout() }
+            }
         }
 
-        func updateContentWidth() {
+        private func storeLayouts(_ result: [Int: DiffLineWrap], incremental: Bool) {
+            if incremental { layouts.merge(result) { _, new in new } }
+            else { layouts = result }
+        }
+
+        /// Width changes replace visual fragments only. Keep the logical selection, expanded
+        /// rows and the first visible source line, even when its previous height was much larger.
+        private func reloadLayout() {
+            guard let tableView, let scrollView else { return }
+            let clip = scrollView.contentView
+            let first = tableView.rows(in: clip.bounds).location
+            let offset = rows.indices.contains(first) ? clip.bounds.minY - tableView.rect(ofRow: first).minY : 0
+            let selection = tableView.selectedRowIndexes
+            tableView.reloadData()
+            if selection != tableView.selectedRowIndexes {
+                tableView.selectRowIndexes(selection, byExtendingSelection: false)
+            }
+            var viewport = clip.bounds
+            if wrapsLines { viewport.origin.x = 0 }
+            if rows.indices.contains(first) {
+                let rect = tableView.rect(ofRow: first)
+                viewport.origin.y = rect.minY + min(offset, max(0, rect.height - 1))
+            }
+            clip.scroll(to: clip.constrainBoundsRect(viewport).origin)
+            scrollView.reflectScrolledClipView(clip)
+        }
+
+        func updateContentWidth(inserted: Range<Int>? = nil) {
+            if inserted == nil { layouts.removeAll() }
             let longest = rows.reduce(60) { width, row in
                 guard case .codeLine(let line) = row else { return width }
                 return max(width, min(line.content.utf8.count, DiffRenderCache.maxDisplayLineLength + 16))
             }
             contentWidth = DiffRenderCache.gutterWidth + 60 + CGFloat(longest) * DiffRenderCache.charAdvance
-            syncColumnWidth()
+            syncColumnWidth(inserted: inserted ?? rows.indices)
         }
 
         func setContextLines(_ count: Int, in cell: NSTableCellView) {
@@ -433,7 +521,18 @@ private struct NativeDiffTableView: NSViewRepresentable {
                 selection.remove(integersIn: (start + count)..<(start + shown))
             }
             selection.shift(startingAt: start + shown, by: count - shown)
-            updateContentWidth()
+            // Keep existing row heights while new lines are measured. Resetting a tall line
+            // above this disclosure to one row would move the button out of the viewport.
+            let changeStart = start + min(count, shown)
+            if !layouts.isEmpty {
+                var retained: [Int: DiffLineWrap] = [:]
+                for (index, layout) in layouts {
+                    if index < changeStart { retained[index] = layout }
+                    else if index >= start + shown { retained[index + count - shown] = layout }
+                }
+                layouts = retained
+            }
+            updateContentWidth(inserted: changeStart..<(start + count))
             tableView.reloadData()
             tableView.selectRowIndexes(selection, byExtendingSelection: false)
             // Keep the disclosure under the pointer, even if a scrollbar appeared.
@@ -446,7 +545,8 @@ private struct NativeDiffTableView: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            rows[row].height
+            guard let layout = layouts[row] else { return rows[row].height }
+            return rows[row].height + CGFloat(layout.count - 1) * DiffLineWrap.lineHeight
         }
 
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
@@ -463,7 +563,8 @@ private struct NativeDiffTableView: NSViewRepresentable {
                 let id = NSUserInterfaceItemIdentifier("DiffContextCell")
                 let cell = tableView.makeView(withIdentifier: id, owner: nil) as? DiffContextCellView ?? DiffContextCellView()
                 cell.identifier = id
-                cell.configure(total: gap.lines.count, shown: shown, language: language) { [weak self, weak cell] count in
+                cell.configure(total: gap.lines.count, shown: shown, language: language,
+                               width: tableColumn?.width ?? tableView.bounds.width) { [weak self, weak cell] count in
                     guard let cell else { return }
                     self?.setContextLines(count, in: cell)
                 }
@@ -476,7 +577,8 @@ private struct NativeDiffTableView: NSViewRepresentable {
                     v.identifier = id
                     return v
                 }()
-                cell.configure(line: line, palette: palette, language: language)
+                cell.configure(line: line, palette: palette, language: language, layout: layouts[row],
+                               showFullLine: wrapWidth != nil && layoutTask == nil)
                 return cell
 
             case let .hunkHeader(fileIndex, hunkIndex):
@@ -535,30 +637,28 @@ private struct NativeDiffTableView: NSViewRepresentable {
             }
         }
 
-        func copySelectedLines(from tableView: NSTableView) {
-            let selected = tableView.selectedRowIndexes
-            guard !selected.isEmpty else { return }
-            let text = selected.compactMap { idx -> String? in
-                guard idx >= 0 && idx < rows.count else { return nil }
+        func sourceText(for selected: IndexSet) -> String {
+            selected.compactMap { idx -> String? in
+                guard rows.indices.contains(idx) else { return nil }
                 return rows[idx].copyText
             }.joined(separator: "\n")
-            guard !text.isEmpty else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
         }
     }
 }
 
 // MARK: - Custom NSTableView (⌘C & Context Menu)
 
-private final class DiffTableView: NSTableView {
-    var copyHandler: (() -> Void)?
+final class DiffTableView: NSTableView {
+    fileprivate var sourceText: ((IndexSet) -> String?)?
+
+    var selectedSourceText: String? { sourceText?(selectedRowIndexes) }
 
     override var acceptsFirstResponder: Bool { !isHidden && super.acceptsFirstResponder }
 
     @objc func copy(_ sender: Any?) {
-        guard !isHidden else { return }
-        copyHandler?()
+        guard !isHidden, let text = selectedSourceText, !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
@@ -590,15 +690,37 @@ private final class DiffTableView: NSTableView {
 private final class DiffLineCellView: NSTableCellView {
     private var line: DiffLine?
     private var palette: DiffPalette = .light
-    private var displayString: String = ""
+    private var displayString: NSString = ""
+    private var layout: DiffLineWrap?
+    private var highlightedText: NSAttributedString?
 
     override var isFlipped: Bool { true }
 
-    func configure(line: DiffLine, palette: DiffPalette, language: AppLanguage) {
+    func configure(line: DiffLine, palette: DiffPalette, language: AppLanguage,
+                   layout: DiffLineWrap?, showFullLine: Bool) {
         self.line = line
         self.palette = palette
-        self.displayString = DiffRenderCache.displayText(for: line.content, language: language)
+        self.layout = layout
+        let text = showFullLine || layout != nil
+            ? line.content : DiffRenderCache.displayText(for: line.content, language: language)
+        displayString = text as NSString
+        highlightedText = nil
+        if !line.highlightRanges.isEmpty {
+            let attr = NSMutableAttributedString(string: text, attributes: codeAttributes)
+            let color = line.kind == .addition ? palette.additionHighlight : palette.deletionHighlight
+            for range in line.highlightRanges {
+                guard range.lowerBound >= 0,
+                      let lower = text.index(text.startIndex, offsetBy: range.lowerBound, limitedBy: text.endIndex),
+                      let upper = text.index(lower, offsetBy: range.count, limitedBy: text.endIndex) else { continue }
+                attr.addAttribute(.backgroundColor, value: color, range: NSRange(lower..<upper, in: text))
+            }
+            highlightedText = attr
+        }
         needsDisplay = true
+    }
+
+    private var codeAttributes: [NSAttributedString.Key: Any] {
+        [.font: DiffRenderCache.monoFont, .foregroundColor: palette.codeText]
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -660,41 +782,26 @@ private final class DiffLineCellView: NSTableCellView {
             ]
         )
 
-        let codeOrigin = NSPoint(x: DiffRenderCache.gutterWidth + 12, y: yText)
-
-        // Code content (fast plain draw unless inline highlight ranges exist)
-        if line.highlightRanges.isEmpty {
-            (displayString as NSString).draw(
-                at: codeOrigin,
-                withAttributes: [
-                    .font: DiffRenderCache.monoFont,
-                    .foregroundColor: palette.codeText
-                ]
-            )
-        } else {
-            let attr = NSMutableAttributedString(
-                string: displayString,
-                attributes: [
-                    .font: DiffRenderCache.monoFont,
-                    .foregroundColor: palette.codeText
-                ]
-            )
-            let hlColor = line.kind == .addition ? palette.additionHighlight : palette.deletionHighlight
-            let totalLen = attr.length
-            let chars = Array(displayString)
-            for range in line.highlightRanges {
-                let lower = max(0, min(range.lowerBound, chars.count))
-                let upper = max(lower, min(range.upperBound, chars.count))
-                guard lower < upper else { continue }
-                let nsRange = NSRange(
-                    displayString.index(displayString.startIndex, offsetBy: lower)..<displayString.index(displayString.startIndex, offsetBy: upper),
-                    in: displayString
-                )
-                if NSMaxRange(nsRange) <= totalLen {
-                    attr.addAttribute(.backgroundColor, value: hlColor, range: nsRange)
-                }
+        var point = NSPoint(x: DiffRenderCache.codeStart, y: yText)
+        guard let layout else {
+            if let highlightedText { highlightedText.draw(at: point) }
+            else { displayString.draw(at: point, withAttributes: codeAttributes) }
+            return
+        }
+        // Draw only intersecting fragments. A single minified source line can span many screens.
+        let stride = DiffLineWrap.lineHeight
+        let first = max(0, Int((dirtyRect.minY - yText) / stride))
+        let end = min(layout.count, Int(ceil((dirtyRect.maxY - yText) / stride)))
+        guard first < end else { return }
+        let attributes = codeAttributes
+        for index in first..<end {
+            let range = layout.range(at: index)
+            point.y = yText + CGFloat(index) * stride
+            if let highlightedText {
+                highlightedText.attributedSubstring(from: range).draw(at: point)
+            } else {
+                (displayString.substring(with: range) as NSString).draw(at: point, withAttributes: attributes)
             }
-            attr.draw(at: codeOrigin)
         }
     }
 }
@@ -707,6 +814,8 @@ private final class DiffContextCellView: NSTableCellView {
     private let toggle = NSButton()
     private let step = NSButton()
     private let all = NSButton()
+    private lazy var chevronPosition = chevron.centerXAnchor.constraint(equalTo: leadingAnchor)
+    private lazy var labelPosition = label.leadingAnchor.constraint(equalTo: leadingAnchor)
     private var onChange: ((Int) -> Void)?
     private var hovered = false { didSet { needsDisplay = true } }
 
@@ -736,8 +845,7 @@ private final class DiffContextCellView: NSTableCellView {
             toggle.heightAnchor.constraint(equalTo: heightAnchor),
             step.heightAnchor.constraint(equalTo: heightAnchor),
             all.heightAnchor.constraint(equalTo: heightAnchor),
-            chevron.centerXAnchor.constraint(equalTo: leadingAnchor, constant: (DiffRenderCache.gutterWidth - 10) / 2),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DiffRenderCache.gutterWidth + 12),
+            chevronPosition, labelPosition,
             step.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 16),
             all.leadingAnchor.constraint(equalTo: step.trailingAnchor, constant: 12)
         ])
@@ -747,7 +855,7 @@ private final class DiffContextCellView: NSTableCellView {
 
     required init?(coder: NSCoder) { nil }
 
-    func configure(total: Int, shown: Int, language: AppLanguage, onChange: @escaping (Int) -> Void) {
+    func configure(total: Int, shown: Int, language: AppLanguage, width: CGFloat, onChange: @escaping (Int) -> Void) {
         self.onChange = onChange
         let collapsed = shown == 0
         chevron.image = NSImage(systemSymbolName: collapsed ? "chevron.down" : "chevron.up", accessibilityDescription: nil)
@@ -763,8 +871,21 @@ private final class DiffContextCellView: NSTableCellView {
         step.title = language.t(collapsed ? "展开 50 行" : "再展开 50 行", collapsed ? "Show 50 lines" : "Show 50 more")
         step.tag = min(shown + 50, total)
         all.isHidden = collapsed || remaining == 0
-        all.title = language.t("展开剩余 \(remaining) 行", "Show remaining \(remaining)")
+        let remainingTitle = language.t("展开剩余 \(remaining) 行", "Show remaining \(remaining)")
+        all.title = remainingTitle
         all.tag = total
+        // Wrapped previews have no horizontal scroller. Keep the actions reachable in a narrow split.
+        let compact = width < (language.isEnglish ? 490 : 405)
+        chevronPosition.constant = compact ? 14 : (DiffRenderCache.gutterWidth - 10) / 2
+        labelPosition.constant = compact ? 28 : DiffRenderCache.codeStart
+        let actionStart = labelPosition.constant + label.intrinsicContentSize.width + 16 + step.intrinsicContentSize.width + 12
+        if !all.isHidden, actionStart + all.intrinsicContentSize.width + 6 > width {
+            all.title = language.t("展开剩余", "Show rest")
+            all.toolTip = remainingTitle
+        } else {
+            all.toolTip = nil
+        }
+        all.setAccessibilityLabel(remainingTitle)
         hovered = false
     }
 

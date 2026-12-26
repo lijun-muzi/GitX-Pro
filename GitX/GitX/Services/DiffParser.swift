@@ -246,8 +246,9 @@ enum DiffParser {
     }
 
     private static func diffCharacterRanges(old: String, new: String) -> ([Range<Int>], [Range<Int>]) {
-        let oldChars = Array(old)
-        let newChars = Array(new)
+        // Long lines are displayed intact in wrap mode, but never need a full character array here.
+        let oldChars = Array(old.prefix(501))
+        let newChars = Array(new.prefix(501))
         let oldLen = oldChars.count
         let newLen = newChars.count
 
