@@ -1249,7 +1249,10 @@ final class RepositoryWorkspaceModel {
                         choice = plan
                     } else {
                         try await GitService.push(at: path, choice: plan)
-                        appStore?.showToast(L10n.t("已提交并推送到远端", "Committed and pushed to remote"))
+                        appStore?.showToast(plan.onlySubmodules
+                            ? L10n.t("本地提交成功。已按配置仅处理子模块，主仓库未推送。",
+                                     "Committed locally. Submodules only. The parent repository was not pushed.")
+                            : L10n.t("已提交并推送到远端", "Committed and pushed to remote"))
                     }
                 } catch {
                     // The commit is already durable. Refresh it even if the push failed.
@@ -1817,7 +1820,7 @@ final class RepositoryWorkspaceModel {
                 pendingPush = PendingPush(choice: plan, afterCommit: false)
                 return
             }
-            await runPush(forceWithLease: forceWithLease, afterCommit: false) {
+            await runPush(forceWithLease: forceWithLease, afterCommit: false, onlySubmodules: plan.onlySubmodules) {
                 try await GitService.push(at: path, choice: plan)
             }
         } catch {
@@ -1851,10 +1854,14 @@ final class RepositoryWorkspaceModel {
         L10n.t("本地提交成功，推送失败。\n\(reason)", "Committed locally. Push failed.\n\(reason)")
     }
 
-    private func runPush(forceWithLease: Bool, afterCommit: Bool, operation: @escaping () async throws -> Void) async {
+    private func runPush(forceWithLease: Bool, afterCommit: Bool, onlySubmodules: Bool = false,
+                         operation: @escaping () async throws -> Void) async {
         let label = forceWithLease ? L10n.t("强推 (with-lease)", "Force push (with-lease)") : L10n.t("推送", "Push")
         await performAction(label, successMessage: { _ in
-            afterCommit ? L10n.t("已提交并推送到远端", "Committed and pushed to remote") : L10n.t("\(label)完成", "\(label) completed")
+            if onlySubmodules {
+                return L10n.t("已按配置仅处理子模块，主仓库未推送。", "Submodules only. The parent repository was not pushed.")
+            }
+            return afterCommit ? L10n.t("已提交并推送到远端", "Committed and pushed to remote") : L10n.t("\(label)完成", "\(label) completed")
         }, onFailure: { reason in
             self.errorMessage = afterCommit ? self.committedPushFailure(reason) : reason
         }) {
