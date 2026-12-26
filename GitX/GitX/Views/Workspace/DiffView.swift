@@ -309,6 +309,7 @@ private struct NativeDiffTableView: NSViewRepresentable {
         coordinator.onDiscardHunk = onDiscardHunk
 
         guard let tableView = coordinator.tableView else { return }
+        tableView.setWorkspaceInputActive(context.environment.workspaceIsActive)
         let restyle = coordinator.isDark != isDark || coordinator.language != language
         coordinator.isDark = isDark
         coordinator.language = language
@@ -553,11 +554,15 @@ private struct NativeDiffTableView: NSViewRepresentable {
 private final class DiffTableView: NSTableView {
     var copyHandler: (() -> Void)?
 
+    override var acceptsFirstResponder: Bool { !isHidden && super.acceptsFirstResponder }
+
     @objc func copy(_ sender: Any?) {
+        guard !isHidden else { return }
         copyHandler?()
     }
 
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        guard !isHidden else { return false }
         if item.action == #selector(copy(_:)) {
             return !selectedRowIndexes.isEmpty
         }

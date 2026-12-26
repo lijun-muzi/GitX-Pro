@@ -17,15 +17,36 @@ extension EnvironmentValues {
 // pointer and accessibility events. Separately gate editors and key equivalents.
 private struct WorkspaceInput: ViewModifier {
     @Environment(\.workspaceIsActive) private var active
+    @FocusState private var containsFocus: Bool
 
     func body(content: Content) -> some View {
-        content.disabled(!active)
+        content
+            .focused($containsFocus)
+            .disabled(!active)
+            .onChange(of: !active && containsFocus) { _, shouldResign in
+                // TextEditor can report its focus just after the pane becomes inactive.
+                if shouldResign { containsFocus = false }
+            }
     }
 }
 
 extension View {
     func workspaceInput() -> some View {
         modifier(WorkspaceInput())
+    }
+}
+
+extension NSView {
+    // SwiftUI opacity and hit testing leave AppKit's responder chain intact.
+    // Only resign a responder owned by this document view, never a sibling editor.
+    func setWorkspaceInputActive(_ active: Bool) {
+        let hidden = !active
+        guard isHidden != hidden else { return }
+        if hidden, let window, let responder = window.firstResponder as? NSView,
+           responder.isDescendant(of: self) {
+            window.makeFirstResponder(nil)
+        }
+        isHidden = hidden
     }
 }
 

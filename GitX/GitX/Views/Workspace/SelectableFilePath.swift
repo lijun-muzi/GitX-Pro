@@ -11,6 +11,7 @@ struct SelectableFilePath: NSViewRepresentable {
     }
 
     func updateNSView(_ viewport: Viewport, context: Context) {
+        viewport.text.setWorkspaceInputActive(context.environment.workspaceIsActive)
         viewport.text.copyMenu = copyMenu
         viewport.configure(path, font: .monospacedSystemFont(ofSize: 12, weight: .semibold), color: .labelColor)
     }
@@ -66,6 +67,8 @@ struct SelectableFilePath: NSViewRepresentable {
     final class PathTextView: NSTextView {
         var copyMenu: FileCopyMenu?
         private var expanded = false
+
+        override var acceptsFirstResponder: Bool { !isHidden && super.acceptsFirstResponder }
 
         func fitToViewport() {
             guard let clip = superview as? Viewport else { return }
