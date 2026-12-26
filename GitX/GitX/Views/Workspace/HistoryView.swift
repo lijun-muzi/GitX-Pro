@@ -8,6 +8,7 @@ struct HistoryView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
     @State private var resetTarget: (hash: String, mode: String, label: String)?
+    @State private var fileTrace: FileTraceRequest?
     @State private var hoveredInlineDropListId: UUID?
     @State private var hoveredInlineDropUnversioned = false
 
@@ -88,6 +89,7 @@ struct HistoryView: View {
             }
             .frame(width: historyWidth, height: max(1, historyGeo.size.height), alignment: .topLeading)
         }
+        .sheet(item: $fileTrace) { FileTraceSheet(request: $0) }
         .confirmationDialog(
             lang.t("确认执行 \(resetTarget?.label ?? "")？", "Confirm \(resetTarget?.label ?? "")?"),
             isPresented: Binding(
@@ -770,7 +772,8 @@ struct HistoryView: View {
                                 }
                                 .help(file.path)
                                 .contextMenu {
-                                    FileCopyMenu(path: file.path, model: model, lang: lang)
+                                    FileCopyMenu(origin: .commit(path: file.path, hash: commit.hash),
+                                                 model: model, lang: lang, trace: $fileTrace)
                                 }
                             }
                         }
@@ -788,7 +791,7 @@ struct HistoryView: View {
             // Right: Conflict Resolver or Diff
             if model.isSelectingUncommittedInHistory, let file = model.selectedFile {
                 if file.isConflicted {
-                    ConflictResolverView(model: model, file: file)
+                    ConflictResolverView(model: model, file: file, fileTrace: $fileTrace)
                         .workspaceInput()
                         .padding(.leading, splitInset)
                         .frame(minWidth: WorkspaceLayoutMetrics.historyDetailRightMinWidth)
@@ -797,7 +800,7 @@ struct HistoryView: View {
                         files: model.activeDiffFiles,
                         isLoading: model.isLoadingDiff,
                         headerTitle: file.path,
-                        copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
+                        copyMenu: FileCopyMenu(origin: .init(file: file), model: model, lang: lang, trace: $fileTrace),
                         mode: model.changesViewMode == .changelists ? .readOnly : (model.selectedFileIsStaged ? .staged : (file.isUntracked ? .readOnly : .unstaged)),
                         onStageHunk: { diffFile, hunk in
                             Task { await model.stageHunk(file: diffFile, hunk: hunk) }
@@ -817,7 +820,12 @@ struct HistoryView: View {
                     files: model.selectedCommitDiffFiles,
                     isLoading: model.isLoadingCommitDiff,
                     headerTitle: model.selectedCommitFilePath,
-                    copyMenu: model.selectedCommitFilePath.map { FileCopyMenu(path: $0, model: model, lang: lang) },
+                    copyMenu: model.selectedCommitFilePath.flatMap { path in
+                        model.selectedCommit.map { commit in
+                            FileCopyMenu(origin: .commit(path: path, hash: commit.hash),
+                                         model: model, lang: lang, trace: $fileTrace)
+                        }
+                    },
                     loadError: model.commitDiffError,
                     mode: .readOnly
                 )
@@ -1222,7 +1230,7 @@ struct HistoryView: View {
 
     @ViewBuilder
     private func workingFileMenu(_ file: GitFileChange) -> some View {
-        FileCopyMenu(path: file.path, model: model, lang: lang)
+        FileCopyMenu(origin: .init(file: file), model: model, lang: lang, trace: $fileTrace)
         Divider()
         SourceFileMenu(file: file, model: model, lang: lang)
     }

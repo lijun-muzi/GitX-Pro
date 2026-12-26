@@ -8,6 +8,7 @@ struct ChangesView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
     @State private var confirmDialog: GlassConfirmDialogData?
+    @State private var fileTrace: FileTraceRequest?
     @State private var hoveredDropListId: UUID?
     @State private var hoveredDropUnversioned = false
 
@@ -152,14 +153,14 @@ struct ChangesView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if let file = model.selectedFile {
                     if file.isConflicted {
-                        ConflictResolverView(model: model, file: file)
+                        ConflictResolverView(model: model, file: file, fileTrace: $fileTrace)
                             .workspaceInput()
                     } else {
                         DiffView(
                             files: model.activeDiffFiles,
                             isLoading: model.isLoadingDiff,
                             headerTitle: file.path,
-                            copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
+                            copyMenu: FileCopyMenu(origin: .init(file: file), model: model, lang: lang, trace: $fileTrace),
                             mode: isChangeListMode ? .readOnly : (model.selectedFileIsStaged ? .staged : (file.isUntracked ? .readOnly : .unstaged)),
                             onStageHunk: { diffFile, hunk in
                                 Task { await model.stageHunk(file: diffFile, hunk: hunk) }
@@ -198,6 +199,7 @@ struct ChangesView: View {
             .padding(.bottom, 14)
             .frame(minWidth: WorkspaceLayoutMetrics.changesRightMinWidth)
         }
+        .sheet(item: $fileTrace) { FileTraceSheet(request: $0) }
         .sheet(item: $confirmDialog) { data in
             GlassConfirmSheet(data: data)
         }
@@ -736,7 +738,7 @@ struct ChangesView: View {
             onSelect: {
                 model.selectFile(file, staged: false)
             },
-            copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
+            copyMenu: FileCopyMenu(origin: .init(file: file), model: model, lang: lang, trace: $fileTrace),
             sourceMenu: SourceFileMenu(file: file, model: model, lang: lang),
             onCreatePatch: {
                 Task { await model.exportPatch(for: [file], defaultName: file.fileName) }
@@ -1053,7 +1055,7 @@ struct ChangesView: View {
             onSelect: {
                 model.selectFile(file, staged: false)
             },
-            copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
+            copyMenu: FileCopyMenu(origin: .init(file: file), model: model, lang: lang, trace: $fileTrace),
             sourceMenu: SourceFileMenu(file: file, model: model, lang: lang),
             onCreatePatch: {
                 Task { await model.exportPatch(for: [file], defaultName: file.fileName) }
@@ -1323,7 +1325,7 @@ struct ChangesView: View {
             onSelect: {
                 model.selectFile(file, staged: staged)
             },
-            copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang),
+            copyMenu: FileCopyMenu(origin: .init(file: file), model: model, lang: lang, trace: $fileTrace),
             sourceMenu: SourceFileMenu(file: file, model: model, lang: lang)
         )
     }

@@ -14,6 +14,7 @@ struct FileCopyMenu: View {
     let path: String
     let repositoryPath: String
     let lang: AppLanguage
+    var showTrace: ((FileTraceTab) -> Void)? = nil
     let copy: (String, String) -> Void
 
     var body: some View { fileMenuButtons(actions) }
@@ -21,7 +22,7 @@ struct FileCopyMenu: View {
     var glassEntries: [GlassMenuEntry] { actions.map(GlassMenuEntry.action) }
 
     var actions: [GlassMenuAction] {
-        [
+        var items = [
             GlassMenuAction(title: lang.t("复制文件名", "Copy File Name"), icon: "doc.on.doc", tint: .secondary) {
                 copy((path as NSString).lastPathComponent, lang.t("已复制文件名", "Copied file name"))
             },
@@ -33,12 +34,24 @@ struct FileCopyMenu: View {
                      lang.t("已复制绝对路径", "Copied absolute path"))
             }
         ]
+        if let showTrace {
+            items.append(GlassMenuAction(title: lang.t("文件历史…", "File History…"), icon: "clock.arrow.circlepath", tint: .secondary) {
+                showTrace(.history)
+            })
+            items.append(GlassMenuAction(title: lang.t("逐行归属…", "Blame…"), icon: "person.text.rectangle", tint: .secondary) {
+                showTrace(.blame)
+            })
+        }
+        return items
     }
 }
 
 extension FileCopyMenu {
-    init(path: String, model: RepositoryWorkspaceModel, lang: AppLanguage) {
-        self.init(path: path, repositoryPath: model.repository.path, lang: lang, copy: model.copyToClipboard)
+    init(origin: FileTraceOrigin, model: RepositoryWorkspaceModel, lang: AppLanguage, trace: Binding<FileTraceRequest?>) {
+        let repository = model.repository.path
+        self.init(path: origin.path, repositoryPath: repository, lang: lang, showTrace: { tab in
+            trace.wrappedValue = FileTraceRequest(repositoryPath: repository, origin: origin, tab: tab)
+        }, copy: model.copyToClipboard)
     }
 }
 
