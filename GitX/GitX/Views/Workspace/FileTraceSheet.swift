@@ -85,7 +85,7 @@ private struct FileTraceReader: View {
                         Text(lang.t("空文件，没有可归属的行。", "This file has no lines to blame."))
                             .foregroundStyle(.secondary)
                     } else {
-                        FileBlameTable(lines: lines)
+                        FileBlameTable(lines: lines, wrapsLines: wrapsLines)
                     }
                 }
                 .id(origin)
@@ -165,7 +165,8 @@ private struct FileTraceReader: View {
                 // Keep a filtered-out diff loaded but inactive so clearing the
                 // search restores its scroll position without running Git again.
                 FileTraceLoader(load: { try await service.diff(selection) }) { files in
-                    DiffView(files: files, headerTitle: versionLabel(selection.origin), mode: .readOnly)
+                    DiffView(files: files, headerTitle: versionLabel(selection.origin),
+                             mode: .readOnly, wrapsLines: wrapsLines)
                 }
                 .id(selection)
                 .workspacePane(visible: browser.visibleSelection != nil)
