@@ -409,30 +409,8 @@ struct HistoryView: View {
                 }
             }
 
-            // Refs + Subject
-            HStack(spacing: 5) {
-                // Leave room for the subject even when several long refs point at one commit.
-                let limit = min(4, max(1, Int((columns[.description] - 100) / 145)))
-                ForEach(row.commit.refs.prefix(limit)) { ref in
-                    refBadge(ref, maxLabelWidth: min(115, columns[.description] * 0.3))
-                }
-                if row.commit.refs.count > limit {
-                    Text("+\(row.commit.refs.count - limit)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(GlassPalette(scheme: scheme).secondary)
-                        .fixedSize()
-                }
-                Text(row.commit.subject)
-                    .font(.system(size: 12, weight: row.commit.refs.contains(where: { $0.kind == .head }) ? .bold : .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-            }
-            .padding(.horizontal, 9)
-            .frame(width: columns[.description], height: rowHeight, alignment: .leading)
-            .clipped()
-            .contentShape(Rectangle())
-            .help(row.commit.descriptionHelp)
+            Self.descriptionCell(row.commit, width: columns[.description], scheme: scheme, help: DescriptionHelp.init)
+                .frame(height: rowHeight)
 
             Text(columns[.commit] >= 300 ? row.commit.hash : row.commit.shortHash)
                 .lineLimit(1)
@@ -511,7 +489,48 @@ struct HistoryView: View {
         }
     }
 
-    private func refBadge(_ ref: GitRef, maxLabelWidth: CGFloat) -> some View {
+    /// Sibling regions keep the description's help from masking the individual badges.
+    static func descriptionCell<Help: ViewModifier>(
+        _ commit: GitCommit, width: CGFloat, scheme: ColorScheme, help: @escaping (String) -> Help
+    ) -> some View {
+        // Leave room for the subject even when several long refs point at one commit.
+        let limit = min(4, max(1, Int((width - 100) / 145)))
+        return HStack(spacing: 5) {
+            ForEach(commit.refs.prefix(limit)) { ref in
+                refBadge(ref, maxLabelWidth: min(115, width * 0.3), scheme: scheme)
+                    .modifier(help(ref.name))
+            }
+            HStack(spacing: 5) {
+                if commit.refs.count > limit {
+                    Text("+\(commit.refs.count - limit)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(GlassPalette(scheme: scheme).secondary)
+                        .fixedSize()
+                }
+                Text(commit.subject)
+                    .font(.system(size: 12, weight: commit.refs.contains(where: { $0.kind == .head }) ? .bold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+            }
+            .frame(maxHeight: .infinity)
+            .modifier(help(commit.descriptionHelp))
+        }
+        .padding(.horizontal, 9)
+        .frame(width: width, alignment: .leading)
+        .clipped()
+        .contentShape(Rectangle())
+    }
+
+    struct DescriptionHelp: ViewModifier {
+        let text: String
+
+        func body(content: Content) -> some View {
+            content.contentShape(Rectangle()).help(Text(verbatim: text))
+        }
+    }
+
+    private static func refBadge(_ ref: GitRef, maxLabelWidth: CGFloat, scheme: ColorScheme) -> some View {
         let color: Color
         let icon: String
         switch ref.kind {
@@ -531,7 +550,7 @@ struct HistoryView: View {
         return HStack(spacing: 3) {
             Image(systemName: icon)
                 .font(.system(size: 8.5, weight: .bold))
-            Text(ref.name)
+            Text(verbatim: ref.name)
                 .font(.system(size: 10, weight: .semibold))
                 .lineLimit(1)
                 .frame(maxWidth: maxLabelWidth, alignment: .leading)
