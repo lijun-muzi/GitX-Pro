@@ -235,6 +235,14 @@ final class RepositoryWorkspaceModel {
     var isLoadingStats: Bool { statsRequest != nil }
 
     // Sheets
+    struct PendingPush: Identifiable, Sendable {
+        let id = UUID()
+        let choice: BranchPush
+        let afterCommit: Bool
+    }
+
+    private(set) var pendingPush: PendingPush?
+    private var preparingPush = false
     var showCreateBranchSheet: Bool = false
     var branchStartPoint: String?
     var pendingBranchDeletion: BranchDeletionPlan?
@@ -1186,7 +1194,8 @@ final class RepositoryWorkspaceModel {
     }
 
     func submitCommit() async {
-        guard canCommit else { return }
+        guard canCommit, !preparingPush, pendingPush == nil else { return }
+        let path = repository.path
         let summary = commitSummary.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = commitBody.trimmingCharacters(in: .whitespacesAndNewlines)
         let fullMessage = body.isEmpty ? summary : "\(summary)\n\n\(body)"
@@ -1212,7 +1221,7 @@ final class RepositoryWorkspaceModel {
             let committedFiles = usingChangeLists ? selectedFilesForChangeListCommit : []
             if usingChangeLists {
                 try await GitService.commitSelectedFiles(
-                    at: repository.path,
+                    at: path,
                     files: committedFiles,
                     message: fullMessage,
                     amend: amend
@@ -1225,15 +1234,27 @@ final class RepositoryWorkspaceModel {
                 }
                 activeDraftChangeListId = nil
             } else {
-                try await GitService.commit(at: repository.path, message: fullMessage, amend: amend)
+                try await GitService.commit(at: path, message: fullMessage, amend: amend)
             }
             commitSummary = ""
             commitBody = ""
             isAmend = false
+            var choice: BranchPush?
             if shouldPush {
                 busyMessage = L10n.t("正在推送...", "Pushing...")
-                try await GitService.push(at: repository.path)
-                appStore?.showToast(L10n.t("已提交并推送到远端", "Committed and pushed to remote"))
+                do {
+                    let plan = try await GitService.pushPlan(at: path)
+                    guard repository.path == path else { throw GitService.PushError.changed }
+                    if plan.needsChoice {
+                        choice = plan
+                    } else {
+                        try await GitService.push(at: path, choice: plan)
+                        appStore?.showToast(L10n.t("已提交并推送到远端", "Committed and pushed to remote"))
+                    }
+                } catch {
+                    // The commit is already durable. Refresh it even if the push failed.
+                    errorMessage = committedPushFailure(error.localizedDescription)
+                }
             } else {
                 appStore?.showToast(L10n.t("提交成功", "Commit succeeded"))
             }
@@ -1250,6 +1271,9 @@ final class RepositoryWorkspaceModel {
             }
             lastAutoSyncAt = Date()
             Task { await appStore?.loadGlobalStats(force: true) }
+            if let choice, repository.path == path {
+                pendingPush = PendingPush(choice: choice, afterCommit: true)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1775,8 +1799,66 @@ final class RepositoryWorkspaceModel {
     }
 
     func push(tags: Bool = false, forceWithLease: Bool = false) async {
-        await performAction(forceWithLease ? L10n.t("强推 (with-lease)", "Force push (with-lease)") : L10n.t("推送", "Push")) {
-            try await GitService.push(at: self.repository.path, tags: tags, forceWithLease: forceWithLease)
+        guard !isBusy, !preparingPush, pendingPush == nil else { return }
+        let path = repository.path
+        if tags {
+            await runPush(forceWithLease: forceWithLease, afterCommit: false) {
+                try await GitService.push(at: path, tags: true, forceWithLease: forceWithLease)
+            }
+            return
+        }
+        preparingPush = true
+        defer { preparingPush = false }
+        do {
+            let plan = try await GitService.pushPlan(at: path, forceWithLease: forceWithLease)
+            guard !Task.isCancelled, !isBusy, repository.path == path else { return }
+            if plan.needsChoice {
+                errorMessage = nil
+                pendingPush = PendingPush(choice: plan, afterCommit: false)
+                return
+            }
+            await runPush(forceWithLease: forceWithLease, afterCommit: false) {
+                try await GitService.push(at: path, choice: plan)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func cancelPush(_ request: PendingPush) {
+        guard pendingPush?.id == request.id else { return }
+        pendingPush = nil
+        if request.afterCommit {
+            appStore?.showToast(L10n.t("本地提交成功，已取消推送", "Committed locally. Push cancelled."))
+        }
+    }
+
+    func confirmPush(_ request: PendingPush, target: BranchPush.Target) async {
+        guard !isBusy, pendingPush?.id == request.id else { return }
+        pendingPush = nil
+        let choice = request.choice
+        guard repository.path == choice.path else {
+            let reason = GitService.PushError.changed.localizedDescription
+            errorMessage = request.afterCommit ? committedPushFailure(reason) : reason
+            return
+        }
+        await runPush(forceWithLease: choice.forceWithLease && target == .upstream, afterCommit: request.afterCommit) {
+            try await GitService.push(at: self.repository.path, choice: choice, target: target)
+        }
+    }
+
+    private func committedPushFailure(_ reason: String) -> String {
+        L10n.t("本地提交成功，推送失败。\n\(reason)", "Committed locally. Push failed.\n\(reason)")
+    }
+
+    private func runPush(forceWithLease: Bool, afterCommit: Bool, operation: @escaping () async throws -> Void) async {
+        let label = forceWithLease ? L10n.t("强推 (with-lease)", "Force push (with-lease)") : L10n.t("推送", "Push")
+        await performAction(label, successMessage: { _ in
+            afterCommit ? L10n.t("已提交并推送到远端", "Committed and pushed to remote") : L10n.t("\(label)完成", "\(label) completed")
+        }, onFailure: { reason in
+            self.errorMessage = afterCommit ? self.committedPushFailure(reason) : reason
+        }) {
+            try await operation()
             if self.historyLoadedOnce { await self.loadHistory(reset: true, preserveSelection: true) }
             await self.loadBranchesAndMeta(force: true)
         }

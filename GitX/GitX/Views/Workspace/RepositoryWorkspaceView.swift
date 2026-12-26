@@ -121,6 +121,7 @@ struct RepositoryWorkspaceView: View, Equatable {
 
     private var presentations: some View {
         @Bindable var model = model
+        let pendingPush = model.pendingPush
         return Color.clear
             .allowsHitTesting(false)
             .sheet(isPresented: $showGitFlow) {
@@ -132,6 +133,12 @@ struct RepositoryWorkspaceView: View, Equatable {
             .sheet(item: $model.pendingBranchDeletion) { plan in
                 BranchDeletionSheet(model: model, plan: plan)
                     .id(plan.id)
+            }
+            .sheet(item: Binding(get: { model.pendingPush }, set: { value in
+                if value == nil, let pendingPush { model.cancelPush(pendingPush) }
+            })) { request in
+                BranchPushSheet(model: model, request: request)
+                    .id(request.id)
             }
             .sheet(isPresented: $model.showSaveStashSheet) {
                 SaveStashSheet(model: model)
