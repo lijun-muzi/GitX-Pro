@@ -159,6 +159,47 @@ struct RepositoryStatusSummary: Equatable, Sendable {
     )
 }
 
+/// All dashboard badges describe the same unfiltered top-level catalog.
+struct RepositoryOverview {
+    private(set) var total = 0
+    private(set) var dirty = 0
+    private(set) var unpushed = 0
+    private(set) var missing = 0
+    private(set) var visible: [SavedRepository] = []
+
+    init(repositories: [SavedRepository], summaries: [UUID: RepositoryStatusSummary], filter: RepoFilter, search: String) {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for repo in repositories where !repo.isLinkedWorktree {
+            let status = summaries[repo.id]
+            let isMissing = status?.isMissing == true
+            let isDirty = !isMissing && (status?.totalDirtyCount ?? 0) > 0
+            let hasUnpushed = !isMissing && status?.hasUnpushed == true
+            total += 1
+            if isDirty { dirty += 1 }
+            if hasUnpushed { unpushed += 1 }
+            if isMissing { missing += 1 }
+            switch filter {
+            case .dirty where !isDirty, .unpushed where !hasUnpushed, .missing where !isMissing:
+                continue
+            default:
+                break
+            }
+            if query.isEmpty || repo.name.lowercased().contains(query) || repo.path.lowercased().contains(query) {
+                visible.append(repo)
+            }
+        }
+    }
+
+    func count(for filter: RepoFilter) -> Int {
+        switch filter {
+        case .all: return total
+        case .dirty: return dirty
+        case .unpushed: return unpushed
+        case .missing: return missing
+        }
+    }
+}
+
 enum RepoFilter: String, CaseIterable, Identifiable, Sendable {
     case all = "全部"
     case dirty = "有改动"

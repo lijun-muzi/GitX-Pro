@@ -42,6 +42,137 @@ struct WorkspaceLoadingTests {
         try #require(model.activeDiffFiles.first?.rawText.contains(line) == true)
     }
 
+    @Test func mountsOnlyVisitedPanesAndReleasesExtraPanesWhenParked() {
+        let history = WorkspacePaneHistory()
+        history.record(.history, active: true)
+        #expect(history.mounted(.history, active: true) == [.history])
+        history.record(.changes, active: true)
+        #expect(history.mounted(.history, active: true) == [.changes, .history])
+        history.record(.stats, active: true)
+        #expect(history.mounted(.changes, active: true) == [.stats, .history, .changes])
+        history.record(.stats, active: false)
+        #expect(history.mounted(.stats, active: true) == [.stats])
+    }
+
+    @Test(arguments: [WorkspaceTab.changes, .branches, .stats])
+    func refreshFromAnotherPaneUpdatesHistoryAndStatsWithoutLosingDraft(tab: WorkspaceTab) async throws {
+        try await withDemo { model, _ in
+            let path = model.repository.path
+            await model.loadInitialIfNeeded()
+            await model.loadStats()
+            let selected = try #require(model.selectedCommit)
+            model.selectedTab = tab
+            model.commitSummary = "Draft"
+            try Data("External\n".utf8).write(to: URL(fileURLWithPath: path).appendingPathComponent("note.txt"))
+            try await GitRunner.shared.run(args: ["commit", "-am", "External"], in: path)
+            await model.refreshAll()
+            model.selectedTab = .history
+            await model.loadHistoryIfNeeded()
+            #expect(model.commits.first?.subject == "External")
+            #expect(model.selectedCommit?.hash == selected.hash)
+            #expect(model.commitSummary == "Draft")
+            model.selectedTab = .stats
+            await model.loadStats()
+            #expect(model.repoStats?.totalCommits == 2)
+        }
+    }
+
+    @Test func currentWorktreeCountsPartiallyStagedFileOnlyOnce() async throws {
+        try await withDemo { model, _ in
+            let path = model.repository.path
+            let file = URL(fileURLWithPath: path).appendingPathComponent("note.txt")
+            try Data("Stage\n".utf8).write(to: file)
+            try await GitRunner.shared.run(args: ["add", "--", "note.txt"], in: path)
+            try Data("More\n".utf8).write(to: file)
+            await model.loadInitialIfNeeded()
+            #expect(model.statusSummary.stagedCount == 1)
+            #expect(model.statusSummary.unstagedCount == 1)
+            #expect(model.currentWorktree?.dirtyCount == 1)
+            try Data("New\n".utf8).write(to: file.deletingLastPathComponent().appendingPathComponent("new.txt"))
+            await model.refreshStatusAndChanges()
+            #expect(model.currentWorktree?.dirtyCount == 2)
+            #expect(model.addedChangesCount == 1)
+            #expect(model.modifiedChangesCount == 1)
+        }
+    }
+
+    @Test func filteringTreeUsesOriginalGitPaths() {
+        let raw = "? docs/New Folder/\0? other/\0" + "1 .M N... 100644 100644 100644 abc abc  report.txt\0"
+        let changes = GitService.parsePorcelainV2Status(raw).changes
+        #expect(changes.map(\.path) == ["docs/New Folder/", "other/", " report.txt"])
+        let rows = FlatFileTreeRow.flatten(changes: changes, staged: false)
+        let filter = WorkspaceFileFilter("new folder", changes: changes)
+        let filtered = filter.rows(rows)
+        #expect(filtered.compactMap(\.change) == filter.files(changes))
+        #expect(filtered.first?.descendantFilePaths == ["docs/New Folder/"])
+    }
+
+    @Test func filteringCollapsedTreesPreservesFullHistoryAndManualSelection() async throws {
+        try await withDemo { model, store in
+            let repo = URL(fileURLWithPath: model.repository.path)
+            let folder = repo.appendingPathComponent("src")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for name in ["A 10.txt", "A 2.txt", "Other.txt"] {
+                try Data("Demo".utf8).write(to: folder.appendingPathComponent(name))
+            }
+            try await GitRunner.shared.run(args: ["add", "--", "src"], in: repo.path)
+            store.settings.useChangesTreeView = true
+            await model.loadInitialIfNeeded()
+            let all = try #require(model.changeListSections.first)
+            let key = try #require(all.treeRows.first?.collapseKey)
+            model.toggleTreeDirectoryCollapsed(key)
+            model.toggleFilesCommitSelection(["src/A 2.txt"])
+            let selected = model.selectedCommitPaths
+            model.commitSummary = "Draft"
+            model.fileFilterText = " a "
+            let filtered = try #require(model.changeListSections.first)
+            #expect(filtered.treeRows.count == 1)
+            #expect(filtered.treeRows.first?.descendantFilePaths == ["src/A 2.txt", "src/A 10.txt"])
+            #expect(filtered.allTreeRows.first?.descendantFilePaths.count == 3)
+            #expect(model.stagedTreeRows.filter { !$0.isDirectory }.count == 2)
+            #expect(model.allStagedTreeRows.filter { !$0.isDirectory }.count == 3)
+            #expect(model.selectedCommitPaths == selected)
+            model.fileFilterText = "none"
+            #expect(model.changeListSections.first?.treeRows.isEmpty == true)
+            model.fileFilterText = ""
+            model.toggleTreeDirectoryCollapsed(key)
+            #expect(model.changeListSections.first?.treeRows == all.treeRows)
+            #expect(model.selectedCommitPaths == selected)
+            #expect(model.commitSummary == "Draft")
+        }
+    }
+
+    @Test func staleStatusDoesNotOverwriteNewerResultsOrRestoreRemovedRepositories() async throws {
+        try await withDemo { model, store in
+            let repo = model.repository
+            store.repositories = [repo]
+            let older = ContinuousClock.now
+            let latest = RepositoryStatusSummary(currentBranch: "demo", aheadCount: 1)
+            store.applyStatus(latest, for: repo, readAt: older + .seconds(1))
+            store.applyStatus(.missing, for: repo, readAt: older)
+            #expect(store.statusSummaries[repo.id] == latest)
+            store.repositories = []
+            store.statusSummaries = [:]
+            store.applyStatus(latest, for: repo, readAt: older + .seconds(2))
+            #expect(store.statusSummaries.isEmpty)
+        }
+    }
+
+    @Test func dashboardTotalsIgnoreSearchAndExcludeLinkedWorktrees() {
+        let repo = SavedRepository(name: "Demo", path: "/demo/one")
+        let child = SavedRepository(name: "Child", path: "/demo/child", parentRepositoryId: repo.id)
+        let missing = SavedRepository(name: "Gone", path: "/demo/gone")
+        let summary = RepositoryStatusSummary(currentBranch: "demo", stagedCount: 1, aheadCount: 2)
+        let overview = RepositoryOverview(repositories: [repo, child, missing],
+                                          summaries: [child.id: summary, repo.id: summary, missing.id: .missing],
+                                          filter: .dirty, search: " OnE ")
+        #expect(overview.visible == [repo])
+        #expect(overview.total == 2)
+        #expect(overview.dirty == 1)
+        #expect(overview.unpushed == 1)
+        #expect(overview.missing == 1)
+    }
+
     @Test func sameFileRefreshKeepsPreviewUntilNewContentsArrive() async throws {
         try await withDemo { model, _ in
             let note = URL(fileURLWithPath: model.repository.path).appendingPathComponent("note.txt")

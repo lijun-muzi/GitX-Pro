@@ -41,6 +41,41 @@ private struct WorkspaceActivation<Sheets: View>: View {
     }
 }
 
+// Read each region's observable properties inside its own SwiftUI body.
+// A tab change shouldn't rebuild the toolbar and the entire branch menu.
+private struct WorkspaceRegion<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}
+
+// Mount pages lazily, once per visit to this repository. Parking a
+// repository releases every secondary pane, including charts and diffs.
+// The bookkeeping itself must not request another layout pass.
+final class WorkspacePaneHistory {
+    private var visited: Set<WorkspaceTab> = []
+
+    func mounted(_ selected: WorkspaceTab, active: Bool) -> Set<WorkspaceTab> {
+        active ? visited.union([selected]) : [selected]
+    }
+
+    func record(_ selected: WorkspaceTab, active: Bool) {
+        visited = mounted(selected, active: active)
+    }
+}
+
+private extension View {
+    func workspacePane(visible: Bool) -> some View {
+        self.transformEnvironment(\.workspaceIsActive) { $0 = $0 && visible }
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+            .opacity(visible ? 1 : 0)
+            .animation(nil, value: visible)
+            .zIndex(visible ? 1 : 0)
+            .transition(.identity)
+    }
+}
+
 struct RepositoryWorkspaceView: View, Equatable {
     let model: RepositoryWorkspaceModel
 
@@ -50,6 +85,8 @@ struct RepositoryWorkspaceView: View, Equatable {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
+    @Environment(\.workspaceIsActive) private var active
+    @State private var visits = WorkspacePaneHistory()
     @State private var showGitFlow = false
     @AppStorage("workspace.refDrawerWidth") private var preferredDrawerWidth = 0.0
     @State private var drawerTranslation: CGFloat = 0
@@ -69,8 +106,10 @@ struct RepositoryWorkspaceView: View, Equatable {
                     .padding(.top, 12)
                     .padding(.bottom, 10)
 
-                workspaceBody(workspaceWidth: workspaceWidth)
-                    .padding(.top, 10)
+                WorkspaceRegion {
+                    workspaceBody(workspaceWidth: workspaceWidth)
+                }
+                .padding(.top, 10)
             }
             .frame(width: workspaceWidth, height: max(1, workspaceGeo.size.height), alignment: .topLeading)
         }
@@ -175,43 +214,58 @@ struct RepositoryWorkspaceView: View, Equatable {
                 .glassCard(padding: 32)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Group {
-                    switch model.selectedTab {
-                    case .changes, .history:
-                        HStack(spacing: 0) {
-                            if store.showRepoRefDrawer {
-                                resizableDrawer(workspaceWidth: workspaceWidth)
-                                    .padding(.leading, WorkspaceLayoutMetrics.refDrawerLeadingPadding)
-                                    .padding(.bottom, 14)
-                                    .transition(.move(edge: .leading).combined(with: .opacity))
-                            }
-                            Group {
-                                if model.selectedTab == .changes {
-                                    ChangesView(model: model)
-                                } else {
-                                    HistoryView(model: model)
-                                }
-                            }
-                            .frame(minWidth: 0, maxWidth: .infinity)
+                workspacePanes(workspaceWidth: workspaceWidth)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func workspacePanes(workspaceWidth: CGFloat) -> some View {
+        let selected = model.selectedTab
+        let mounted = visits.mounted(selected, active: active)
+        let showsDrawerPane = selected == .changes || selected == .history
+        return ZStack {
+            if mounted.contains(.changes) || mounted.contains(.history) {
+                HStack(spacing: 0) {
+                    if store.showRepoRefDrawer {
+                        resizableDrawer(workspaceWidth: workspaceWidth)
+                            .padding(.leading, WorkspaceLayoutMetrics.refDrawerLeadingPadding)
+                            .padding(.bottom, 14)
+                            .transition(.move(edge: .leading).combined(with: .opacity))
+                    }
+                    ZStack {
+                        if mounted.contains(.changes) {
+                            ChangesView(model: model)
+                                .workspacePane(visible: selected == .changes)
                         }
-                    case .branches:
-                        BranchesStashesView(model: model)
-                    case .stats:
-                        StatsDashboardView(
-                            mode: .singleRepo(repository),
-                            externalStats: model.repoStats,
-                            externalLoading: model.isLoadingStats,
-                            onRefresh: { await model.loadStats(force: true) }
-                        )
-                        .task {
-                            if model.repoStats == nil {
-                                await model.loadStats()
-                            }
+                        if mounted.contains(.history) {
+                            HistoryView(model: model)
+                                .workspacePane(visible: selected == .history)
                         }
                     }
+                    .frame(minWidth: 0, maxWidth: .infinity)
                 }
-                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .workspacePane(visible: showsDrawerPane)
             }
+            if mounted.contains(.branches) {
+                BranchesStashesView(model: model)
+                    .workspacePane(visible: selected == .branches)
+            }
+            if mounted.contains(.stats) {
+                StatsDashboardView(
+                    mode: .singleRepo(repository),
+                    externalStats: model.repoStats,
+                    externalLoading: model.isLoadingStats,
+                    onRefresh: { await model.loadStats(force: true) }
+                )
+                .task(id: selected == .stats ? model.statsRevision : nil) {
+                    if selected == .stats { await model.loadStats() }
+                }
+                .workspacePane(visible: selected == .stats)
+            }
+        }
+        .onChange(of: mounted, initial: true) { _, _ in
+            visits.record(selected, active: active)
         }
     }
 
@@ -241,7 +295,6 @@ struct RepositoryWorkspaceView: View, Equatable {
     }
 
     private func workspaceHeader(density: WorkspaceHeaderDensity) -> some View {
-        @Bindable var model = model
         let isCompact = density != .regular
         let iconOnlySecondaryActions = density == .minimal
 
@@ -386,72 +439,80 @@ struct RepositoryWorkspaceView: View, Equatable {
             .fixedSize(horizontal: false, vertical: true)
             .zIndex(1)
 
-            // Row 2: Segmented Tabs + Ref Drawer Toggle + Live Status Summary Capsule
-            HStack(spacing: isCompact ? 7 : 10) {
-                GlassPillSegmentedControl(
-                    options: WorkspaceTab.allCases,
-                    selection: $model.selectedTab,
-                    label: { tab in
-                        if tab == .changes && model.statusSummary.totalDirtyCount > 0 {
-                            return "\(tab.title(in: lang)) (\(model.statusSummary.totalDirtyCount))"
+            WorkspaceRegion {
+                workspaceTabBar(density: density)
+            }
+        }
+    }
+
+    private func workspaceTabBar(density: WorkspaceHeaderDensity) -> some View {
+        @Bindable var model = model
+        let isCompact = density != .regular
+        let iconOnlySecondaryActions = density == .minimal
+        return HStack(spacing: isCompact ? 7 : 10) {
+            GlassPillSegmentedControl(
+                options: WorkspaceTab.allCases,
+                selection: $model.selectedTab,
+                label: { tab in
+                    if tab == .changes && model.statusSummary.totalDirtyCount > 0 {
+                        return "\(tab.title(in: lang)) (\(model.statusSummary.totalDirtyCount))"
+                    }
+                    return tab.title(in: lang)
+                },
+                compact: isCompact
+            )
+
+            if model.selectedTab == .changes || model.selectedTab == .history {
+                GlassFilterTogglePill(
+                    title: lang.t("分支栏", "Refs"),
+                    icon: "sidebar.squares.leading",
+                    isOn: Binding(
+                        get: { store.showRepoRefDrawer },
+                        set: { newVal in
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                store.showRepoRefDrawer = newVal
+                            }
                         }
-                        return tab.title(in: lang)
-                    },
+                    ),
                     compact: isCompact
                 )
+                .help(lang.t("显示/隐藏分支与贮藏侧栏 (⌥⌘B)", "Show/Hide Branches & Stashes Drawer (⌥⌘B)"))
+            }
 
-                if model.selectedTab == .changes || model.selectedTab == .history {
-                    GlassFilterTogglePill(
-                        title: lang.t("分支栏", "Refs"),
-                        icon: "sidebar.squares.leading",
-                        isOn: Binding(
-                            get: { store.showRepoRefDrawer },
-                            set: { newVal in
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-                                    store.showRepoRefDrawer = newVal
-                                }
-                            }
-                        ),
-                        compact: isCompact
-                    )
-                    .help(lang.t("显示/隐藏分支与贮藏侧栏 (⌥⌘B)", "Show/Hide Branches & Stashes Drawer (⌥⌘B)"))
+            Spacer(minLength: 4)
+
+            if model.isBusy {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(model.busyMessage)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-
-                Spacer(minLength: 4)
-
-                if model.isBusy {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text(model.busyMessage)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(GitXTheme.subtleFill(scheme: scheme), in: Capsule())
+            } else {
+                HStack(spacing: 6) {
+                    if model.statusSummary.aheadCount > 0 {
+                        StatusBadgePill(text: lang.t("待推送 \(model.statusSummary.aheadCount)", "Ahead \(model.statusSummary.aheadCount)"), icon: "arrow.up", tint: Color(hex: 0x3B82F6))
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(GitXTheme.subtleFill(scheme: scheme), in: Capsule())
-                } else {
-                    HStack(spacing: 6) {
-                        if model.statusSummary.aheadCount > 0 {
-                            StatusBadgePill(text: lang.t("待推送 \(model.statusSummary.aheadCount)", "Ahead \(model.statusSummary.aheadCount)"), icon: "arrow.up", tint: Color(hex: 0x3B82F6))
-                        }
-                        if model.statusSummary.behindCount > 0 {
-                            StatusBadgePill(text: lang.t("待拉取 \(model.statusSummary.behindCount)", "Behind \(model.statusSummary.behindCount)"), icon: "arrow.down", tint: Color(hex: 0x8B5CF6))
-                        }
-                        if model.statusSummary.conflictedCount > 0 {
-                            StatusBadgePill(text: lang.t("冲突 \(model.statusSummary.conflictedCount)", "\(model.statusSummary.conflictedCount) conflicts"), icon: "exclamationmark.triangle.fill", tint: Color(hex: 0xEF4444), filled: true)
-                        } else if model.statusSummary.totalDirtyCount > 0 {
-                            StatusBadgePill(
-                                text: iconOnlySecondaryActions
-                                    ? lang.t("\(model.statusSummary.totalDirtyCount) 处改动", "\(model.statusSummary.totalDirtyCount) changes")
-                                    : lang.t("\(model.statusSummary.totalDirtyCount) 处未提交改动", "\(model.statusSummary.totalDirtyCount) uncommitted changes"),
-                                icon: "circle.fill",
-                                tint: Color(hex: 0xF06A4E)
-                            )
-                        } else {
-                            StatusBadgePill(text: lang.t("工作区干净", "Clean"), icon: "checkmark.circle.fill",
-                                            tint: Color(hex: scheme == .dark ? 0x66E8BB : 0x076348))
-                        }
+                    if model.statusSummary.behindCount > 0 {
+                        StatusBadgePill(text: lang.t("待拉取 \(model.statusSummary.behindCount)", "Behind \(model.statusSummary.behindCount)"), icon: "arrow.down", tint: Color(hex: 0x8B5CF6))
+                    }
+                    if model.statusSummary.conflictedCount > 0 {
+                        StatusBadgePill(text: lang.t("冲突 \(model.statusSummary.conflictedCount)", "\(model.statusSummary.conflictedCount) conflicts"), icon: "exclamationmark.triangle.fill", tint: Color(hex: 0xEF4444), filled: true)
+                    } else if model.statusSummary.totalDirtyCount > 0 {
+                        StatusBadgePill(
+                            text: iconOnlySecondaryActions
+                                ? lang.t("\(model.statusSummary.totalDirtyCount) 处改动", "\(model.statusSummary.totalDirtyCount) changes")
+                                : lang.t("\(model.statusSummary.totalDirtyCount) 处未提交改动", "\(model.statusSummary.totalDirtyCount) uncommitted changes"),
+                            icon: "circle.fill",
+                            tint: Color(hex: 0xF06A4E)
+                        )
+                    } else {
+                        StatusBadgePill(text: lang.t("工作区干净", "Clean"), icon: "checkmark.circle.fill",
+                                        tint: Color(hex: scheme == .dark ? 0x66E8BB : 0x076348))
                     }
                 }
             }

@@ -14,7 +14,8 @@ enum GitService {
 
     static func parsePorcelainV2Status(_ raw: String) -> ParsedPorcelainStatus {
         var result = ParsedPorcelainStatus()
-        let records = raw.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
+        let records = raw.split(separator: "\0", omittingEmptySubsequences: true)
+        result.changes.reserveCapacity(records.count)
         var i = 0
 
         while i < records.count {
@@ -41,13 +42,13 @@ enum GitService {
                 }
             } else if record.hasPrefix("1 ") {
                 // Ordinary changed entry: 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
-                let parts = record.split(separator: " ", maxSplits: 8).map(String.init)
+                let parts = record.split(separator: " ", maxSplits: 8, omittingEmptySubsequences: false)
                 if parts.count == 9 {
                     let xy = Array(parts[1])
                     let indexKind = xy.count > 0 ? GitChangeKind.fromCode(xy[0]) : nil
                     let workKind = xy.count > 1 ? GitChangeKind.fromCode(xy[1]) : nil
                     result.changes.append(GitFileChange(
-                        path: parts[8],
+                        path: String(parts[8]),
                         oldPath: nil,
                         indexKind: indexKind,
                         workTreeKind: workKind,
@@ -59,15 +60,15 @@ enum GitService {
                 }
             } else if record.hasPrefix("2 ") {
                 // Renamed/copied entry: 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\0<origPath>
-                let parts = record.split(separator: " ", maxSplits: 9).map(String.init)
+                let parts = record.split(separator: " ", maxSplits: 9, omittingEmptySubsequences: false)
                 if parts.count == 10 {
                     let xy = Array(parts[1])
                     let indexKind = xy.count > 0 ? GitChangeKind.fromCode(xy[0]) : nil
                     let workKind = xy.count > 1 ? GitChangeKind.fromCode(xy[1]) : nil
-                    let origPath = (i + 1 < records.count) ? records[i + 1] : nil
+                    let origPath = (i + 1 < records.count) ? String(records[i + 1]) : nil
                     if origPath != nil { i += 1 }
                     result.changes.append(GitFileChange(
-                        path: parts[9],
+                        path: String(parts[9]),
                         oldPath: origPath,
                         indexKind: indexKind,
                         workTreeKind: workKind,
@@ -79,10 +80,10 @@ enum GitService {
                 }
             } else if record.hasPrefix("u ") {
                 // Unmerged entry: u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
-                let parts = record.split(separator: " ", maxSplits: 10).map(String.init)
+                let parts = record.split(separator: " ", maxSplits: 10, omittingEmptySubsequences: false)
                 if parts.count == 11 {
                     result.changes.append(GitFileChange(
-                        path: parts[10],
+                        path: String(parts[10]),
                         oldPath: nil,
                         indexKind: .unmerged,
                         workTreeKind: .unmerged,
@@ -90,7 +91,7 @@ enum GitService {
                         isUnstaged: true,
                         isUntracked: false,
                         isConflicted: true,
-                        conflictCode: parts[1]
+                        conflictCode: String(parts[1])
                     ))
                 }
             } else if record.hasPrefix("? ") {
@@ -218,6 +219,7 @@ enum GitService {
         return "\(currentBranch)\n\(result.stdout)"
     }
 
+    // Background reads must not rewrite the index and trigger our own file watcher.
     /// Runs a single `git status --porcelain=v2 --branch -z` together with `log -1` and `remote get-url origin`.
     static func workspaceSnapshot(at path: String) async -> (summary: RepositoryStatusSummary, changes: [GitFileChange]) {
         guard isGitRepository(at: path) else {
@@ -227,7 +229,8 @@ enum GitService {
             async let statusResult = GitRunner.shared.run(
                 args: ["status", "--porcelain=v2", "--branch", "-z"],
                 in: path,
-                allowFailure: true
+                allowFailure: true,
+                extraEnvironment: ["GIT_OPTIONAL_LOCKS": "0"]
             )
             async let lastCommitResult = GitRunner.shared.run(
                 args: ["log", "-1", "--format=%H%x1f%ct%x1f%s"],
@@ -1438,7 +1441,8 @@ enum GitService {
         guard let result = try? await GitRunner.shared.run(
             args: ["status", "--porcelain=v2", "--branch", "-z"],
             in: path,
-            allowFailure: true
+            allowFailure: true,
+            extraEnvironment: ["GIT_OPTIONAL_LOCKS": "0"]
         ), result.succeeded else {
             return nil
         }

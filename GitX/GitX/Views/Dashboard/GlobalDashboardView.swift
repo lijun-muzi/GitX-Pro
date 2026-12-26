@@ -15,25 +15,26 @@ struct GlobalDashboardView: View {
     }
 
     var body: some View {
+        let overview = store.overview
         SlimScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 14) {
-                    overviewHeader
+                    overviewHeader(missing: overview.missing)
                     DashboardMetrics(compact: compact) {
                         HeroKPITile(
                             title: lang.t("全部仓库", "All Repositories"),
-                            value: "\(store.topLevelRepositories.count)",
-                            subtitle: store.missingCount > 0 ? lang.t("\(store.missingCount) 个失效", "\(store.missingCount) missing") : lang.t("全部正常", "All healthy")
+                            value: "\(overview.total)",
+                            subtitle: overview.missing > 0 ? lang.t("\(overview.missing) 个失效", "\(overview.missing) missing") : lang.t("全部正常", "All healthy")
                         )
                         HeroKPITile(
                             title: lang.t("有未提交改动", "Uncommitted Changes"),
-                            value: "\(store.dirtyCount)",
-                            subtitle: store.dirtyCount > 0 ? lang.t("待整理提交", "Pending commit") : lang.t("工作区干净", "Clean working tree")
+                            value: "\(overview.dirty)",
+                            subtitle: overview.dirty > 0 ? lang.t("待整理提交", "Pending commit") : lang.t("工作区干净", "Clean working tree")
                         )
                         HeroKPITile(
                             title: lang.t("待推送提交", "Unpushed Commits"),
-                            value: "\(store.unpushedCount)",
-                            subtitle: store.unpushedCount > 0 ? lang.t("领先远端", "Ahead of remote") : lang.t("已同步", "Synced")
+                            value: "\(overview.unpushed)",
+                            subtitle: overview.unpushed > 0 ? lang.t("领先远端", "Ahead of remote") : lang.t("已同步", "Synced")
                         )
                         HeroKPITile(
                             title: lang.t("今日提交", "Commits Today"),
@@ -98,12 +99,12 @@ struct GlobalDashboardView: View {
                 }
                 .glassCard(padding: compact ? 12 : 16)
 
-                repositoryControls
+                repositoryControls(overview)
 
                 // Repository Cards or Compact List
-                if store.topLevelRepositories.isEmpty {
+                if overview.total == 0 {
                     emptyOnboardingCard
-                } else if store.filteredRepositories.isEmpty {
+                } else if overview.visible.isEmpty {
                     Text(lang.t("当前筛选条件下没有匹配的仓库", "No repositories match the current filter"))
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
@@ -111,14 +112,14 @@ struct GlobalDashboardView: View {
                         .glassCard()
                 } else if store.settings.showCompactDashboard {
                     LazyVStack(spacing: 1) {
-                        ForEach(store.filteredRepositories) { repo in
+                        ForEach(overview.visible) { repo in
                             compactRepoRow(repo)
                         }
                     }
                     .glassCard(padding: 5)
                 } else {
                     LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(store.filteredRepositories) { repo in
+                        ForEach(overview.visible) { repo in
                             DashboardRepoCardView(repo: repo, summary: store.statusSummaries[repo.id])
                         }
                     }
@@ -131,7 +132,7 @@ struct GlobalDashboardView: View {
         .onGeometryChange(for: Bool.self) { $0.size.width < 800 } action: { compact = $0 }
     }
 
-    private var overviewHeader: some View {
+    private func overviewHeader(missing: Int) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(lang.t("全局总览", "Overview"))
@@ -164,12 +165,12 @@ struct GlobalDashboardView: View {
                         Label(lang.t("导入 Sourcetree", "Import Sourcetree"), systemImage: "square.and.arrow.down.on.square")
                     }
                 }
-                if store.missingCount > 0 {
+                if missing > 0 {
                     Divider()
                     Button(role: .destructive) {
                         store.cleanupMissingRepositories()
                     } label: {
-                        Label(lang.t("清理失效 (\(store.missingCount))", "Clean Missing (\(store.missingCount))"), systemImage: "trash")
+                        Label(lang.t("清理失效 (\(missing))", "Clean Missing (\(missing))"), systemImage: "trash")
                     }
                 }
             } label: {
@@ -187,7 +188,7 @@ struct GlobalDashboardView: View {
         }
     }
 
-    private var repositoryControls: some View {
+    private func repositoryControls(_ overview: RepositoryOverview) -> some View {
         @Bindable var bindableStore = store
         let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                              : AnyLayout(HStackLayout(spacing: 12))
@@ -195,7 +196,7 @@ struct GlobalDashboardView: View {
             GlassPillSegmentedControl(
                 options: RepoFilter.allCases,
                 selection: $bindableStore.activeFilter,
-                label: { "\($0.title(in: lang)) (\(store.count(for: $0)))" }
+                label: { "\($0.title(in: lang)) (\(overview.count(for: $0)))" }
             )
 
             if !compact { Spacer() }

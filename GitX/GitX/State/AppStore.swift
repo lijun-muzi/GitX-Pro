@@ -59,8 +59,12 @@ final class AppStore {
     private var isBootstrappingStore: Bool = true
 
     var globalStats: StatsSnapshot?
-    var isLoadingGlobalStats: Bool = false
+    var isLoadingGlobalStats: Bool { globalStatsRequest != nil }
+    private var globalStatsRequest: Task<Void, Never>?
+    @ObservationIgnored private var globalStatsRefreshPending = false
+    @ObservationIgnored private var globalStatsSources: [SavedRepository] = []
     private(set) var isManuallyRefreshingStatuses = false
+    @ObservationIgnored private var statusReadTimes: [UUID: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var statusRefresh: (snapshot: [SavedRepository], task: Task<Void, Never>)?
     var isBatchFetching: Bool = false
     var batchProgressText: String = ""
@@ -735,38 +739,15 @@ final class AppStore {
         return repositories.first { $0.id == id }
     }
 
-    var dirtyCount: Int {
-        topLevelRepositories.filter { (statusSummaries[$0.id]?.totalDirtyCount ?? 0) > 0 && statusSummaries[$0.id]?.isMissing != true }.count
+    var overview: RepositoryOverview {
+        RepositoryOverview(repositories: repositories, summaries: statusSummaries,
+                           filter: activeFilter, search: searchText)
     }
 
-    var unpushedCount: Int {
-        topLevelRepositories.filter { (statusSummaries[$0.id]?.hasUnpushed ?? false) && statusSummaries[$0.id]?.isMissing != true }.count
-    }
-
-    var missingCount: Int {
-        topLevelRepositories.filter { statusSummaries[$0.id]?.isMissing == true }.count
-    }
-
-    var filteredRepositories: [SavedRepository] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return topLevelRepositories.filter { repo in
-            let summary = statusSummaries[repo.id]
-            let matchesFilter: Bool
-            switch activeFilter {
-            case .all:
-                matchesFilter = true
-            case .dirty:
-                matchesFilter = (summary?.totalDirtyCount ?? 0) > 0 && summary?.isMissing != true
-            case .unpushed:
-                matchesFilter = (summary?.hasUnpushed ?? false) && summary?.isMissing != true
-            case .missing:
-                matchesFilter = summary?.isMissing == true
-            }
-            guard matchesFilter else { return false }
-            if query.isEmpty { return true }
-            return repo.name.lowercased().contains(query) || repo.path.lowercased().contains(query)
-        }
-    }
+    var dirtyCount: Int { overview.dirty }
+    var unpushedCount: Int { overview.unpushed }
+    var missingCount: Int { overview.missing }
+    var filteredRepositories: [SavedRepository] { overview.visible }
 
     func repositories(in groupId: UUID?) -> [SavedRepository] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -777,14 +758,7 @@ final class AppStore {
         }
     }
 
-    func count(for filter: RepoFilter) -> Int {
-        switch filter {
-        case .all: return topLevelRepositories.count
-        case .dirty: return dirtyCount
-        case .unpushed: return unpushedCount
-        case .missing: return missingCount
-        }
-    }
+    func count(for filter: RepoFilter) -> Int { overview.count(for: filter) }
 
     // MARK: - Persistence
 
@@ -902,56 +876,93 @@ final class AppStore {
     }
 
     private func scanStatuses(in snapshot: [SavedRepository]) async {
-        guard !snapshot.isEmpty else {
-            statusSummaries = [:]
-            return
-        }
-
         let maxConcurrency = 6
-        var updated: [UUID: RepositoryStatusSummary] = [:]
-
-        await withTaskGroup(of: (UUID, RepositoryStatusSummary).self) { group in
+        // Show results while slower repositories are still scanning. Limit the
+        // number of sidebar invalidations, including on very large catalogs.
+        let batchSize = max(6, (snapshot.count + 3) / 4)
+        var batch: [(SavedRepository, RepositoryStatusSummary, ContinuousClock.Instant)] = []
+        await withTaskGroup(of: (SavedRepository, RepositoryStatusSummary, ContinuousClock.Instant).self) { group in
             var iterator = snapshot.makeIterator()
-            var running = 0
-
             func enqueueNext() {
-                if !group.isCancelled, let repo = iterator.next() {
-                    running += 1
-                    group.addTask {
-                        let summary = await GitService.statusSummary(at: repo.path)
-                        return (repo.id, summary)
-                    }
+                guard !group.isCancelled, let repo = iterator.next() else { return }
+                group.addTask {
+                    let readAt = ContinuousClock.now
+                    return (repo, await GitService.statusSummary(at: repo.path), readAt)
                 }
             }
-
-            while running < maxConcurrency {
-                let before = running
+            for _ in 0..<min(maxConcurrency, snapshot.count) { enqueueNext() }
+            for await result in group {
+                guard !Task.isCancelled else { return }
                 enqueueNext()
-                if running == before { break }
-            }
-
-            while let (id, summary) = await group.next() {
-                running -= 1
-                updated[id] = summary
-                enqueueNext()
+                batch.append(result)
+                if batch.count >= batchSize {
+                    applyStatusBatch(batch)
+                    batch.removeAll(keepingCapacity: true)
+                }
             }
         }
+        guard !Task.isCancelled else { return }
+        if !batch.isEmpty || snapshot.isEmpty { applyStatusBatch(batch) }
+    }
 
-        if !Task.isCancelled { statusSummaries = updated }
+    private func applyStatusBatch(_ results: [(SavedRepository, RepositoryStatusSummary, ContinuousClock.Instant)]) {
+        let paths = Dictionary(repositories.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
+        var updated = statusSummaries.filter { paths[$0.key] != nil }
+        statusReadTimes = statusReadTimes.filter { paths[$0.key] != nil }
+        for (repo, summary, readAt) in results where paths[repo.id] == repo.path {
+            if let latest = statusReadTimes[repo.id], latest >= readAt { continue }
+            statusReadTimes[repo.id] = readAt
+            updated[repo.id] = summary
+        }
+        if statusSummaries != updated { statusSummaries = updated }
+    }
+
+    func applyStatus(_ summary: RepositoryStatusSummary, for repo: SavedRepository, readAt: ContinuousClock.Instant) {
+        guard repositories.contains(where: { $0.id == repo.id && $0.path == repo.path }) else { return }
+        if let latest = statusReadTimes[repo.id], latest >= readAt { return }
+        statusReadTimes[repo.id] = readAt
+        if statusSummaries[repo.id] != summary { statusSummaries[repo.id] = summary }
     }
 
     func refreshStatus(for repoId: UUID) async {
         guard let repo = repositories.first(where: { $0.id == repoId }) else { return }
+        let readAt = ContinuousClock.now
         let summary = await GitService.statusSummary(at: repo.path)
-        statusSummaries[repoId] = summary
+        guard !Task.isCancelled else { return }
+        applyStatus(summary, for: repo, readAt: readAt)
     }
 
     func loadGlobalStats(force: Bool = false) async {
-        if isLoadingGlobalStats { return }
-        if !force && globalStats != nil { return }
-        isLoadingGlobalStats = true
-        defer { isLoadingGlobalStats = false }
-        globalStats = await StatsService.loadGlobalStats(for: topLevelRepositories)
+        guard !Task.isCancelled else { return }
+        if let running = globalStatsRequest {
+            // A commit or import can arrive after its repository was scanned.
+            if force { globalStatsRefreshPending = true }
+            return await running.value
+        }
+        if !force, globalStats != nil, matchesStatsSources(globalStatsSources) { return }
+
+        // The store owns the scan so closing one view cannot cancel other windows' work.
+        let request = Task(priority: .utility) {
+            defer { globalStatsRequest = nil }
+            while !Task.isCancelled {
+                globalStatsRefreshPending = false
+                let sources = topLevelRepositories
+                let stats = await StatsService.loadGlobalStats(for: sources)
+                guard !Task.isCancelled else { return }
+                guard !globalStatsRefreshPending, matchesStatsSources(sources) else { continue }
+                globalStatsSources = sources
+                globalStats = stats
+                return
+            }
+        }
+        globalStatsRequest = request
+        await request.value
+    }
+
+    private func matchesStatsSources(_ sources: [SavedRepository]) -> Bool {
+        repositories.lazy.filter { !$0.isLinkedWorktree }.elementsEqual(sources) {
+            ($0.id, $0.path, $0.name, $0.accentIndex) == ($1.id, $1.path, $1.name, $1.accentIndex)
+        }
     }
 
     // MARK: - Batch Operations

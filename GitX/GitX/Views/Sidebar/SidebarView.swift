@@ -2,6 +2,76 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Built once per sidebar update. Search and selection belong to this window.
+struct SidebarIndex {
+    struct Worktrees {
+        fileprivate var all: [SavedRepository] = []
+        fileprivate var matches: [SavedRepository] = []
+        fileprivate var hasSelection = false
+
+        var count: Int { all.count }
+        var visible: [SavedRepository] { matches.isEmpty ? all : matches }
+        var autoExpand: Bool { hasSelection || !matches.isEmpty }
+    }
+
+    private(set) var pinned: [SavedRepository] = []
+    private(set) var grouped: [UUID: [SavedRepository]] = [:]
+    private(set) var ungrouped: [SavedRepository] = []
+    private(set) var hasTopLevelRepositories = false
+    private(set) var dirtyCount = 0
+    private var children: [UUID: Worktrees] = [:]
+
+    init(
+        repositories: [SavedRepository],
+        summaries: [UUID: RepositoryStatusSummary],
+        search: String,
+        selection: NavigationDestination
+    ) {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        func matches(_ repo: SavedRepository) -> Bool {
+            repo.name.lowercased().contains(query) || repo.path.lowercased().contains(query)
+        }
+
+        // A matching child can follow its parent. Only searches need this first pass.
+        if !query.isEmpty {
+            for child in repositories {
+                guard let parent = child.parentRepositoryId else { continue }
+                if matches(child) || summaries[child.id]?.currentBranch.lowercased().contains(query) == true {
+                    children[parent, default: Worktrees()].matches.append(child)
+                }
+            }
+        }
+
+        for repo in repositories {
+            if let parent = repo.parentRepositoryId {
+                children[parent, default: Worktrees()].all.append(repo)
+                if selection == .repository(repo.id) {
+                    children[parent]?.hasSelection = true
+                }
+                continue
+            }
+
+            // The overview badge and empty state are independent of the search.
+            hasTopLevelRepositories = true
+            if let summary = summaries[repo.id], !summary.isMissing, summary.totalDirtyCount > 0 {
+                dirtyCount += 1
+            }
+            guard query.isEmpty || matches(repo) || children[repo.id]?.matches.isEmpty == false else { continue }
+            if repo.isPinned {
+                pinned.append(repo)
+            } else if let group = repo.groupId {
+                grouped[group, default: []].append(repo)
+            } else {
+                ungrouped.append(repo)
+            }
+        }
+    }
+
+    func worktrees(for parent: UUID) -> Worktrees {
+        children[parent] ?? Worktrees()
+    }
+}
+
 struct SidebarView: View {
     static let panelInset: CGFloat = 7
     let titlebarHeight: CGFloat
@@ -25,6 +95,12 @@ struct SidebarView: View {
     var body: some View {
         let inset = Self.panelInset
         let panel = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let index = SidebarIndex(
+            repositories: store.repositories,
+            summaries: store.statusSummaries,
+            search: sidebarSearch,
+            selection: session.selectedDestination
+        )
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text("GitX-Pro")
@@ -101,7 +177,7 @@ struct SidebarView: View {
                 quickNavCard(
                     title: lang.t("全局总览", "Overview"),
                     icon: "square.grid.2x2.fill",
-                    badge: store.dirtyCount > 0 ? "\(store.dirtyCount)" : nil,
+                    badge: index.dirtyCount > 0 ? "\(index.dirtyCount)" : nil,
                     isSelected: session.selectedDestination == .dashboard
                 ) {
                     session.selectedDestination = .dashboard
@@ -130,7 +206,7 @@ struct SidebarView: View {
             SlimScrollView {
                 LazyVStack(alignment: .leading, spacing: 3) {
                     // Pinned repositories
-                    let pinned = filteredRepos(store.topLevelRepositories.filter(\.isPinned))
+                    let pinned = index.pinned
                     if !pinned.isEmpty {
                         sectionHeader(lang.t("已置顶", "Pinned"), count: pinned.count, isDropTargeted: dropTargetPinned)
                             .onDrop(
@@ -143,14 +219,14 @@ struct SidebarView: View {
                             )
 
                         ForEach(pinned) { repo in
-                            repoRow(repo)
+                            repoRow(repo, worktrees: index.worktrees(for: repo.id))
                         }
                         Spacer().frame(height: 6)
                     }
 
                     // Grouped repositories (placed above ungrouped so folders are immediately visible)
                     ForEach(store.groups) { group in
-                        let groupRepos = filteredRepos(store.topLevelRepositories.filter { $0.groupId == group.id && !$0.isPinned })
+                        let groupRepos = index.grouped[group.id] ?? []
                         let isGroupTargeted = dropTargetGroupId == group.id
 
                         if !groupRepos.isEmpty || sidebarSearch.isEmpty {
@@ -262,7 +338,7 @@ struct SidebarView: View {
                                     )
                                 } else {
                                     ForEach(groupRepos) { repo in
-                                        repoRow(repo, indent: 12)
+                                        repoRow(repo, worktrees: index.worktrees(for: repo.id), indent: 12)
                                     }
                                 }
                             }
@@ -272,7 +348,7 @@ struct SidebarView: View {
                     }
 
                     // Ungrouped repositories (always show header when groups exist so users can drag out)
-                    let ungrouped = filteredRepos(store.topLevelRepositories.filter { $0.groupId == nil && !$0.isPinned })
+                    let ungrouped = index.ungrouped
                     if !ungrouped.isEmpty || !store.groups.isEmpty {
                         sectionHeader(
                             store.groups.isEmpty ? lang.t("本地仓库", "Repositories") : lang.t("未分组", "Ungrouped"),
@@ -289,11 +365,11 @@ struct SidebarView: View {
                         )
 
                         ForEach(ungrouped) { repo in
-                            repoRow(repo)
+                            repoRow(repo, worktrees: index.worktrees(for: repo.id))
                         }
                     }
 
-                    if store.topLevelRepositories.isEmpty {
+                    if !index.hasTopLevelRepositories {
                         VStack(spacing: 8) {
                             Image(systemName: "tray")
                                 .font(.system(size: 22))
@@ -361,22 +437,6 @@ struct SidebarView: View {
         )
     }
 
-    private func filteredRepos(_ list: [SavedRepository]) -> [SavedRepository] {
-        let q = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return list }
-        return list.filter { repo in
-            if repo.name.lowercased().contains(q) || repo.path.lowercased().contains(q) {
-                return true
-            }
-            return store.childWorktrees(for: repo.id).contains { child in
-                let branch = store.statusSummaries[child.id]?.currentBranch.lowercased() ?? ""
-                return child.name.lowercased().contains(q)
-                    || child.path.lowercased().contains(q)
-                    || branch.contains(q)
-            }
-        }
-    }
-
     private func quickNavCard(
         title: String,
         icon: String,
@@ -434,26 +494,12 @@ struct SidebarView: View {
         .contentShape(Rectangle())
     }
 
-    private func repoRow(_ repo: SavedRepository, indent: CGFloat = 0) -> some View {
+    private func repoRow(_ repo: SavedRepository, worktrees: SidebarIndex.Worktrees, indent: CGFloat = 0) -> some View {
         let isSelected = session.selectedDestination == .repository(repo.id)
         let summary = store.statusSummaries[repo.id]
         let isInsertTarget = dropTargetRepoId == repo.id
         let accent = GlassPalette(scheme: scheme).accent
-        let children = store.childWorktrees(for: repo.id)
-        let query = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let searchMatchedChildren: [SavedRepository] = query.isEmpty ? children : children.filter { child in
-            let branch = store.statusSummaries[child.id]?.currentBranch.lowercased() ?? ""
-            return child.name.lowercased().contains(query)
-                || child.path.lowercased().contains(query)
-                || branch.contains(query)
-        }
-        let hasSelectedChild = children.contains { session.selectedDestination == .repository($0.id) }
-        let isExpanded = !children.isEmpty && (
-            expandedWorktreeParentIds.contains(repo.id)
-                || hasSelectedChild
-                || (!query.isEmpty && !searchMatchedChildren.isEmpty)
-        )
-        let visibleChildren = (!query.isEmpty && !searchMatchedChildren.isEmpty) ? searchMatchedChildren : children
+        let isExpanded = worktrees.count > 0 && (expandedWorktreeParentIds.contains(repo.id) || worktrees.autoExpand)
 
         return VStack(alignment: .leading, spacing: 2) {
             SidebarHoverableRow(isSelected: isSelected) {
@@ -478,7 +524,7 @@ struct SidebarView: View {
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(Color(hex: 0xF59E0B))
                             }
-                            if !children.isEmpty {
+                            if worktrees.count > 0 {
                                 Button {
                                     withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
                                         if expandedWorktreeParentIds.contains(repo.id) {
@@ -493,7 +539,7 @@ struct SidebarView: View {
                                             .font(.system(size: 7.5, weight: .bold))
                                         Image(systemName: "rectangle.stack")
                                             .font(.system(size: 8.5, weight: .semibold))
-                                        Text("\(children.count)")
+                                        Text("\(worktrees.count)")
                                             .font(.system(size: 9, weight: .bold, design: .rounded))
                                     }
                                     .foregroundStyle(Color(hex: 0x0EA5E9))
@@ -624,7 +670,7 @@ struct SidebarView: View {
             }
 
             if isExpanded {
-                ForEach(visibleChildren) { child in
+                ForEach(worktrees.visible) { child in
                     worktreeChildRow(child, parent: repo, indent: indent + 16)
                 }
             }

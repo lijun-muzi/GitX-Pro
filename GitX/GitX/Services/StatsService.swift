@@ -44,14 +44,13 @@ enum StatsService {
         var lastMonthLabel: String?
         var activeDays = 0
         var totalCommits = 0
+        var todayCommits = 0
         var weekCommits = 0
+        var currentStreak = 0
+        var longestStreak = 0
         var repoTotals: [String: Int] = [:]
 
-        // Build lookup for daily totals
-        var dailyTotals: [String: Int] = [:]
-        for (dateKey, breakdown) in dailyRepoCounts {
-            let sum = breakdown.values.reduce(0, +)
-            dailyTotals[dateKey] = sum
+        for breakdown in dailyRepoCounts.values {
             for (repoName, count) in breakdown {
                 repoTotals[repoName, default: 0] += count
             }
@@ -90,8 +89,16 @@ enum StatsService {
                 let count = breakdown.values.reduce(0, +)
                 totalCommits += count
                 weekSum += count
-                if count > 0 { activeDays += 1 }
+                if day == todayStart { todayCommits = count }
                 if day >= sevenDaysAgo { weekCommits += count }
+                if count > 0 {
+                    activeDays += 1
+                    currentStreak += 1
+                    longestStreak = max(longestStreak, currentStreak)
+                } else if day < todayStart {
+                    // An empty today still counts the streak ending yesterday.
+                    currentStreak = 0
+                }
 
                 days.append(DailyContribution(
                     id: key,
@@ -114,41 +121,6 @@ enum StatsService {
                     label: shortDateFormatter.string(from: weekStart),
                     count: weekSum
                 ))
-            }
-        }
-
-        let todayKey = isoFormatter.string(from: todayStart)
-        let todayCommits = dailyTotals[todayKey] ?? 0
-
-        // Calculate longest streak across the 53-week range
-        var longestStreak = 0
-        var running = 0
-        let totalDaysSpan = calendar.dateComponents([.day], from: gridStart, to: todayStart).day ?? 365
-        for offset in 0...max(0, totalDaysSpan) {
-            guard let day = calendar.date(byAdding: .day, value: offset, to: gridStart) else { continue }
-            let key = isoFormatter.string(from: day)
-            if (dailyTotals[key] ?? 0) > 0 {
-                running += 1
-                longestStreak = max(longestStreak, running)
-            } else {
-                running = 0
-            }
-        }
-
-        // Calculate current streak (counting back from today, or yesterday if today is 0)
-        var currentStreak = 0
-        var cursor = todayStart
-        if (dailyTotals[isoFormatter.string(from: cursor)] ?? 0) == 0 {
-            cursor = calendar.date(byAdding: .day, value: -1, to: cursor) ?? cursor
-        }
-        while cursor >= gridStart {
-            let key = isoFormatter.string(from: cursor)
-            if (dailyTotals[key] ?? 0) > 0 {
-                currentStreak += 1
-                guard let prev = calendar.date(byAdding: .day, value: -1, to: cursor) else { break }
-                cursor = prev
-            } else {
-                break
             }
         }
 
@@ -185,42 +157,37 @@ enum StatsService {
     }
 
     static func loadGlobalStats(for repositories: [SavedRepository]) async -> StatsSnapshot {
-        let validRepos = repositories.filter { GitService.isGitRepository(at: $0.path) }
-        guard !validRepos.isEmpty else { return .empty }
+        guard !Task.isCancelled, !repositories.isEmpty else { return .empty }
 
         let maxConcurrency = 6
         var dailyRepoCounts: [String: [String: Int]] = [:]
+        var validIDs = Set<UUID>()
 
-        await withTaskGroup(of: (String, [String: Int]).self) { group in
-            var iterator = validRepos.makeIterator()
-            var running = 0
+        await withTaskGroup(of: (SavedRepository, [String: Int])?.self) { group in
+            var iterator = repositories.makeIterator()
 
             func enqueueNext() {
-                if let repo = iterator.next() {
-                    running += 1
-                    group.addTask {
-                        let counts = await fetchDailyCounts(at: repo.path)
-                        return (repo.name, counts)
-                    }
+                guard !group.isCancelled, let repo = iterator.next() else { return }
+                group.addTask {
+                    guard !Task.isCancelled, GitService.isGitRepository(at: repo.path) else { return nil }
+                    return (repo, await fetchDailyCounts(at: repo.path))
                 }
             }
 
-            while running < maxConcurrency {
-                let prev = running
+            for _ in 0..<min(maxConcurrency, repositories.count) { enqueueNext() }
+            for await result in group {
+                guard !Task.isCancelled else { break }
                 enqueueNext()
-                if running == prev { break }
-            }
-
-            while let (repoName, counts) = await group.next() {
-                running -= 1
+                guard let (repo, counts) = result else { continue }
+                validIDs.insert(repo.id)
                 for (dateKey, count) in counts {
-                    dailyRepoCounts[dateKey, default: [:]][repoName, default: 0] += count
+                    dailyRepoCounts[dateKey, default: [:]][repo.name, default: 0] += count
                 }
-                enqueueNext()
             }
         }
 
-        let meta = validRepos.map { ($0.id, $0.name, $0.accentIndex) }
+        guard !Task.isCancelled, !validIDs.isEmpty else { return .empty }
+        let meta = repositories.filter { validIDs.contains($0.id) }.map { ($0.id, $0.name, $0.accentIndex) }
         return buildStatsSnapshot(dailyRepoCounts: dailyRepoCounts, repoMeta: meta)
     }
 
@@ -249,8 +216,8 @@ enum StatsService {
     }
 
     private static func fetchDailyCounts(at path: String) async -> [String: Int] {
-        guard let result = try? await GitRunner.shared.run(
-            args: ["log", "--all", "--since=375 days ago", "--format=%ad", "--date=short"],
+        guard !Task.isCancelled, let result = try? await GitRunner.shared.run(
+            args: ["log", "--all", "--since=375 days ago", "--format=%ad", "--date=short", "--no-show-signature"],
             in: path,
             allowFailure: true
         ), result.succeeded else {
@@ -258,11 +225,18 @@ enum StatsService {
         }
 
         var counts: [String: Int] = [:]
-        for line in result.stdout.split(separator: "\n") {
-            let key = line.trimmingCharacters(in: .whitespaces)
-            if key.count == 10 {
-                counts[key, default: 0] += 1
+        // --date=short emits a fixed-width ASCII date. Avoid trimming and
+        // materializing a collection of every commit line in large histories.
+        var bytes = result.stdout.utf8[...]
+        while !bytes.isEmpty {
+            guard !Task.isCancelled else { return [:] }
+            let end = bytes.firstIndex(of: 10) ?? bytes.endIndex
+            let line = bytes[..<end]
+            if line.count == 10 {
+                counts[String(decoding: line, as: UTF8.self), default: 0] += 1
             }
+            guard end != bytes.endIndex else { break }
+            bytes = bytes[bytes.index(after: end)...]
         }
         return counts
     }

@@ -125,7 +125,8 @@ struct BranchesStashesView: View {
             }
             .frame(width: max(1, geo.size.width), height: max(1, geo.size.height), alignment: .topLeading)
         }
-        .task {
+        .task(id: model.selectedTab == .branches) {
+            guard model.selectedTab == .branches else { return }
             await model.loadBranchesAndMeta()
         }
     }
@@ -356,10 +357,10 @@ struct BranchesStashesView: View {
             .padding(.leading, 8)
             .frame(minWidth: WorkspaceLayoutMetrics.branchesRightMinWidth)
         }
-        .onChange(of: model.stashes, initial: true) { _, _ in
+        .onChange(of: model.selectedTab == .branches ? model.stashes : nil, initial: true) { _, visibleStashes in
             // Only read a stash patch when its preview is actually visible.
             Task {
-                guard model.selectedStash == nil, let first = model.stashes.first else { return }
+                guard model.selectedTab == .branches, model.selectedStash == nil, let first = visibleStashes?.first else { return }
                 await model.selectStash(first)
             }
         }

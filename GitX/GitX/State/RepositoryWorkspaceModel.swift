@@ -112,11 +112,11 @@ final class RepositoryWorkspaceModel {
     var errorMessage: String?
 
     // Changes & Diff (cached derived lists so typing in composer doesn't re-filter or rebuild trees)
-    var changes: [GitFileChange] = [] {
-        didSet { rebuildFilteredFileLists() }
-    }
+    private(set) var changes: [GitFileChange] = []
+    private var fileLists: WorkspaceFileLists?
+    @ObservationIgnored private var lastStatusRead: ContinuousClock.Instant?
     var fileFilterText: String = "" {
-        didSet { rebuildFilteredFileLists() }
+        didSet { if fileFilterText != oldValue { applyFileFilter() } }
     }
     var useTreeView: Bool {
         appStore?.settings.useChangesTreeView ?? false
@@ -128,17 +128,17 @@ final class RepositoryWorkspaceModel {
     private(set) var unstagedFiles: [GitFileChange] = []
     private(set) var stagedTreeRows: [FlatFileTreeRow] = []
     private(set) var unstagedTreeRows: [FlatFileTreeRow] = []
-    private(set) var allStagedTreeRows: [FlatFileTreeRow] = []
-    private(set) var allUnstagedTreeRows: [FlatFileTreeRow] = []
-    private(set) var hasStagedChanges: Bool = false
+    var allStagedTreeRows: [FlatFileTreeRow] { fileLists?.stagedTree ?? [] }
+    var allUnstagedTreeRows: [FlatFileTreeRow] { fileLists?.unstagedTree ?? [] }
+    var hasStagedChanges: Bool { fileLists?.staged.isEmpty == false }
 
     // Changelists (file-level IDEA-style grouping)
     var changeListState: RepoChangeListState = .initialDefault()
     private(set) var changeListSections: [ChangeListSection] = []
-    private(set) var allUnversionedFiles: [GitFileChange] = []
+    var allUnversionedFiles: [GitFileChange] { fileLists?.unversioned ?? [] }
     private(set) var unversionedFiles: [GitFileChange] = []
     private(set) var unversionedTreeRows: [FlatFileTreeRow] = []
-    private(set) var allUnversionedTreeRows: [FlatFileTreeRow] = []
+    var allUnversionedTreeRows: [FlatFileTreeRow] { fileLists?.unversionedTree ?? [] }
     var isUnversionedCollapsed: Bool = false
     var selectedCommitPaths: Set<String> = []
     private var manuallyUncheckedPaths: Set<String> = []
@@ -172,7 +172,7 @@ final class RepositoryWorkspaceModel {
     var activeConflictFile: ParsedConflictFile? = nil
     var isLoadingConflict: Bool = false
 
-    var conflictedFiles: [GitFileChange] { changes.filter(\.isConflicted) }
+    private(set) var conflictedFiles: [GitFileChange] = []
     var hasConflicts: Bool { !conflictedFiles.isEmpty }
     var hasActiveOperationOrConflicts: Bool { operationInProgress != nil || hasConflicts }
 
@@ -274,7 +274,18 @@ final class RepositoryWorkspaceModel {
     private var commitFileDiffTask: Task<Void, Never>?
     private var worktreeStatusTask: Task<Void, Never>?
     @ObservationIgnored private var lastWorktreeRead: ContinuousClock.Instant?
-    private var lastKnownRefsFingerprint: String?
+    private(set) var statsRevision = 0
+    @ObservationIgnored private var loadedStatsRevision: Int?
+    private var lastKnownRefsFingerprint: String? {
+        didSet {
+            guard let oldValue, oldValue != lastKnownRefsFingerprint else { return }
+            // Keep the last chart visible while the new one is computed. A
+            // hidden stats pane waits until its next visit to start any work.
+            statsRevision += 1
+            statsRequest?.cancel()
+            statsRequest = nil
+        }
+    }
     private var lastAutoSyncAt: Date = .distantPast
     private var pendingWatcherKinds: DirectoryChangeKind = []
     private var isAutoSyncing: Bool = false
@@ -341,11 +352,14 @@ final class RepositoryWorkspaceModel {
     }
 
     private func performExternalSync(includeGitMetadata: Bool) async {
-        lastAutoSyncAt = Date()
+        let previousHead = statusSummary.lastCommitHash
+        let previousBranch = statusSummary.currentBranch
+        defer { if !Task.isCancelled { lastAutoSyncAt = Date() } }
         await refreshStatusAndChanges()
         guard !Task.isCancelled, !statusSummary.isMissing else { return }
 
-        let headChanged = statusSummary.lastCommitHash != nil && statusSummary.lastCommitHash != commits.first?.hash
+        // A filtered or all-branches log need not start with the current HEAD.
+        let headChanged = statusSummary.lastCommitHash != previousHead || statusSummary.currentBranch != previousBranch
         guard includeGitMetadata || headChanged else { return }
 
         let newFingerprint = await GitService.refsFingerprint(
@@ -365,7 +379,7 @@ final class RepositoryWorkspaceModel {
         if historyLoadedOnce || selectedTab == .history {
             await loadHistory(reset: true, preserveSelection: true)
         }
-        await loadBranchesAndMeta(force: true)
+        await loadBranchesAndMeta(force: true, usingWorkspaceStatus: true)
     }
 
     func stopFileWatcher() {
@@ -376,6 +390,7 @@ final class RepositoryWorkspaceModel {
 
     func stopWatching() {
         stopFileWatcher()
+        lastStatusRead = .now
         initialRequest?.cancel()
         initialRequest = nil
         metadataRequest?.cancel()
@@ -401,22 +416,9 @@ final class RepositoryWorkspaceModel {
         appStore?.settings.changesViewMode ?? .changelists
     }
 
-    var modifiedChangesCount: Int {
-        changes.filter { change in
-            !change.isUntracked
-                && change.indexKind != .added
-                && change.workTreeKind != .deleted
-                && change.indexKind != .deleted
-        }.count
-    }
-
-    var addedChangesCount: Int {
-        changes.filter { $0.isUntracked || $0.indexKind == .added }.count
-    }
-
-    var deletedChangesCount: Int {
-        changes.filter { $0.workTreeKind == .deleted || $0.indexKind == .deleted }.count
-    }
+    private(set) var modifiedChangesCount = 0
+    private(set) var addedChangesCount = 0
+    private(set) var deletedChangesCount = 0
 
     func setChangesViewMode(_ mode: ChangesViewMode) {
         guard changesViewMode != mode else { return }
@@ -516,189 +518,62 @@ final class RepositoryWorkspaceModel {
         )
     }
 
-    private func rebuildFilteredFileLists() {
-        let query = fileFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let stagedRaw = changes.filter { $0.isStaged && !$0.isConflicted }
-        let unstagedRaw = changes.filter { $0.isUnstaged || $0.isUntracked || $0.isConflicted }
-
-        hasStagedChanges = !stagedRaw.isEmpty
-        if query.isEmpty {
-            stagedFiles = stagedRaw
-            unstagedFiles = unstagedRaw
-        } else {
-            stagedFiles = stagedRaw.filter { $0.path.lowercased().contains(query) }
-            unstagedFiles = unstagedRaw.filter { $0.path.lowercased().contains(query) }
-        }
-        if useTreeView {
-            rebuildTreeLists(includeSections: false, stagedRaw: stagedRaw, unstagedRaw: unstagedRaw)
-        }
-        reconcileAndRebuildChangeLists(query: query)
+    private var treeConfiguration: Set<String>? {
+        useTreeView ? collapsedTreeDirectories : nil
     }
 
-    private func rebuildTreeLists(
-        includeSections: Bool = true,
-        stagedRaw: [GitFileChange]? = nil,
-        unstagedRaw: [GitFileChange]? = nil
-    ) {
-        guard useTreeView else {
-            stagedTreeRows = []
-            unstagedTreeRows = []
-            allStagedTreeRows = []
-            allUnstagedTreeRows = []
-            if includeSections {
-                rebuildChangeListSectionsOnly()
-            }
-            return
-        }
-        let query = fileFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let rawStaged = stagedRaw ?? changes.filter { $0.isStaged && !$0.isConflicted }
-        let rawUnstaged = unstagedRaw ?? changes.filter { $0.isUnstaged || $0.isUntracked || $0.isConflicted }
-
-        stagedTreeRows = FlatFileTreeRow.flatten(
-            changes: stagedFiles,
-            staged: true,
-            collapsedDirectories: collapsedTreeDirectories,
-            scopeKey: "staged"
-        )
-        unstagedTreeRows = FlatFileTreeRow.flatten(
-            changes: unstagedFiles,
-            staged: false,
-            collapsedDirectories: collapsedTreeDirectories,
-            scopeKey: "unstaged"
-        )
-        if query.isEmpty {
-            allStagedTreeRows = stagedTreeRows
-            allUnstagedTreeRows = unstagedTreeRows
-        } else {
-            allStagedTreeRows = FlatFileTreeRow.flatten(
-                changes: rawStaged,
-                staged: true,
-                collapsedDirectories: collapsedTreeDirectories,
-                scopeKey: "staged"
-            )
-            allUnstagedTreeRows = FlatFileTreeRow.flatten(
-                changes: rawUnstaged,
-                staged: false,
-                collapsedDirectories: collapsedTreeDirectories,
-                scopeKey: "unstaged"
-            )
-        }
-        if includeSections {
-            rebuildChangeListSectionsOnly(query: query)
-        }
+    private func applyFileFilter() {
+        guard let fileLists else { return }
+        let filter = WorkspaceFileFilter(fileFilterText, changes: changes)
+        stagedFiles = filter.files(fileLists.staged)
+        unstagedFiles = filter.files(fileLists.unstaged)
+        stagedTreeRows = filter.rows(fileLists.stagedTree)
+        unstagedTreeRows = filter.rows(fileLists.unstagedTree)
+        changeListSections = filter.sections(fileLists.sections)
+        unversionedFiles = filter.files(fileLists.unversioned)
+        unversionedTreeRows = filter.rows(fileLists.unversionedTree)
     }
 
-    private func reconcileAndRebuildChangeLists(query: String) {
-        let reconciled = ChangeListReconciler.reconcile(state: changeListState, currentChanges: changes)
-        if reconciled != changeListState {
-            changeListState = reconciled
+    private func rebuildTreeLists() {
+        fileLists = WorkspaceFileLists(changes: changes, state: changeListState, collapsed: treeConfiguration)
+        applyFileFilter()
+    }
+
+    private func rebuildChangeListSectionsOnly() {
+        fileLists = WorkspaceFileLists(changes: changes, state: changeListState, collapsed: treeConfiguration,
+                                       reusingStaging: fileLists)
+        applyFileFilter()
+    }
+
+    private func applyChanges(_ files: [GitFileChange], state: RepoChangeListState, lists: WorkspaceFileLists) {
+        changes = files
+        conflictedFiles = files.filter(\.isConflicted)
+        modifiedChangesCount = files.count {
+            !$0.isUntracked && $0.indexKind != .added && $0.workTreeKind != .deleted && $0.indexKind != .deleted
+        }
+        addedChangesCount = files.count { $0.isUntracked || $0.indexKind == .added }
+        deletedChangesCount = files.count { $0.workTreeKind == .deleted || $0.indexKind == .deleted }
+        if changeListState != state {
+            changeListState = state
             persistChangeListState()
         }
 
-        let currentPathSet = Set(changes.map(\.path))
-        manuallyUncheckedPaths.formIntersection(currentPathSet)
-
-        let protectedPaths = Set(
-            changeListState.lists
-                .filter(\.isExcludedFromCommit)
-                .flatMap(\.filePaths)
-        )
-        selectedCommitPaths.formIntersection(currentPathSet)
-        selectedCommitPaths.subtract(protectedPaths)
-
-        if let activeList = changeListState.lists.first(where: \.isActive), !activeList.isExcludedFromCommit {
-            for path in activeList.filePaths where currentPathSet.contains(path) {
-                if !knownActiveChangePaths.contains(path) && !manuallyUncheckedPaths.contains(path) {
-                    selectedCommitPaths.insert(path)
-                }
+        let paths = Set(files.lazy.map(\.path))
+        manuallyUncheckedPaths.formIntersection(paths)
+        var selected = selectedCommitPaths.intersection(paths)
+        for list in state.lists where list.isExcludedFromCommit {
+            selected.subtract(list.filePaths)
+        }
+        if let active = state.lists.first(where: \.isActive), !active.isExcludedFromCommit {
+            for path in active.filePaths where paths.contains(path) && !knownActiveChangePaths.contains(path)
+                && !manuallyUncheckedPaths.contains(path) {
+                selected.insert(path)
             }
         }
-        knownActiveChangePaths = currentPathSet
-
-        rebuildChangeListSectionsOnly(query: query)
-    }
-
-    private func rebuildChangeListSectionsOnly(query precomputedQuery: String? = nil) {
-        let query = precomputedQuery ?? fileFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let changeByPath = Dictionary(changes.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-
-        changeListSections = changeListState.lists.map { list in
-            var allActive: [GitFileChange] = []
-            var cleanRemembered = 0
-            for path in list.filePaths {
-                if let change = changeByPath[path] {
-                    allActive.append(change)
-                } else if list.isExcludedFromCommit {
-                    cleanRemembered += 1
-                }
-            }
-            let filtered: [GitFileChange]
-            if query.isEmpty {
-                filtered = allActive
-            } else {
-                filtered = allActive.filter { $0.path.lowercased().contains(query) }
-            }
-            let treeRows: [FlatFileTreeRow]
-            let allTreeRows: [FlatFileTreeRow]
-            if useTreeView {
-                let scopeKey = "cl:\(list.id.uuidString)"
-                treeRows = FlatFileTreeRow.flatten(
-                    changes: filtered,
-                    staged: false,
-                    collapsedDirectories: collapsedTreeDirectories,
-                    scopeKey: scopeKey
-                )
-                if query.isEmpty {
-                    allTreeRows = treeRows
-                } else {
-                    allTreeRows = FlatFileTreeRow.flatten(
-                        changes: allActive,
-                        staged: false,
-                        collapsedDirectories: collapsedTreeDirectories,
-                        scopeKey: scopeKey
-                    )
-                }
-            } else {
-                treeRows = []
-                allTreeRows = []
-            }
-            return ChangeListSection(
-                list: list,
-                files: filtered,
-                allActiveFiles: allActive,
-                treeRows: treeRows,
-                allTreeRows: allTreeRows,
-                rememberedCleanCount: cleanRemembered
-            )
-        }
-
-        allUnversionedFiles = ChangeListReconciler.unversionedChanges(state: changeListState, currentChanges: changes)
-        if query.isEmpty {
-            unversionedFiles = allUnversionedFiles
-        } else {
-            unversionedFiles = allUnversionedFiles.filter { $0.path.lowercased().contains(query) }
-        }
-        if useTreeView {
-            unversionedTreeRows = FlatFileTreeRow.flatten(
-                changes: unversionedFiles,
-                staged: false,
-                collapsedDirectories: collapsedTreeDirectories,
-                scopeKey: "unversioned"
-            )
-            if query.isEmpty {
-                allUnversionedTreeRows = unversionedTreeRows
-            } else {
-                allUnversionedTreeRows = FlatFileTreeRow.flatten(
-                    changes: allUnversionedFiles,
-                    staged: false,
-                    collapsedDirectories: collapsedTreeDirectories,
-                    scopeKey: "unversioned"
-                )
-            }
-        } else {
-            unversionedTreeRows = []
-            allUnversionedTreeRows = []
-        }
+        selectedCommitPaths = selected
+        knownActiveChangePaths = paths
+        fileLists = lists
+        applyFileFilter()
     }
 
     private func persistChangeListState() {
@@ -743,7 +618,7 @@ final class RepositoryWorkspaceModel {
         let request = Task {
             guard !Task.isCancelled else { return }
             async let status: Void = refreshStatusAndChanges()
-            async let metadata: Void = loadBranchesAndMeta()
+            async let metadata: Void = loadBranchesAndMeta(usingWorkspaceStatus: true)
             async let history: Void = loadHistoryIfNeeded()
             _ = await (status, metadata, history)
             guard !Task.isCancelled else { return }
@@ -761,47 +636,65 @@ final class RepositoryWorkspaceModel {
     }
 
     func refreshAll() async {
+        let tab = selectedTab
+        let path = repository.path
         await refreshStatusAndChanges()
-        switch selectedTab {
-        case .changes:
-            await diffLoadTask?.value
-            await loadBranchesAndMeta(force: true)
-        case .history:
-            await loadHistory(reset: true)
-            await loadBranchesAndMeta(force: true)
-        case .branches:
-            await loadBranchesAndMeta(force: true)
-        case .stats:
-            await loadStats(force: true)
-            await loadBranchesAndMeta(force: true)
-        }
+        guard !Task.isCancelled, path == repository.path else { return }
+        async let metadata: Void = loadBranchesAndMeta(force: true, usingWorkspaceStatus: true)
+        var refsChanged = false
         if !statusSummary.isMissing {
-            lastKnownRefsFingerprint = await GitService.refsFingerprint(
-                at: repository.path,
-                currentBranch: statusSummary.currentBranch
-            )
+            let fingerprint = await GitService.refsFingerprint(at: path, currentBranch: statusSummary.currentBranch)
+            guard !Task.isCancelled, path == repository.path else { return }
+            refsChanged = fingerprint != lastKnownRefsFingerprint
+            lastKnownRefsFingerprint = fingerprint
         }
-        lastAutoSyncAt = Date()
+        // Don't mark new refs as seen while a previously visited history pane
+        // still contains the old graph. Preserve the user's selection off-tab.
+        if tab == .history || (refsChanged && (historyLoadedOnce || isLoadingHistory)) {
+            await loadHistory(reset: true, preserveSelection: tab != .history)
+        }
+        if tab == .stats { await loadStats(force: true) }
+        if tab == .changes { await diffLoadTask?.value }
+        await metadata
+        if !Task.isCancelled { lastAutoSyncAt = Date() }
     }
 
     func refreshStatusAndChanges() async {
+        let readAt = ContinuousClock.now
         let path = repository.path
         async let operation = GitService.operationInProgress(at: path)
         let snapshot = await GitService.workspaceSnapshot(at: path)
         let currentOperation = await operation
-        guard !Task.isCancelled, path == repository.path else { return }
-        if statusSummary != snapshot.summary { statusSummary = snapshot.summary }
-        if appStore?.statusSummaries[repository.id] != snapshot.summary {
-            appStore?.statusSummaries[repository.id] = snapshot.summary
+        guard !Task.isCancelled, path == repository.path, lastStatusRead.map({ $0 < readAt }) ?? true else { return }
+
+        // Compute the entire unfiltered tree off the main actor. A search or a
+        // selection made while this runs is applied to the finished snapshot.
+        if !snapshot.summary.isMissing, !hasLoadedInitial || changes != snapshot.changes {
+            let files = snapshot.changes
+            while true {
+                let state = changeListState
+                let collapsed = treeConfiguration
+                let (next, lists) = await Task.detached(priority: .userInitiated) {
+                    let next = ChangeListReconciler.reconcile(state: state, currentChanges: files)
+                    return (next, WorkspaceFileLists(changes: files, state: next, collapsed: collapsed))
+                }.value
+                guard !Task.isCancelled, path == repository.path, lastStatusRead.map({ $0 < readAt }) ?? true else { return }
+                // A folder toggle or changelist edit must never be rolled back by an older read.
+                guard state == changeListState, collapsed == treeConfiguration else { continue }
+                applyChanges(files, state: next, lists: lists)
+                break
+            }
         }
+
+        lastStatusRead = readAt
+        if statusSummary != snapshot.summary { statusSummary = snapshot.summary }
+        appStore?.applyStatus(snapshot.summary, for: repository, readAt: readAt)
         guard !snapshot.summary.isMissing else {
             refreshSelectedDiff()
             return
         }
         if operationInProgress != currentOperation { operationInProgress = currentOperation }
-        // Rebuilding the file trees and reconciling changelists is unnecessary
-        // when only file contents changed. Always reload the selected diff below.
-        if !hasLoadedInitial || changes != snapshot.changes { changes = snapshot.changes }
+        updateCurrentWorktreeStatus()
 
         if let sel = selectedFile {
             let stillExists: GitFileChange?
@@ -2096,7 +1989,7 @@ final class RepositoryWorkspaceModel {
 
     // MARK: - Branches, Stashes, Tags, Remotes
 
-    func loadBranchesAndMeta(force: Bool = false) async {
+    func loadBranchesAndMeta(force: Bool = false, usingWorkspaceStatus: Bool = false) async {
         guard !Task.isCancelled else { return }
         if !force {
             if let metadataRequest { return await metadataRequest.value }
@@ -2112,7 +2005,7 @@ final class RepositoryWorkspaceModel {
             async let t = GitService.tags(at: path)
             async let s = GitService.stashes(at: path)
             async let r = GitService.remotes(at: path)
-            async let w = loadWorktrees()
+            async let w = loadWorktrees(usingWorkspaceStatus: usingWorkspaceStatus)
             let (newBranches, newTags, newStashes, newRemotes, worktreesLoaded) =
                 await (try? b, try? t, try? s, try? r, w)
             guard !Task.isCancelled else { return }
@@ -2139,10 +2032,11 @@ final class RepositoryWorkspaceModel {
     // MARK: - Worktrees
 
     @discardableResult
-    func loadWorktrees() async -> Bool {
+    func loadWorktrees(usingWorkspaceStatus: Bool = false) async -> Bool {
         do {
             try await refreshWorktreeList()
-            refreshWorktreeQuickStatuses()
+            if usingWorkspaceStatus { updateCurrentWorktreeStatus() }
+            refreshWorktreeQuickStatuses(includeCurrent: !usingWorkspaceStatus)
             return true
         } catch {
             // Keep the last successful snapshot and retry on the next visit.
@@ -2187,47 +2081,54 @@ final class RepositoryWorkspaceModel {
         return entry
     }
 
-    private func refreshWorktreeQuickStatuses() {
+    // Either half of initial loading can finish first. Use the same porcelain
+    // read for both views, counting a partially staged path just once.
+    private func updateCurrentWorktreeStatus() {
+        guard lastStatusRead != nil, !statusSummary.isMissing,
+              let index = worktrees.firstIndex(where: { $0.isCurrent && !$0.isPrunable && !$0.isBare && $0.existsOnDisk })
+        else { return }
+        var item = worktrees[index]
+        item.dirtyCount = changes.count
+        item.aheadCount = statusSummary.aheadCount
+        item.behindCount = statusSummary.behindCount
+        if item != worktrees[index] { worktrees[index] = item }
+    }
+
+    private func refreshWorktreeQuickStatuses(includeCurrent: Bool) {
         worktreeStatusTask?.cancel()
-        let targets = worktrees
-            .filter { !$0.isPrunable && !$0.isBare && $0.existsOnDisk }
-            .map { (path: $0.path, canonical: WorktreePathHelper.canonicalPath($0.path)) }
+        let targets = worktrees.filter {
+            (includeCurrent || !$0.isCurrent) && !$0.isPrunable && !$0.isBare && $0.existsOnDisk
+        }.map(\.path)
         guard !targets.isEmpty else { return }
 
-        worktreeStatusTask = Task { [weak self] in
-            var results: [String: (dirtyCount: Int, ahead: Int, behind: Int)] = [:]
-            await withTaskGroup(of: (String, (Int, Int, Int)?).self) { group in
-                for target in targets {
+        let readAt = ContinuousClock.now
+        worktreeStatusTask = Task(priority: .utility) { [weak self] in
+            typealias Counts = (dirtyCount: Int, ahead: Int, behind: Int)
+            var results: [String: Counts] = [:]
+            await withTaskGroup(of: (String, Counts?).self) { group in
+                var remaining = targets.makeIterator()
+                func enqueueNext() {
+                    guard !group.isCancelled, let path = remaining.next() else { return }
                     group.addTask {
-                        let status = await GitService.worktreeQuickStatus(at: target.path)
-                        return (target.canonical, status)
+                        (path, await GitService.worktreeQuickStatus(at: path))
                     }
                 }
-                for await (canonical, status) in group {
-                    if let status {
-                        results[canonical] = status
-                    }
+                for _ in 0..<min(3, targets.count) { enqueueNext() }
+                for await (path, status) in group {
+                    if let status { results[path] = status }
+                    enqueueNext()
                 }
             }
             guard !Task.isCancelled, let self else { return }
             var updated = self.worktrees
-            var changed = false
             for idx in updated.indices {
-                let key = WorktreePathHelper.canonicalPath(updated[idx].path)
-                if let status = results[key] {
-                    if updated[idx].dirtyCount != status.dirtyCount
-                        || updated[idx].aheadCount != status.ahead
-                        || updated[idx].behindCount != status.behind {
-                        updated[idx].dirtyCount = status.dirtyCount
-                        updated[idx].aheadCount = status.ahead
-                        updated[idx].behindCount = status.behind
-                        changed = true
-                    }
-                }
+                guard let status = results[updated[idx].path] else { continue }
+                if updated[idx].isCurrent, let latest = self.lastStatusRead, latest > readAt { continue }
+                updated[idx].dirtyCount = status.dirtyCount
+                updated[idx].aheadCount = status.ahead
+                updated[idx].behindCount = status.behind
             }
-            if changed {
-                self.worktrees = updated
-            }
+            if self.worktrees != updated { self.worktrees = updated }
         }
     }
 
@@ -2538,14 +2439,17 @@ final class RepositoryWorkspaceModel {
     func loadStats(force: Bool = false) async {
         guard !Task.isCancelled else { return }
         if let statsRequest { return await statsRequest.value }
-        if !force && repoStats != nil { return }
+        if !force && repoStats != nil && loadedStatsRevision == statsRevision { return }
         let repo = repository
         let request = Task {
             guard !Task.isCancelled else { return }
             let snapshot = await StatsService.loadSingleRepoStats(for: repo)
             guard !Task.isCancelled else { return }
             statsRequest = nil
-            if repository.path == repo.path { repoStats = snapshot }
+            if repository.path == repo.path {
+                loadedStatsRevision = statsRevision
+                repoStats = snapshot
+            }
         }
         statsRequest = request
         await request.value
