@@ -112,25 +112,33 @@ enum GitService {
         return result
     }
 
-    static func parseRefs(_ raw: String, currentBranch: String?) -> [GitRef] {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        var refs: [GitRef] = []
-        for token in trimmed.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+    static func parseRefs(_ raw: String, currentBranch _: String?) -> [GitRef] {
+        guard !raw.isEmpty else { return [] }
+        // %D separates decorations with comma-space. A comma alone is legal in a ref name.
+        let padding = CharacterSet(charactersIn: " \t\r\n")
+        return raw.components(separatedBy: ", ").compactMap { decoration in
+            let token = decoration.trimmingCharacters(in: padding)
+            let kind: GitRefKind
+            let name: Substring
             if token == "HEAD" {
-                refs.append(GitRef(kind: .head, name: "HEAD"))
+                return GitRef(kind: .head, name: token)
             } else if token.hasPrefix("HEAD -> ") {
-                let target = String(token.dropFirst("HEAD -> ".count))
-                refs.append(GitRef(kind: .head, name: target))
-            } else if token.hasPrefix("tag: ") {
-                refs.append(GitRef(kind: .tag, name: String(token.dropFirst("tag: ".count))))
-            } else if token.contains("/") {
-                refs.append(GitRef(kind: .remoteBranch, name: token))
-            } else if !token.isEmpty {
-                refs.append(GitRef(kind: .localBranch, name: token))
+                kind = .head
+                name = token.trimmingPrefix("HEAD -> ").trimmingPrefix("refs/heads/")
+            } else if token.hasPrefix("tag: ") || token.hasPrefix("refs/tags/") {
+                kind = .tag
+                name = token.trimmingPrefix("tag: ").trimmingPrefix("refs/tags/")
+            } else if token.hasPrefix("refs/remotes/") {
+                kind = .remoteBranch
+                name = token.trimmingPrefix("refs/remotes/")
+            } else {
+                // Short decorations are ambiguous. Preserve unknown names without claiming a remote.
+                kind = .localBranch
+                name = token.trimmingPrefix("refs/heads/")
             }
+            guard !name.isEmpty else { return nil }
+            return GitRef(kind: kind, name: String(name))
         }
-        return refs
     }
 
     static func convertRemoteToWebURL(_ rawURL: String) -> URL? {
@@ -774,7 +782,7 @@ enum GitService {
     // visible page without loading the entire repository or rescanning prior hits.
     static func historyPage(
         at path: String, allBranches: Bool, includeRemotes: Bool, topoOrder: Bool,
-        search: HistorySearch, limit: Int = 200, offset: Int = 0
+        search: HistorySearch, limit: Int = 200, offset: Int = 0, runner: GitRunner = .shared
     ) async throws -> HistoryPage {
         let filter = search.normalized
         let batchSize = filter.isEmpty ? limit + 1 : max(2048, limit + 1)
@@ -783,7 +791,7 @@ enum GitService {
         while true {
             try Task.checkCancellation()
             let batch = try await commitLog(at: path, allBranches: allBranches, includeRemotes: includeRemotes,
-                                            topoOrder: topoOrder, limit: batchSize, skip: cursor)
+                                            topoOrder: topoOrder, limit: batchSize, skip: cursor, runner: runner)
             try Task.checkCancellation()
             for commit in batch {
                 try Task.checkCancellation()
@@ -803,11 +811,13 @@ enum GitService {
         includeRemotes: Bool = true,
         topoOrder: Bool = true,
         limit: Int = 200,
-        skip: Int = 0
+        skip: Int = 0,
+        runner: GitRunner = .shared
     ) async throws -> [GitCommit] {
         // %x1e = record separator, %x1f = field separator
         let format = "%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1f%b%x1e"
-        var args = ["log", "--format=\(format)", "-n", "\(limit)", "--skip=\(skip)"]
+        // Only the full namespace distinguishes a local origin/topic from its remote namesake.
+        var args = ["log", "--decorate=full", "--no-color", "--format=\(format)", "-n", "\(limit)", "--skip=\(skip)"]
         if topoOrder {
             args.append("--topo-order")
         } else {
@@ -822,7 +832,7 @@ enum GitService {
             args.append("HEAD")
         }
 
-        let result = try await GitRunner.shared.run(args: args, in: path, allowFailure: true)
+        let result = try await runner.run(args: args, in: path, allowFailure: true)
         guard result.succeeded else { return [] }
 
         var commits: [GitCommit] = []
