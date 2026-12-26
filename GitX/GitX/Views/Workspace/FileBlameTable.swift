@@ -176,7 +176,7 @@ struct FileBlameTable: View {
         .frame(maxHeight: .infinity)
         .background {
             Rectangle()
-                .fill(hovering || dragWidth != nil ? Color.blue.opacity(0.55) : Color(nsColor: .separatorColor))
+                .fill(Color(nsColor: hovering || dragWidth != nil ? .tertiaryLabelColor : .separatorColor))
                 .frame(width: 1)
         }
         .onHover { hovering = $0 }

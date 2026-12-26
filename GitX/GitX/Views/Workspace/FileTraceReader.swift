@@ -131,14 +131,24 @@ struct FileTraceHistorySplit<Sidebar: View, Preview: View>: View {
         }
     }
 
+    private var gripOpacity: Double {
+        if dragging != nil { return scheme == .dark ? 0.42 : 0.38 }
+        if hovered { return scheme == .dark ? 0.32 : 0.28 }
+        return scheme == .dark ? 0.22 : 0.18
+    }
+
     private func divider(width: CGFloat, total: CGFloat) -> some View {
-        let active = hovered || dragging != nil
         let hint = lang.t("拖动调整历史列表宽度，双击复原", "Drag to resize history. Double-click to reset.")
-        return Rectangle()
-            .fill(active ? Color.accentColor.opacity(0.7) : GitXTheme.cardBorder(scheme: scheme))
-            .frame(width: 1)
+        return Color.clear
             .frame(width: FileTraceReaderLayout.dividerWidth)
-            .background(Color.accentColor.opacity(active ? 0.09 : 0))
+            .frame(maxHeight: .infinity)
+            .overlay {
+                Capsule()
+                    .fill(scheme == .dark ? Color.white : Color.black)
+                    .frame(width: 3, height: 28)
+                    .animation(.easeOut(duration: 0.1)) { $0.opacity(gripOpacity) }
+                    .allowsHitTesting(false)
+            }
             .overlay {
                 HorizontalResizeHandle { delta in
                     dragging = FileTraceReaderLayout.listWidth(width + delta, in: total)
