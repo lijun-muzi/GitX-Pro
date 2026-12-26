@@ -662,83 +662,79 @@ enum GitService {
             }
         }
 
-        var commitPaths: [String] = []
-        var seenPaths = Set<String>()
-        for file in files {
-            if let oldPath = file.oldPath, !oldPath.isEmpty, seenPaths.insert(oldPath).inserted {
-                commitPaths.append(oldPath)
-            }
-            if seenPaths.insert(file.path).inserted {
-                commitPaths.append(file.path)
+        // Git's partial commit also works before HEAD exists. Never unstage or
+        // reconstruct other paths from their (possibly newer) working copies.
+        let git = GitRunner.shared
+        let untrackedPaths = files.filter(\.isUntracked).map(\.path)
+        let newPaths: [String]
+        if untrackedPaths.isEmpty {
+            newPaths = []
+        } else {
+            // A status row can represent a directory or have become stale.
+            // Only own intents for paths which weren't already in the index.
+            let untracked = try await git.run(
+                args: ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--"] + untrackedPaths,
+                in: path
+            )
+            newPaths = untracked.stdout.split(separator: "\0").map(String.init)
+            let names = Set(newPaths)
+            guard !newPaths.contains(where: { $0.hasSuffix("/") }),
+                  untrackedPaths.allSatisfy({ item in
+                      item.hasSuffix("/") ? newPaths.contains { $0.hasPrefix(item) } : names.contains(item)
+                  }) else {
+                throw GitError.commandFailed(args: ["commit"], exitCode: 1, stderr: L10n.t(
+                    "所选未跟踪文件已变化或无法展开目录，请刷新后重新选择。",
+                    "Untracked files changed or a directory could not be expanded. Refresh and select again."
+                ))
             }
         }
-        let untrackedPaths = files.filter(\.isUntracked).map(\.path)
-        let hasHead = await hasHeadCommit(at: path)
 
-        if hasHead {
-            var addedUntracked = false
-            if !untrackedPaths.isEmpty {
-                try await GitRunner.shared.run(args: ["add", "--"] + untrackedPaths, in: path)
-                addedUntracked = true
+        // A directory pathspec would also commit unrelated files staged in
+        // that directory since selection. Use the exact same leaves for both commands.
+        var commitPaths = newPaths
+        var seen = Set(newPaths)
+        for file in files where !file.isUntracked {
+            if file.indexKind == .renamed || file.workTreeKind == .renamed,
+               let old = file.oldPath, !old.isEmpty, seen.insert(old).inserted {
+                commitPaths.append(old)
             }
+            if seen.insert(file.path).inserted { commitPaths.append(file.path) }
+        }
 
-            var args = ["commit"]
+        do {
+            if !newPaths.isEmpty {
+                try await git.run(args: ["--literal-pathspecs", "add", "--intent-to-add", "--"] + newPaths, in: path)
+            }
+            var args = ["--literal-pathspecs", "commit", "--only"]
             if amend { args.append("--amend") }
-            args.append(contentsOf: ["--only", "-m", message, "--"])
-            args.append(contentsOf: commitPaths)
-
+            try await git.run(args: args + ["-m", message, "--"] + commitPaths, in: path)
+        } catch let failure {
+            guard !newPaths.isEmpty else { throw failure }
             do {
-                try await GitRunner.shared.run(args: args, in: path)
+                // A cancelled parent task must still be able to undo its own intents.
+                try await Task.detached { try await removeCommitIntents(at: path, paths: newPaths) }.value
             } catch {
-                if addedUntracked {
-                    _ = try? await GitRunner.shared.run(
-                        args: ["reset", "HEAD", "--"] + untrackedPaths,
-                        in: path,
-                        allowFailure: true
-                    )
-                }
-                throw error
+                let detail = L10n.t("清理待添加条目失败，请检查暂存区。", "Could not clear intent-to-add entries. Check the index.")
+                throw GitError.commandFailed(args: ["commit"], exitCode: 1,
+                                             stderr: "\(failure.localizedDescription)\n\(detail)\n\(error.localizedDescription)")
             }
-        } else {
-            // Unborn branch: preserve any previously staged files outside this selection.
-            let stagedRes = try? await GitRunner.shared.run(
-                args: ["diff", "--cached", "--name-only", "-z"],
-                in: path,
-                allowFailure: true
-            )
-            let previouslyStaged = (stagedRes?.stdout ?? "")
-                .split(separator: "\0", omittingEmptySubsequences: true)
-                .map(String.init)
-            let otherStaged = previouslyStaged.filter { !seenPaths.contains($0) }
+            throw failure
+        }
+    }
 
-            if !otherStaged.isEmpty {
-                _ = try? await GitRunner.shared.run(
-                    args: ["rm", "--cached", "--"] + otherStaged,
-                    in: path,
-                    allowFailure: true
-                )
-            }
-
-            do {
-                try await GitRunner.shared.run(args: ["add", "--"] + commitPaths, in: path)
-                try await GitRunner.shared.run(args: ["commit", "-m", message], in: path)
-                if !otherStaged.isEmpty {
-                    _ = try? await GitRunner.shared.run(
-                        args: ["add", "--"] + otherStaged,
-                        in: path,
-                        allowFailure: true
-                    )
-                }
-            } catch {
-                if !otherStaged.isEmpty {
-                    _ = try? await GitRunner.shared.run(
-                        args: ["add", "--"] + otherStaged,
-                        in: path,
-                        allowFailure: true
-                    )
-                }
-                throw error
-            }
+    private static func removeCommitIntents(at path: String, paths: [String]) async throws {
+        // Only an intent disappears between these two views. A real blob staged
+        // by another operation must survive even if the commit was rejected.
+        func cachedPaths(_ mode: String) async throws -> [String] {
+            let args = ["--literal-pathspecs", "diff", "--cached", "--no-renames", "--name-only", "-z", mode, "--"]
+            let result = try await GitRunner.shared.run(args: args + paths, in: path)
+            return result.stdout.split(separator: "\0").map(String.init)
+        }
+        let visible = try await cachedPaths("--ita-visible-in-index")
+        let staged = Set(try await cachedPaths("--ita-invisible-in-index"))
+        let intents = visible.filter { !staged.contains($0) }
+        if !intents.isEmpty {
+            try await GitRunner.shared.run(args: ["--literal-pathspecs", "rm", "--cached", "--"] + intents, in: path)
         }
     }
 
@@ -759,24 +755,6 @@ enum GitService {
         var args = ["pull"]
         if rebase { args.append("--rebase") }
         try await GitRunner.shared.run(args: args, in: path)
-    }
-
-    static func push(at path: String, tags: Bool = false, forceWithLease: Bool = false) async throws {
-        var args = ["push"]
-        if tags { args.append("--tags") }
-        if forceWithLease { args.append("--force-with-lease") }
-        let result = try await GitRunner.shared.run(args: args, in: path, allowFailure: true)
-        if !result.succeeded {
-            if result.stderr.contains("has no upstream branch") || result.stderr.contains("--set-upstream") {
-                let branchResult = try await GitRunner.shared.run(args: ["rev-parse", "--abbrev-ref", "HEAD"], in: path)
-                let branch = branchResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-                var retryArgs = ["push", "-u", "origin", branch]
-                if tags { retryArgs.append("--tags") }
-                try await GitRunner.shared.run(args: retryArgs, in: path)
-            } else {
-                throw GitError.commandFailed(args: args, exitCode: result.exitCode, stderr: result.stderr)
-            }
-        }
     }
 
     static func fetch(at path: String, prune: Bool = true) async throws {
