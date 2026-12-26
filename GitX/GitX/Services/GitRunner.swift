@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct GitCommandResult: Sendable {
@@ -108,6 +109,11 @@ actor GitRunner {
 
         let stdinPipe = stdinData != nil ? Pipe() : nil
         if let stdinPipe {
+            // Cancelling blame --contents - can close the reader mid-write. Suppress
+            // SIGPIPE on this descriptor only, never change the app's signal handlers.
+            guard fcntl(stdinPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
             process.standardInput = stdinPipe
         }
 
@@ -115,13 +121,14 @@ actor GitRunner {
             try await withCheckedThrowingContinuation { continuation in
                 let outBox = DataBox()
                 let errBox = DataBox()
+                let inputBox = stdinPipe.map { _ in DataBox() }
                 let group = DispatchGroup()
 
                 // A short-lived command can exit before its pipe readers are registered.
                 group.enter()
                 defer { group.leave() }
                 process.terminationHandler = { terminatedProcess in
-                    // Wait until both pipes have been drained to EOF before reading buffers.
+                    // Wait for all pipe workers before reading buffers.
                     group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
                         if let error = outBox.error {
                             continuation.resume(throwing: error)
@@ -142,6 +149,8 @@ actor GitRunner {
                                 exitCode: result.exitCode,
                                 stderr: stderrStr
                             ))
+                        } else if result.succeeded, let error = inputBox?.error {
+                            continuation.resume(throwing: error)
                         } else {
                             continuation.resume(returning: result)
                         }
@@ -181,10 +190,14 @@ actor GitRunner {
                     group.leave()
                 }
 
-                if let stdinPipe, let stdinData {
+                if let stdinPipe, let stdinData, let inputBox {
+                    group.enter()
                     DispatchQueue.global(qos: .userInitiated).async {
-                        stdinPipe.fileHandleForWriting.write(stdinData)
-                        try? stdinPipe.fileHandleForWriting.close()
+                        defer { group.leave() }
+                        let writer = stdinPipe.fileHandleForWriting
+                        do { try writer.write(contentsOf: stdinData) }
+                        catch { inputBox.error = error }
+                        try? writer.close()
                     }
                 }
             }

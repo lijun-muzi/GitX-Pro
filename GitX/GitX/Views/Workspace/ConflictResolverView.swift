@@ -3,6 +3,7 @@ import SwiftUI
 struct ConflictResolverView: View {
     @Bindable var model: RepositoryWorkspaceModel
     let file: GitFileChange
+    @Binding var fileTrace: FileTraceRequest?
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
@@ -102,7 +103,7 @@ struct ConflictResolverView: View {
                 .frame(width: 19, height: 19)
                 .background(Color(hex: 0xEF4444), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
 
-            SelectableFilePath(path: file.path, copyMenu: FileCopyMenu(path: file.path, model: model, lang: lang))
+            SelectableFilePath(path: file.path, copyMenu: FileCopyMenu(origin: .init(file: file), model: model, lang: lang, trace: $fileTrace))
 
             StatusBadgePill(
                 text: conflictFile?.isBinary == true ? lang.t("二进制", "Binary") : conflictKind.code,
