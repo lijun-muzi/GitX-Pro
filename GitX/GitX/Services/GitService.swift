@@ -118,6 +118,8 @@ enum GitService {
         let padding = CharacterSet(charactersIn: " \t\r\n")
         return raw.components(separatedBy: ", ").compactMap { decoration in
             let token = decoration.trimmingCharacters(in: padding)
+            // A stash can also be reachable from a branch. Only omit Git's own stash ref.
+            guard token != "refs/stash" else { return nil }
             let kind: GitRefKind
             let name: Substring
             if token == "HEAD" {

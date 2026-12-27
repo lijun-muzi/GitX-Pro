@@ -16,11 +16,45 @@ struct HistoryRefKindTests {
             GitRef(kind: .tag, name: "release/v1,2"),
             GitRef(kind: .tag, name: "other"),
             GitRef(kind: .localBranch, name: ",leading"),
-            GitRef(kind: .localBranch, name: "trailing,"),
-            GitRef(kind: .localBranch, name: "refs/stash")
+            GitRef(kind: .localBranch, name: "trailing,")
         ])
         #expect(Set(refs.map(\.id)).count == refs.count)
         #expect(GitService.parseRefs("", currentBranch: nil).isEmpty)
+        #expect(GitService.parseRefs("refs/stash", currentBranch: nil).isEmpty)
+    }
+
+    @Test func reachableStashOnlyShowsRealBranchesAndTagsInHistory() async throws {
+        try await withDemo { demo in
+            let file = URL(fileURLWithPath: demo.path).appendingPathComponent("demo.txt")
+            try Data("Demo changes\n".utf8).write(to: file)
+            try await demo.git("add", "--", "demo.txt")
+            try await demo.git("stash", "push", "-m", "Demo changes")
+            let oid = try await demo.git("show-ref", "--verify", "--hash", "--", "refs/stash")
+            try await demo.git("branch", "keep/stash", oid)
+            let log = try await GitService.commitLog(at: demo.path, runner: demo.runner)
+            let commit = try #require(log.first { $0.hash == oid })
+            #expect(commit.refs == [GitRef(kind: .localBranch, name: "keep/stash")])
+            func page() async throws -> GitService.HistoryPage {
+                try await GitService.historyPage(at: demo.path, allBranches: true, includeRemotes: true,
+                    topoOrder: true, search: HistorySearch(ref: "refs/stash"), runner: demo.runner)
+            }
+            #expect(try await page().commits.isEmpty)
+
+            try await demo.git("branch", "stash", oid)
+            try await demo.git("branch", "refs/stash", oid)
+            try await demo.git("tag", "refs/stash", oid)
+            let matches = try await page().commits
+            #expect(matches.map(\.hash) == [oid])
+            let expected = [
+                GitRef(kind: .localBranch, name: "keep/stash"),
+                GitRef(kind: .localBranch, name: "stash"),
+                GitRef(kind: .localBranch, name: "refs/stash"),
+                GitRef(kind: .tag, name: "refs/stash")
+            ]
+            let refs = try #require(matches.first?.refs)
+            #expect(refs.count == expected.count && Set(refs) == Set(expected))
+            #expect(try await demo.git("stash", "list", "--format=%gd %H") == "stash@{0} \(oid)")
+        }
     }
 
     @Test func shortDecorationsKeepTheirNamesWithoutGuessingRemotes() {
