@@ -1,9 +1,13 @@
-import Charts
 import SwiftUI
 
 enum StatsDashboardMode {
     case global
     case singleRepo(SavedRepository)
+
+    var repositoryID: UUID? {
+        if case let .singleRepo(repo) = self { return repo.id }
+        return nil
+    }
 }
 
 /// The overview and both statistics pages share the same four metrics layout.
@@ -185,26 +189,12 @@ struct StatsDashboardView: View {
     }
 
     private func charts(_ stats: StatsSnapshot) -> some View {
-        chartLayout {
-            // Weekly Trend Chart (Swift Charts)
-            VStack(alignment: .leading, spacing: 12) {
-                Label(lang.t("近 12 周提交趋势", "12-Week Commit Trend"), systemImage: "chart.bar.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                Chart(stats.weeklyTrend) { point in
-                    BarMark(
-                        x: .value(lang.t("周", "Week"), point.label),
-                        y: .value(lang.t("提交数", "Commits"), point.count)
-                    )
-                    .foregroundStyle(palette.accent)
-                    .cornerRadius(3)
-                }
-                .chartYAxis {
-                    AxisMarks(position: .leading)
-                }
-                .frame(height: 210)
-            }
-            .glassCard(padding: panelInset)
-            .frame(maxWidth: .infinity)
+        let trend = WeeklyTrendSeries(stats: stats, repositoryID: mode.repositoryID)
+        return chartLayout {
+            WeeklyTrendChart(series: trend)
+                .id(trend)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .glassCard(padding: panelInset)
 
             // The comparison panel stacks below the trend in narrow windows.
             switch mode {
@@ -230,8 +220,8 @@ struct StatsDashboardView: View {
                         }
                     }
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .glassCard(padding: panelInset)
-                .frame(maxWidth: .infinity)
 
             case .singleRepo:
                 VStack(alignment: .leading, spacing: 12) {
@@ -269,10 +259,11 @@ struct StatsDashboardView: View {
                         }
                     }
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .glassCard(padding: panelInset)
-                .frame(maxWidth: .infinity)
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func hotFiles(_ stats: StatsSnapshot) -> some View {
