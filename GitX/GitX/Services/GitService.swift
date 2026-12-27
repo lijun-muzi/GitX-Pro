@@ -562,20 +562,31 @@ enum GitService {
         return combined.isEmpty ? "" : combined + "\n"
     }
 
+    // "--" stops option parsing, but Git still expands pathspecs by default.
+    // Scope literal matching to selections, not commands that accept patterns.
+    private static func runForSelection(_ command: [String], paths: [String], at path: String) async throws {
+        guard !paths.isEmpty else { return }
+        for file in paths { try validateSelectionPath(file) }
+        try await GitRunner.shared.run(args: ["--literal-pathspecs"] + command + ["--"] + paths, in: path)
+    }
+
+    private static func validateSelectionPath(_ file: String) throws {
+        guard !file.isEmpty, !file.hasPrefix("/"), !file.contains("\0"),
+              !file.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else {
+            throw GitError.commandFailed(args: [], exitCode: 1, stderr: L10n.t(
+                "所选文件路径无效，请刷新后重新选择。", "Invalid file path. Refresh and select again."
+            ))
+        }
+    }
+
     static func stageFile(at path: String, filePath: String) async throws {
-        try await GitRunner.shared.run(args: ["add", "--", filePath], in: path)
+        try await runForSelection(["add"], paths: [filePath], at: path)
     }
 
     static func unstageFile(at path: String, filePath: String) async throws {
-        let result = try await GitRunner.shared.run(
-            args: ["reset", "HEAD", "--", filePath],
-            in: path,
-            allowFailure: true
-        )
-        if !result.succeeded {
-            // Unborn branch fallback (no HEAD yet)
-            try await GitRunner.shared.run(args: ["rm", "--cached", "--", filePath], in: path)
-        }
+        // With no explicit revision reset uses HEAD, or the empty tree before
+        // the first commit. Never turn an unrelated reset failure into a removal.
+        try await runForSelection(["reset"], paths: [filePath], at: path)
     }
 
     static func stageAll(at path: String) async throws {
@@ -591,12 +602,13 @@ enum GitService {
 
     static func discardFile(at path: String, file: GitFileChange) async throws {
         if file.isUntracked {
+            try validateSelectionPath(file.path)
             let fullURL = URL(fileURLWithPath: path).appendingPathComponent(file.path)
             if FileManager.default.fileExists(atPath: fullURL.path) {
                 try FileManager.default.trashItem(at: fullURL, resultingItemURL: nil)
             }
         } else {
-            try await GitRunner.shared.run(args: ["checkout", "--", file.path], in: path)
+            try await runForSelection(["checkout"], paths: [file.path], at: path)
         }
     }
 
@@ -1181,9 +1193,7 @@ enum GitService {
         if !trimmed.isEmpty {
             args.append(contentsOf: ["-m", trimmed])
         }
-        args.append("--")
-        args.append(contentsOf: uniquePaths)
-        try await GitRunner.shared.run(args: args, in: path)
+        try await runForSelection(args, paths: uniquePaths, at: path)
     }
 
     static func applyStash(at path: String, ref: String) async throws {
@@ -1577,27 +1587,28 @@ enum GitService {
     }
 
     static func resolveConflictUsingOurs(at path: String, filePath: String) async throws {
-        try await GitRunner.shared.run(args: ["checkout", "--ours", "--", filePath], in: path)
-        try await GitRunner.shared.run(args: ["add", "--", filePath], in: path)
+        try await runForSelection(["checkout", "--ours"], paths: [filePath], at: path)
+        try await stageFile(at: path, filePath: filePath)
     }
 
     static func resolveConflictUsingTheirs(at path: String, filePath: String) async throws {
-        try await GitRunner.shared.run(args: ["checkout", "--theirs", "--", filePath], in: path)
-        try await GitRunner.shared.run(args: ["add", "--", filePath], in: path)
+        try await runForSelection(["checkout", "--theirs"], paths: [filePath], at: path)
+        try await stageFile(at: path, filePath: filePath)
     }
 
     static func resolveConflictByDeleting(at path: String, filePath: String) async throws {
-        try await GitRunner.shared.run(args: ["rm", "-f", "--", filePath], in: path)
+        try await runForSelection(["rm", "-f"], paths: [filePath], at: path)
     }
 
     static func saveResolvedFileAndStage(at path: String, filePath: String, content: String) async throws {
+        try validateSelectionPath(filePath)
         let fullURL = URL(fileURLWithPath: path).appendingPathComponent(filePath)
         let parent = fullURL.deletingLastPathComponent()
         if !FileManager.default.fileExists(atPath: parent.path) {
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         }
         try Data(content.utf8).write(to: fullURL, options: .atomic)
-        try await GitRunner.shared.run(args: ["add", "--", filePath], in: path)
+        try await stageFile(at: path, filePath: filePath)
     }
 
     static func abortOperation(at path: String, kind: GitOperationKind) async throws {
