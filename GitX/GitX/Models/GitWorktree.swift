@@ -7,6 +7,8 @@ enum WorktreeBranchMode: Equatable, Sendable {
     case existingBranch(name: String, isRemote: Bool)
     /// git worktree add --detach <path> <commitOrRef>
     case detachedHead(startPoint: String)
+    /// Keep the selected ref and tag object through validation and checkout.
+    case detachedTag(GitTag)
 }
 
 struct GitWorktree: Identifiable, Hashable, Sendable {

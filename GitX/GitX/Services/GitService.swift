@@ -1489,7 +1489,8 @@ enum GitService {
         return (parsed.changes.count, parsed.ahead, parsed.behind)
     }
 
-    static func addWorktree(at path: String, destinationPath: String, mode: WorktreeBranchMode) async throws {
+    static func addWorktree(at path: String, destinationPath: String, mode: WorktreeBranchMode,
+                            runner: GitRunner = .shared) async throws {
         var args = ["worktree", "add"]
         switch mode {
         case .newBranch(let name, let startPoint):
@@ -1505,7 +1506,7 @@ enum GitService {
                 } else {
                     localName = name
                 }
-                let verify = try await GitRunner.shared.run(
+                let verify = try await runner.run(
                     args: ["show-ref", "--verify", "--quiet", "refs/heads/\(localName)"],
                     in: path,
                     allowFailure: true
@@ -1519,9 +1520,12 @@ enum GitService {
                 args.append(contentsOf: [destinationPath, name])
             }
         case .detachedHead(let startPoint):
-            args.append(contentsOf: ["--detach", destinationPath, startPoint])
+            args.append(contentsOf: ["--detach", "--", destinationPath, startPoint])
+        case .detachedTag(let tag):
+            try await verifyTag(tag, at: path, runner: runner)
+            args.append(contentsOf: ["--detach", "--", destinationPath, "\(tag.objectID)^{commit}"])
         }
-        try await GitRunner.shared.run(args: args, in: path)
+        try await runner.run(args: args, in: path)
     }
 
     static func removeWorktree(at path: String, worktreePath: String, force: Bool = false) async throws {

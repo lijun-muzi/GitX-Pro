@@ -25,11 +25,36 @@ struct CreateWorktreeSheet: View {
         }
     }
 
+    // A menu selection retains its exact object until the user edits the revision field.
+    enum DetachedPoint: Equatable {
+        case revision(String)
+        case tag(GitTag)
+
+        var text: String {
+            get {
+                switch self {
+                case .revision(let text): return text
+                case .tag(let tag): return tag.name
+                }
+            }
+            set {
+                if !newValue.utf8.elementsEqual(text.utf8) { self = .revision(newValue) }
+            }
+        }
+
+        var branchMode: WorktreeBranchMode {
+            switch self {
+            case .revision(let text): return .detachedHead(startPoint: text.trimmingCharacters(in: .whitespacesAndNewlines))
+            case .tag(let tag): return .detachedTag(tag)
+            }
+        }
+    }
+
     @State private var mode: ModeOption = .newBranch
     @State private var newBranchName: String = ""
     @State private var newBranchStartPoint: String = ""
     @State private var selectedExistingBranchId: String = ""
-    @State private var detachedStartPoint: String = "HEAD"
+    @State private var detachedStartPoint = DetachedPoint.revision("HEAD")
     @State private var destinationPath: String = ""
     @State private var hasEditedPathManually: Bool = false
     @State private var openAfterCreate: Bool = true
@@ -53,7 +78,7 @@ struct CreateWorktreeSheet: View {
     }
 
     private var trimmedDetachedPoint: String {
-        detachedStartPoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        detachedStartPoint.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var currentSuggestedLabel: String {
@@ -398,7 +423,7 @@ struct CreateWorktreeSheet: View {
     private var detachedHeadFields: some View {
         GlassFieldRow(label: lang.t("提交 Hash / 标签 / 分支", "Commit Hash / Tag / Branch")) {
             HStack(spacing: 8) {
-                TextField("HEAD", text: $detachedStartPoint)
+                TextField("HEAD", text: $detachedStartPoint.text)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5, design: .monospaced))
                     .glassInputField(minHeight: 36)
@@ -407,12 +432,12 @@ struct CreateWorktreeSheet: View {
                     }
 
                 Menu {
-                    Button("HEAD") { detachedStartPoint = "HEAD" }
+                    Button("HEAD") { detachedStartPoint = .revision("HEAD") }
                     if !model.tags.isEmpty {
                         Divider()
                         Section(lang.t("标签", "Tags")) {
                             ForEach(model.tags.prefix(20)) { tag in
-                                Button(tag.name) { detachedStartPoint = tag.name }
+                                Button(tag.name) { detachedStartPoint = .tag(tag) }
                             }
                         }
                     }
@@ -420,7 +445,7 @@ struct CreateWorktreeSheet: View {
                         Divider()
                         Section(lang.t("本地分支", "Local Branches")) {
                             ForEach(model.localBranches) { branch in
-                                Button(branch.name) { detachedStartPoint = branch.name }
+                                Button(branch.name) { detachedStartPoint = .revision(branch.name) }
                             }
                         }
                     }
@@ -454,7 +479,7 @@ struct CreateWorktreeSheet: View {
         } else if let startPoint = model.worktreeStartPoint, !startPoint.isEmpty {
             mode = .newBranch
             newBranchStartPoint = startPoint
-            detachedStartPoint = startPoint
+            detachedStartPoint = .revision(startPoint)
         } else {
             mode = .newBranch
             newBranchStartPoint = ""
@@ -505,7 +530,7 @@ struct CreateWorktreeSheet: View {
             guard let branch = selectedExistingBranch else { return }
             branchMode = .existingBranch(name: branch.name, isRemote: branch.isRemote)
         case .detachedHead:
-            branchMode = .detachedHead(startPoint: trimmedDetachedPoint)
+            branchMode = detachedStartPoint.branchMode
         }
 
         let targetPath = trimmedDestination

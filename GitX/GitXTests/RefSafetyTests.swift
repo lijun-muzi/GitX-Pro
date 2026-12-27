@@ -133,6 +133,46 @@ struct RefSafetyTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func detachedMenuUsesSelectedTagCommitAndRejectsStaleSelection(annotated: Bool) async throws {
+        try await withDemo { demo in
+            try await demo.git("branch", "release")
+            try await demo.git("tag", "release")
+            try await demo.git("commit", "--allow-empty", "-m", "Selected commit")
+            let expected = try await demo.git("rev-parse", "HEAD")
+            try await GitService.createTag(at: demo.path, name: "tags/release",
+                                           message: annotated ? "Nested" : nil, runner: demo.runner)
+            try await demo.git("commit", "--allow-empty", "-m", "Later commit")
+            try await demo.git("tag", "refs/tags/release")
+            let tag = try await demo.tag("tags/release")
+            var point = CreateWorktreeSheet.DetachedPoint.tag(tag)
+            #expect(point.text == "tags/release")
+            #expect(point.branchMode == .detachedTag(tag))
+            let home = URL(fileURLWithPath: demo.path).deletingLastPathComponent()
+            let checkout = home.appendingPathComponent("checkout").path
+            let stale = home.appendingPathComponent("stale").path
+            try #require(!FileManager.default.fileExists(atPath: checkout) && !FileManager.default.fileExists(atPath: stale))
+            let before = try await demo.refs()
+            try await GitService.addWorktree(at: demo.path, destinationPath: checkout, mode: point.branchMode,
+                                             runner: demo.runner)
+            let top = try await demo.git("-C", checkout, "rev-parse", "--show-toplevel")
+            try #require(URL(fileURLWithPath: top).resolvingSymlinksInPath().path == checkout)
+            #expect(try await demo.git("-C", checkout, "rev-parse", "HEAD") == expected)
+            #expect(try await demo.git("-C", checkout, "branch", "--show-current").isEmpty)
+            #expect(try await demo.refs() == before)
+
+            try await demo.git("tag", "-f", "tags/release", "HEAD")
+            let selection = point.branchMode
+            await #expect(throws: GitError.self) {
+                try await GitService.addWorktree(at: demo.path, destinationPath: stale, mode: selection,
+                                                 runner: demo.runner)
+            }
+            #expect(!FileManager.default.fileExists(atPath: stale))
+            point.text = " HEAD "
+            #expect(point.branchMode == .detachedHead(startPoint: "HEAD"))
+        }
+    }
+
     private struct Demo {
         let path: String
         let remotePath: String
