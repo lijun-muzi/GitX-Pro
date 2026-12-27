@@ -199,6 +199,10 @@ enum GitService {
         guard let gitDir = resolveGitDirectory(at: path) else {
             return nil
         }
+        return resolveGitCommonDirectory(gitDirectory: gitDir)
+    }
+
+    static func resolveGitCommonDirectory(gitDirectory gitDir: String) -> String {
         let commonDirFile = (gitDir as NSString).appendingPathComponent("commondir")
         guard FileManager.default.fileExists(atPath: commonDirFile),
               let content = try? String(contentsOfFile: commonDirFile, encoding: .utf8) else {
@@ -1299,13 +1303,15 @@ enum GitService {
 
     static func scanForRepositories(in rootPath: String, maxDepth: Int = 3) -> [String] {
         var found: [String] = []
+        var seen = Set<String>()
         let fm = FileManager.default
         let ignoredNames: Set<String> = ["node_modules", ".Trash", "Library", "DerivedData", "Pods", ".build", ".git"]
 
         func walk(dir: String, depth: Int) {
             guard depth <= maxDepth else { return }
             if isGitRepository(at: dir) {
-                found.append(dir)
+                let path = WorktreePathHelper.canonicalPath(dir)
+                if seen.insert(path).inserted { found.append(path) }
                 return
             }
             guard let items = try? fm.contentsOfDirectory(atPath: dir) else { return }

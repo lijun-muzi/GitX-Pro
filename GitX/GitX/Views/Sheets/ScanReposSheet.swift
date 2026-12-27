@@ -8,13 +8,10 @@ struct ScanReposSheet: View {
 
     @State private var rootPath = (NSHomeDirectory() as NSString).appendingPathComponent("Code")
     @State private var discovered: [String] = []
+    @State private var existingPaths: Set<String> = []
     @State private var selectedPaths: Set<String> = []
     @State private var isScanning = false
     @State private var hasScanned = false
-
-    private var existingPaths: Set<String> {
-        Set(store.repositories.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
-    }
 
     var body: some View {
         GlassSheetContainer {
@@ -49,6 +46,7 @@ struct ScanReposSheet: View {
                         Label(lang.t("选择...", "Choose..."), systemImage: "folder")
                     }
                     .buttonStyle(GlassSecondaryButtonStyle(size: .regular))
+                    .disabled(isScanning)
 
                     Button {
                         scan()
@@ -82,12 +80,10 @@ struct ScanReposSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .glassCard(padding: 20)
                 } else {
-                    let existing = existingPaths
                     SlimScrollView {
                         LazyVStack(spacing: 4) {
                             ForEach(discovered, id: \.self) { path in
-                                let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-                                let isExisting = existing.contains(standardized)
+                                let isExisting = existingPaths.contains(path)
                                 let isSelected = selectedPaths.contains(path)
                                 let repoName = (path as NSString).lastPathComponent
 
@@ -118,10 +114,7 @@ struct ScanReposSheet: View {
             HStack(spacing: 10) {
                 if !discovered.isEmpty {
                     Button {
-                        let existing = existingPaths
-                        selectedPaths = Set(discovered.filter {
-                            !existing.contains(URL(fileURLWithPath: $0).standardizedFileURL.path)
-                        })
+                        selectedPaths = Set(discovered).subtracting(existingPaths)
                     } label: {
                         Label(lang.t("全选未添加", "Select All New"), systemImage: "checkmark.circle")
                     }
@@ -146,24 +139,32 @@ struct ScanReposSheet: View {
                     }
                 }
                 .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
-                .disabled(selectedPaths.isEmpty)
+                .disabled(isScanning || selectedPaths.isEmpty)
             }
         }
         .frame(width: 600, height: 520)
+        .task(id: store.repositories.map(\.path)) {
+            let paths = store.repositories.map(\.path)
+            let existing = await Task.detached(priority: .userInitiated) {
+                Set(paths.map(WorktreePathHelper.canonicalPath))
+            }.value
+            guard !Task.isCancelled else { return }
+            existingPaths = existing
+            selectedPaths.subtract(existing)
+        }
     }
 
     private func scan() {
         isScanning = true
         hasScanned = true
         let target = rootPath
-        Task.detached {
-            let found = GitService.scanForRepositories(in: target, maxDepth: 3)
-            await MainActor.run {
-                discovered = found
-                let existing = Set(store.repositories.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
-                selectedPaths = Set(found.filter { !existing.contains(URL(fileURLWithPath: $0).standardizedFileURL.path) })
-                isScanning = false
-            }
+        Task {
+            let found = await Task.detached(priority: .userInitiated) {
+                GitService.scanForRepositories(in: target, maxDepth: 3)
+            }.value
+            discovered = found
+            selectedPaths = Set(found).subtracting(existingPaths)
+            isScanning = false
         }
     }
 }
