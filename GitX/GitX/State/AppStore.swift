@@ -1051,14 +1051,14 @@ final class AppStore {
     // MARK: - Group & Repository Management
 
     @discardableResult
-    func ensureGroup(named rawName: String) -> RepositoryGroup {
+    func ensureGroup(named rawName: String, persist: Bool = true) -> RepositoryGroup {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         if let existing = groups.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
             return existing
         }
         let group = RepositoryGroup(name: name, isExpanded: true, sortOrder: groups.count)
         groups.append(group)
-        saveCatalog()
+        if persist { saveCatalog() }
         return group
     }
 
@@ -1077,25 +1077,58 @@ final class AppStore {
         saveCatalog()
     }
 
-    func addRepository(path: String, name: String? = nil, groupId: UUID? = nil, selectAfter: Bool = false) async {
-        let normalized = WorktreePathHelper.canonicalPath(path)
-        if let existing = repositories.first(where: { WorktreePathHelper.canonicalPath($0.path) == normalized }) {
-            if selectAfter {
-                activeSession.selectedDestination = .repository(existing.id)
+    private func registerRepositories(
+        _ paths: [String], create: (_ inputIndex: Int, _ path: String) -> SavedRepository
+    ) async -> (first: SavedRepository?, added: Int) {
+        guard !paths.isEmpty else { return (nil, 0) }
+        while true {
+            let snapshot = repositories
+            let plan = await Task.detached(priority: .userInitiated) {
+                RepositoryImportPlan(existing: snapshot, requested: paths)
+            }.value
+            // Another import, move or removal may have finished during disk I/O.
+            guard snapshot == repositories else { continue }
+            var updated = snapshot
+            for addition in plan.additions {
+                updated.append(create(addition.inputIndex, addition.path))
             }
-            showToast(L10n.t("仓库 \(existing.name) 已在列表中", "\(existing.name) is already in the list"))
-            return
+            // All new IDs exist before we link children, including child-first batches.
+            for relation in plan.relationships {
+                let index = relation.index
+                let parent = relation.parentIndex.map { updated[$0] }
+                updated[index].parentRepositoryId = parent?.id
+                if index >= snapshot.count, let parent {
+                    if updated[index].groupId == nil { updated[index].groupId = parent.groupId }
+                    updated[index].accentIndex = parent.accentIndex
+                }
+            }
+            if updated != snapshot {
+                let oldRoots = topLevelRepositories.map(\.id)
+                repositories = updated
+                for index in snapshot.indices where snapshot[index].parentRepositoryId != updated[index].parentRepositoryId {
+                    workspaceCache[updated[index].id]?.repository = updated[index]
+                }
+                saveCatalog()
+                if topLevelRepositories.map(\.id) != oldRoots {
+                    Task { await loadGlobalStats(force: true) }
+                }
+            }
+            return (plan.firstIndex.map { updated[$0] }, plan.additions.count)
         }
-        let repoName = name ?? (normalized as NSString).lastPathComponent
-        let repo = SavedRepository(name: repoName, path: normalized, groupId: groupId)
-        repositories.append(repo)
-        saveCatalog()
-        await refreshStatus(for: repo.id)
-        if selectAfter {
-            activeSession.selectedDestination = .repository(repo.id)
+    }
+
+    func addRepository(path: String, name: String? = nil, groupId: UUID? = nil, selectAfter: Bool = false) async {
+        let result = await registerRepositories([path]) { _, canonical in
+            SavedRepository(name: name ?? (canonical as NSString).lastPathComponent, path: canonical, groupId: groupId)
         }
-        showToast(L10n.t("已添加仓库 \(repoName)", "Added repository \(repoName)"))
-        Task { await loadGlobalStats(force: true) }
+        guard let repo = result.first else { return }
+        if result.added > 0 {
+            await refreshStatus(for: repo.id)
+            showToast(L10n.t("已添加仓库 \(repo.name)", "Added repository \(repo.name)"))
+        } else {
+            showToast(L10n.t("仓库 \(repo.name) 已在列表中", "\(repo.name) is already in the list"))
+        }
+        if selectAfter { openRepository(repo.id) }
     }
 
     func addLocalRepositoryPanel() {
@@ -1107,17 +1140,19 @@ final class AppStore {
         panel.message = L10n.t("请选择一个或多个本地 Git 仓库目录", "Select one or more local Git repository directories")
 
         guard panel.runModal() == .OK else { return }
-        let urls = panel.urls
+        let paths = panel.urls.map(\.path)
         Task {
-            var added = 0
-            for url in urls {
-                if GitService.isGitRepository(at: url.path) {
-                    await addRepository(path: url.path, selectAfter: urls.count == 1)
-                    added += 1
-                }
-            }
-            if added == 0 {
+            let valid = await Task.detached(priority: .userInitiated) {
+                paths.filter { GitService.isGitRepository(at: $0) }
+            }.value
+            if valid.isEmpty {
                 showToast(L10n.t("所选目录不是有效的 Git 仓库（缺少 .git）", "Selected directory is not a valid Git repository (missing .git)"), isError: true)
+            } else if paths.count == 1, let path = valid.first {
+                await addRepository(path: path, selectAfter: true)
+            } else {
+                await importRepositories(valid.map {
+                    SourcetreeImportItem(name: ($0 as NSString).lastPathComponent, path: $0, groupName: nil, existsOnDisk: true)
+                })
             }
         }
     }
@@ -1143,26 +1178,19 @@ final class AppStore {
     }
 
     func importRepositories(_ items: [SourcetreeImportItem]) async {
-        var addedCount = 0
-        let existingPaths = Set(repositories.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
-
-        for item in items {
-            let normalized = URL(fileURLWithPath: item.path).standardizedFileURL.path
-            guard !existingPaths.contains(normalized) else { continue }
+        let result = await registerRepositories(items.map(\.path)) { offset, canonical in
+            let item = items[offset]
             var groupId: UUID?
             if let groupName = item.groupName, !groupName.isEmpty {
-                groupId = ensureGroup(named: groupName).id
+                groupId = ensureGroup(named: groupName, persist: false).id
             }
-            let repo = SavedRepository(name: item.name, path: normalized, groupId: groupId)
-            repositories.append(repo)
-            addedCount += 1
+            return SavedRepository(name: item.name, path: canonical, groupId: groupId)
         }
 
+        let addedCount = result.added
         if addedCount > 0 {
-            saveCatalog()
             await refreshAllStatuses()
             showToast(L10n.t("成功导入 \(addedCount) 个仓库", "Imported \(addedCount) repositories"))
-            Task { await loadGlobalStats(force: true) }
         } else {
             showToast(L10n.t("没有新的仓库需要导入", "No new repositories to import"))
         }
@@ -1172,49 +1200,39 @@ final class AppStore {
 
     @discardableResult
     func openWorktree(_ worktree: GitWorktree, from sourceRepo: SavedRepository, inNewWindow: Bool = false) async -> UUID? {
-        let targetCanonical = WorktreePathHelper.canonicalPath(worktree.path)
-        if let existing = repositories.first(where: { WorktreePathHelper.canonicalPath($0.path) == targetCanonical }) {
-            if inNewWindow {
-                return openNewWindow(with: existing.id)
+        let result = await registerRepositories([worktree.path]) { _, canonical in
+            let source = repositories.first { $0.id == sourceRepo.id } ?? sourceRepo
+            if worktree.isMain {
+                return SavedRepository(
+                    name: worktree.directoryName,
+                    path: canonical,
+                    groupId: source.groupId,
+                    accentIndex: source.accentIndex
+                )
             }
-            openRepository(existing.id)
-            return nil
-        }
-
-        let created: SavedRepository
-        if worktree.isMain {
-            created = SavedRepository(
-                name: worktree.directoryName,
-                path: targetCanonical,
-                groupId: sourceRepo.groupId,
-                accentIndex: sourceRepo.accentIndex
-            )
-        } else {
-            let parentId = sourceRepo.parentRepositoryId ?? sourceRepo.id
-            let parentRepo = repositories.first(where: { $0.id == parentId }) ?? sourceRepo
+            let parentId = source.parentRepositoryId ?? source.id
+            let parentRepo = repositories.first(where: { $0.id == parentId }) ?? source
             let displayName: String
             if let branch = worktree.branch, !branch.isEmpty {
                 displayName = "\(parentRepo.name) · \(branch)"
             } else {
                 displayName = worktree.directoryName
             }
-            created = SavedRepository(
+            return SavedRepository(
                 name: displayName,
-                path: targetCanonical,
+                path: canonical,
                 groupId: parentRepo.groupId,
                 accentIndex: parentRepo.accentIndex,
                 parentRepositoryId: parentRepo.id
             )
         }
 
-        repositories.append(created)
-        saveCatalog()
-        await refreshStatus(for: created.id)
-
+        guard let repo = result.first else { return nil }
+        if result.added > 0 { await refreshStatus(for: repo.id) }
         if inNewWindow {
-            return openNewWindow(with: created.id)
+            return openNewWindow(with: repo.id)
         }
-        openRepository(created.id)
+        openRepository(repo.id)
         return nil
     }
 
