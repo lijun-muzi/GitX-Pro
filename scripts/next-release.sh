@@ -23,5 +23,6 @@ if git show-ref --verify --quiet "refs/tags/v$version"; then
 fi
 
 # v0.1.5 was build 6. GitHub preserves the run number on retries.
-[[ "${GITHUB_RUN_NUMBER:?}" =~ ^[1-9][0-9]*$ ]]
+[[ "${GITHUB_RUN_NUMBER:?}" =~ ^[1-9][0-9]{0,17}$ ]] ||
+  { echo "Invalid GitHub run number." >&2; exit 1; }
 printf 'version=%s\nbuild=%s\nprevious=%s\n' "$version" "$((6 + GITHUB_RUN_NUMBER))" "$previous"
