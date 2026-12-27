@@ -158,6 +158,40 @@ struct WorkspaceLoadingTests {
         }
     }
 
+    @Test func remoteScopeOnlyAddsCommitsAndKeepsSharedBadgesSearchable() async throws {
+        try await withDemo { model, _ in
+            let path = model.repository.path
+            let git = GitRunner.shared
+            try await git.run(args: ["branch", "origin/twin"], in: path)
+            for name in ["twin", "shared"] {
+                try await git.run(args: ["update-ref", "refs/remotes/origin/\(name)", "HEAD"], in: path)
+            }
+            let result = try await git.run(args: ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Remote demo"], in: path)
+            let remoteOnly = result.stdout.trimmingCharacters(in: .newlines)
+            try await git.run(args: ["update-ref", "refs/remotes/origin/extra", remoteOnly], in: path)
+
+            for all in [true, false] {
+                for include in [true, false] {
+                    model.historyAllBranches = all
+                    model.historyIncludeRemotes = include
+                    model.historySearch = HistorySearch()
+                    await model.loadHistory(reset: true)
+                    #expect(model.commits.count == (all && include ? 2 : 1))
+                    #expect(model.commits.contains { $0.hash == remoteOnly } == (all && include))
+                    model.historySearch = HistorySearch(ref: "origin/shared")
+                    await model.loadHistory(reset: true)
+                    try #require(model.commits.count == 1)
+                    let refs = model.commits[0].refs
+                    #expect(refs.contains(GitRef(kind: .localBranch, name: "origin/twin")))
+                    #expect(refs.contains(GitRef(kind: .remoteBranch, name: "origin/twin")))
+                    model.historySearch = HistorySearch(ref: "origin/extra")
+                    await model.loadHistory(reset: true)
+                    #expect(model.commits.map(\.hash) == (all && include ? [remoteOnly] : []))
+                }
+            }
+        }
+    }
+
     @Test func dashboardTotalsIgnoreSearchAndExcludeLinkedWorktrees() {
         let repo = SavedRepository(name: "Demo", path: "/demo/one")
         let child = SavedRepository(name: "Child", path: "/demo/child", parentRepositoryId: repo.id)

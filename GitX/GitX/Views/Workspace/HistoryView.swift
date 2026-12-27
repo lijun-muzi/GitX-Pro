@@ -32,10 +32,10 @@ struct HistoryView: View {
         case all = "所有分支"
         case current = "当前分支"
         var id: String { rawValue }
-        func title(in lang: AppLanguage) -> String {
+        func title(in lang: AppLanguage, compact: Bool) -> String {
             switch self {
-            case .all: return lang.t("所有分支", "All Branches")
-            case .current: return lang.t("当前分支", "Current Branch")
+            case .all: return lang.t("所有分支", compact ? "All" : "All Branches")
+            case .current: return lang.t("当前分支", compact ? "Current" : "Current Branch")
             }
         }
     }
@@ -46,7 +46,7 @@ struct HistoryView: View {
             let isCompact = WorkspaceLayoutMetrics.isHistoryCompact(for: historyWidth)
             let columns = HistoryColumns(viewport: viewportWidth ?? max(1, historyWidth - 32),
                                          lanes: model.maxLanesOverall, overrides: widths)
-            let wrapSearch = historyWidth < (lang.isEnglish ? 925 : 750)
+            let wrapSearch = historyWidth < (lang.isEnglish ? 1030 : 800)
             let filterLayout = wrapSearch
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                 : AnyLayout(HStackLayout(spacing: 10))
@@ -133,18 +133,29 @@ struct HistoryView: View {
                         }
                     }
                 ),
-                label: { $0.title(in: lang) },
+                label: { $0.title(in: lang, compact: isCompact) },
                 compact: isCompact
             )
 
-            GlassFilterTogglePill(
-                title: lang.t("显示远程", isCompact ? "Remotes" : "Show Remotes"),
-                icon: "cloud",
-                isOn: $model.historyIncludeRemotes,
-                compact: isCompact
-            )
-            .onChange(of: model.historyIncludeRemotes) { _, _ in
-                Task { await model.loadHistory(reset: true) }
+            // Only the all-branches traversal uses remote-tracking branches as starting points.
+            if model.historyAllBranches {
+                let help = lang.t(
+                    "包含仅从远程跟踪分支可达的提交。关闭后，已有提交的远程标记仍会显示，也可按远程名称搜索。",
+                    "Include commits reachable only from remote-tracking branches. Turning this off keeps remote badges and ref searches on the remaining commits."
+                )
+                GlassFilterTogglePill(
+                    title: isCompact ? lang.t("远程独有提交", "Remote-Only Commits")
+                                     : lang.t("包含远程独有提交", "Include Remote-Only Commits"),
+                    icon: "cloud",
+                    isOn: $model.historyIncludeRemotes,
+                    compact: isCompact
+                )
+                .help(help)
+                .accessibilityHint(help)
+                .accessibilityAddTraits(model.historyIncludeRemotes ? .isSelected : [])
+                .onChange(of: model.historyIncludeRemotes) { _, _ in
+                    Task { await model.loadHistory(reset: true) }
+                }
             }
 
             GlassFilterTogglePill(
@@ -409,7 +420,7 @@ struct HistoryView: View {
                 }
             }
 
-            Self.descriptionCell(row.commit, width: columns[.description], scheme: scheme, help: DescriptionHelp.init)
+            Self.descriptionCell(row.commit, width: columns[.description], scheme: scheme, language: lang, help: DescriptionHelp.init)
                 .frame(height: rowHeight)
 
             Text(columns[.commit] >= 300 ? row.commit.hash : row.commit.shortHash)
@@ -489,24 +500,45 @@ struct HistoryView: View {
         }
     }
 
+    static func refHelp(_ ref: GitRef, language: AppLanguage) -> String {
+        let type: String
+        switch ref.kind {
+        case .head: type = language.t("当前位置 HEAD", "Current HEAD")
+        case .localBranch: type = language.t("本地分支", "Local branch")
+        case .remoteBranch: type = language.t("远程跟踪分支", "Remote-tracking branch")
+        case .tag: type = language.t("标签", "Tag")
+        }
+        return "\(type) · \(ref.name)"
+    }
+
     /// Sibling regions keep the description's help from masking the individual badges.
     static func descriptionCell<Help: ViewModifier>(
-        _ commit: GitCommit, width: CGFloat, scheme: ColorScheme, help: @escaping (String) -> Help
+        _ commit: GitCommit, width: CGFloat, scheme: ColorScheme, language: AppLanguage = L10n.current,
+        help: @escaping (String) -> Help
     ) -> some View {
         // Leave room for the subject even when several long refs point at one commit.
         let limit = min(4, max(1, Int((width - 100) / 145)))
+        let labels = commit.refs.map { refHelp($0, language: language) }
+        let description = [labels.joined(separator: "\n"), commit.subject, commit.body]
+            .filter { !$0.isEmpty }.joined(separator: "\n\n")
         return HStack(spacing: 5) {
             ForEach(commit.refs.prefix(limit)) { ref in
+                let label = refHelp(ref, language: language)
                 refBadge(ref, maxLabelWidth: min(115, width * 0.3), scheme: scheme)
-                    .modifier(help(ref.name))
+                    .accessibilityLabel(Text(verbatim: label))
+                    .modifier(help(label))
+            }
+            if commit.refs.count > limit {
+                let hidden = labels.dropFirst(limit).joined(separator: "\n")
+                Text("+\(commit.refs.count - limit)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(GlassPalette(scheme: scheme).secondary)
+                    .fixedSize()
+                    .padding(.vertical, 2)
+                    .accessibilityLabel(Text(verbatim: hidden))
+                    .modifier(help(hidden))
             }
             HStack(spacing: 5) {
-                if commit.refs.count > limit {
-                    Text("+\(commit.refs.count - limit)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(GlassPalette(scheme: scheme).secondary)
-                        .fixedSize()
-                }
                 Text(commit.subject)
                     .font(.system(size: 12, weight: commit.refs.contains(where: { $0.kind == .head }) ? .bold : .regular))
                     .foregroundStyle(.primary)
@@ -514,7 +546,7 @@ struct HistoryView: View {
                 Spacer(minLength: 8)
             }
             .frame(maxHeight: .infinity)
-            .modifier(help(commit.descriptionHelp))
+            .modifier(help(description))
         }
         .padding(.horizontal, 9)
         .frame(width: width, alignment: .leading)
