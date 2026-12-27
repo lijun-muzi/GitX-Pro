@@ -172,7 +172,7 @@ struct BranchesStashesView: View {
 
                 VStack(alignment: .leading, spacing: 2.5) {
                     HStack(spacing: 6) {
-                        Text(branch.name)
+                        Text(branch.shortName)
                             .font(.system(size: 13, weight: branch.isCurrent ? .bold : .medium))
                         if branch.isCurrent {
                             StatusBadgePill(text: lang.t("当前", "Current"), tint: Color(hex: 0x10B981), filled: true)

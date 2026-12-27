@@ -3,6 +3,34 @@ import Testing
 @testable import GitX
 
 struct RefSafetyTests {
+    @Test(arguments: [true, false])
+    func branchListsKeepRealHEADNamesAndExcludeDefaultAliases(warnAmbiguous: Bool) async throws {
+        try await withDemo { demo in
+            try await demo.git("config", "core.warnAmbiguousRefs", warnAmbiguous ? "true" : "false")
+            try await demo.git("switch", "-c", "team/HEAD")
+            try await demo.git("branch", "team/HEAD2")
+            try await demo.git("branch", "origin/peer/HEAD")
+            try await demo.git("branch", "origin/trunk")
+            try await demo.git("tag", "team/HEAD")
+            for remote in ["origin/trunk", "origin/peer/HEAD", "backup/HEAD", "backup/trunk"] {
+                try await demo.git("update-ref", "refs/remotes/\(remote)", "HEAD")
+            }
+            try await demo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+            let branches = try await GitService.branches(at: demo.path, runner: demo.runner)
+            #expect(branches.first?.shortName == "team/HEAD")
+            #expect(branches.filter(\.isCurrent).map(\.shortName) == ["team/HEAD"])
+            #expect(Set(branches.map(\.id)).count == branches.count)
+            let all = RefDrawerResults(query: "", branches: branches, worktrees: [], stashes: [], tags: [])
+            #expect(Set(all.local.map(\.shortName)) == ["main", "team/HEAD", "team/HEAD2", "origin/peer/HEAD", "origin/trunk"])
+            #expect(Set(all.remote.map(\.shortName)) == ["origin/trunk", "origin/peer/HEAD", "backup/HEAD", "backup/trunk"])
+            let matches = RefDrawerResults(query: "peer/HEAD", branches: branches, worktrees: [], stashes: [], tags: [])
+            #expect(matches.local.map(\.shortName) == ["origin/peer/HEAD"])
+            #expect(matches.remote.map(\.shortName) == ["origin/peer/HEAD"])
+            let rows = BranchTreeRow.visibleRows(all.remote, expanded: ["origin", "origin/peer", "backup"])
+            #expect(rows.filter { $0.title == "HEAD" }.map(\.path) == ["backup/HEAD", "origin/peer/HEAD"])
+        }
+    }
+
     @Test(arguments: ["release", "tags/release", "refs/tags/release"])
     func tagOperationsUseExactRefAndUnpeeledObject(name: String) async throws {
         try await withDemo { demo in
@@ -151,7 +179,7 @@ struct RefSafetyTests {
             try #require(directory.resolvingSymlinksInPath().path == directory.path)
         }
         let runner = GitRunner(environment: [
-            "HOME": home.path, "XDG_CONFIG_HOME": home.path, "GIT_CEILING_DIRECTORIES": home.path,
+            "HOME": home.path, "TMPDIR": home.path, "XDG_CONFIG_HOME": home.path, "GIT_CEILING_DIRECTORIES": home.path,
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
             "GIT_ALLOW_PROTOCOL": "file", "GIT_SSH_COMMAND": "/usr/bin/false",
             "GIT_AUTHOR_NAME": "Demo", "GIT_COMMITTER_NAME": "Demo",

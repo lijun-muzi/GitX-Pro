@@ -934,30 +934,34 @@ enum GitService {
 
     // MARK: - Branches
 
-    static func branches(at path: String) async throws -> [GitBranch] {
-        let sep = "\u{1f}"
-        let format = "%(refname:short)\(sep)%(refname)\(sep)%(HEAD)\(sep)%(upstream:short)\(sep)%(upstream:track)\(sep)%(objectname:short)\(sep)%(contents:subject)\(sep)%(committerdate:unix)"
-        let result = try await GitRunner.shared.run(
+    static func branches(at path: String, runner: GitRunner = .shared) async throws -> [GitBranch] {
+        let format = [
+            "%(refname:short)", "%(refname)", "%(HEAD)", "%(upstream:short)", "%(upstream:track)",
+            "%(objectname:short)", "%(symref)", "%(committerdate:unix)", "%(contents:subject)"
+        ].joined(separator: "%00")
+        let result = try await runner.run(
             args: ["for-each-ref", "--format=\(format)", "refs/heads", "refs/remotes"],
             in: path
         )
 
         var list: [GitBranch] = []
         for line in result.stdout.split(separator: "\n") {
-            let fields = line.split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
-            guard fields.count >= 8 else { continue }
-            let displayName = fields[0]
+            let fields = line.split(separator: "\0", maxSplits: 8, omittingEmptySubsequences: false).map(String.init)
+            guard fields.count == 9 else { continue }
             let fullRef = fields[1]
-            if displayName.hasSuffix("/HEAD") { continue }
-            let isRemote = fullRef.hasPrefix("refs/remotes/")
-            let shortName = String(fullRef.dropFirst(isRemote ? "refs/remotes/".count : "refs/heads/".count))
+            let isRemote = fullRef.utf8.starts(with: "refs/remotes/".utf8)
+            guard isRemote || fullRef.utf8.starts(with: "refs/heads/".utf8) else { continue }
+            // Git can shorten both the default alias and a real remote team/HEAD to their parent.
+            if isRemote && !fields[6].isEmpty && fullRef.hasSuffix("/HEAD") { continue }
+            let prefix = isRemote ? "refs/remotes/" : "refs/heads/"
+            let shortName = String(decoding: fullRef.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
             let isCurrent = fields[2].trimmingCharacters(in: .whitespaces) == "*"
             let upstream = fields[3].isEmpty ? nil : fields[3]
             let track = fields[4]
             let (ahead, behind) = parseTrackCounts(track)
             let ts = TimeInterval(fields[7])
             list.append(GitBranch(
-                name: displayName,
+                name: fields[0],
                 shortName: shortName,
                 isRemote: isRemote,
                 isCurrent: isCurrent,
@@ -965,14 +969,14 @@ enum GitService {
                 ahead: ahead,
                 behind: behind,
                 lastCommitHash: fields[5],
-                lastCommitSubject: fields[6],
+                lastCommitSubject: fields[8],
                 lastCommitDate: ts.map { Date(timeIntervalSince1970: $0) }
             ))
         }
         return list.sorted { lhs, rhs in
             if lhs.isCurrent != rhs.isCurrent { return lhs.isCurrent }
             if lhs.isRemote != rhs.isRemote { return !lhs.isRemote }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            return lhs.shortName.localizedStandardCompare(rhs.shortName) == .orderedAscending
         }
     }
 
