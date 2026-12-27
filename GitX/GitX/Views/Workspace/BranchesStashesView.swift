@@ -400,7 +400,7 @@ struct BranchesStashesView: View {
                                     .font(.system(size: 11))
                                     .foregroundStyle(.tertiary)
                                 Button(lang.t("推送", "Push")) {
-                                    Task { await model.pushTag(tag.name) }
+                                    Task { await model.pushTag(tag) }
                                 }
                                 .buttonStyle(GlassSecondaryButtonStyle(size: .compact))
                                 GlassCircleIconButton(
@@ -410,7 +410,7 @@ struct BranchesStashesView: View {
                                     isDestructive: true,
                                     help: lang.t("删除标签", "Delete Tag")
                                 ) {
-                                    Task { await model.deleteTag(tag.name) }
+                                    Task { await model.deleteTag(tag) }
                                 }
                             }
                             .padding(.horizontal, 12)

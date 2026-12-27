@@ -590,10 +590,10 @@ struct RepoRefDrawerView: View {
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .help(tag.name)
         .contextMenu {
-            Button(lang.t("推送标签", "Push Tag")) { Task { await model.pushTag(tag.name) } }
+            Button(lang.t("推送标签", "Push Tag")) { Task { await model.pushTag(tag) } }
             Button(lang.t("复制标签名", "Copy Tag Name")) { model.copyToClipboard(tag.name, label: lang.t("已复制标签名", "Copied tag name")) }
             Divider()
-            Button(lang.t("删除标签", "Delete Tag"), role: .destructive) { Task { await model.deleteTag(tag.name) } }
+            Button(lang.t("删除标签", "Delete Tag"), role: .destructive) { Task { await model.deleteTag(tag) } }
         }
     }
 }

@@ -16,8 +16,12 @@ struct GitBranch: Identifiable, Hashable, Sendable {
 }
 
 struct GitTag: Identifiable, Hashable, Sendable {
-    var id: String { name }
-    let name: String
+    static let prefix = "refs/tags/"
+    var id: String { fullRef }
+    var name: String { String(decoding: fullRef.utf8.dropFirst(Self.prefix.utf8.count), as: UTF8.self) }
+    let fullRef: String
+    /// The exact ref value. An annotated tag points to its tag object, not the peeled commit.
+    let objectID: String
     let targetHash: String
     let message: String
     let date: Date?

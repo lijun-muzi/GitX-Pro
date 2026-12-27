@@ -2509,17 +2509,17 @@ final class RepositoryWorkspaceModel {
         }
     }
 
-    func deleteTag(_ name: String) async {
-        await performAction(L10n.t("删除标签 \(name)", "Delete tag \(name)")) {
-            try await GitService.deleteTag(at: self.repository.path, name: name)
+    func deleteTag(_ tag: GitTag) async {
+        await performAction(L10n.t("删除标签 \(tag.name)", "Delete tag \(tag.name)")) {
+            try await GitService.deleteTag(at: self.repository.path, tag: tag)
             await self.loadBranchesAndMeta(force: true)
             if self.historyLoadedOnce { await self.loadHistory(reset: true) }
         }
     }
 
-    func pushTag(_ name: String) async {
-        await performAction(L10n.t("推送标签 \(name)", "Push tag \(name)")) {
-            try await GitService.pushTag(at: self.repository.path, name: name)
+    func pushTag(_ tag: GitTag) async {
+        await performAction(L10n.t("推送标签 \(tag.name)", "Push tag \(tag.name)")) {
+            try await GitService.pushTag(at: self.repository.path, tag: tag)
         }
     }
 
