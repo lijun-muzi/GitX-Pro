@@ -849,6 +849,251 @@ struct InterfaceStyleTests {
         }
     }
 
+    // Exercise the actual strip monitor. Offscreen windows may not receive
+    // forwarded events, so assert the session state rather than delivery counts.
+    private final class TabMouseEvent: NSEvent, @unchecked Sendable {
+        weak var target: NSWindow?
+        var kind: NSEvent.EventType = .otherMouseDown
+        var button = 2
+        var point = NSPoint.zero
+        override var window: NSWindow? { target }
+        override var type: NSEvent.EventType { kind }
+        override var buttonNumber: Int { button }
+        override var locationInWindow: NSPoint { point }
+        override var modifierFlags: NSEvent.ModifierFlags { [] }
+        override var clickCount: Int { 1 }
+    }
+
+    private final class TabInputWindow: NSWindow {
+        override func sendEvent(_ event: NSEvent) {
+            // Do not let synthetic clicks enter native drag or context menu tracking.
+            if event is TabMouseEvent || event.type == .keyDown { return }
+            super.sendEvent(event)
+        }
+
+        func send(_ type: NSEvent.EventType, at point: NSPoint, button: Int = 2) {
+            let event = TabMouseEvent()
+            event.target = self
+            event.point = point
+            event.kind = type
+            event.button = button
+            NSApplication.shared.sendEvent(event)
+        }
+
+        func click(_ point: NSPoint) {
+            send(.otherMouseDown, at: point)
+            send(.otherMouseUp, at: point)
+        }
+    }
+
+    private func tabWindow(_ store: AppStore, _ session: WindowSession, width: CGFloat = 840,
+                           disabled: Bool = false) -> TabInputWindow {
+        let window = TabInputWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 52),
+                                    styleMask: .borderless, backing: .buffered, defer: false)
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ActiveRepoTabBar(titlebarHeight: 52)
+            .environment(store).environment(session).glassInterface().disabled(disabled))
+        host.sizingOptions = []
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    private func tabLabel(_ id: UUID, in window: NSWindow) throws -> NSView {
+        let host = try #require(window.contentView)
+        return try #require(descendants(host).first { $0.identifier?.rawValue == "repository-tab-\(id)" })
+    }
+
+    @Test(arguments: ["icon", "title", "close", "padding"])
+    func middleClickClosesOnlyTheBackgroundWorktreeOnRelease(area: String) async throws {
+        try await withDemo { persistence, alpha, beta in
+            let store = AppStore(persistence: persistence)
+            var linked = beta
+            linked.parentRepositoryId = alpha.id
+            store.repositories = [alpha, linked]
+            let session = store.primarySession
+            store.openRepository(linked.id, in: session)
+            store.openRepository(alpha.id, in: session)
+            let window = tabWindow(store, session)
+            defer { window.close() }
+            let tab = try tabLabel(linked.id, in: window)
+            let rect = tab.convert(tab.bounds, to: nil)
+            let x = switch area {
+            case "icon": rect.minX + 15
+            case "close": rect.maxX + 8
+            case "padding": rect.maxX + 19
+            default: rect.midX
+            }
+            let point = NSPoint(x: x, y: rect.midY)
+            window.send(.otherMouseDown, at: point)
+            window.send(.otherMouseDragged, at: NSPoint(x: x + 1, y: rect.midY + 1))
+            window.send(.otherMouseDragged, at: NSPoint(x: x + 3, y: rect.midY + 4))
+            #expect(session.openTabRepoIds == [linked.id, alpha.id])
+            #expect(session.selectedDestination == .repository(alpha.id))
+            window.send(.otherMouseUp, at: point)
+            #expect(session.openTabRepoIds == [alpha.id])
+            window.send(.otherMouseUp, at: point)
+            #expect(session.openTabRepoIds == [alpha.id])
+            #expect(session.recentRepoIds == [alpha.id])
+            #expect(session.selectedDestination == .repository(alpha.id))
+        }
+    }
+
+    @Test func middleClickIgnoresGapsPinsOtherButtonsAndCancelledGestures() async throws {
+        try await withDemo { persistence, alpha, beta in
+            let store = AppStore(persistence: persistence)
+            store.repositories = [alpha, beta]
+            let session = store.primarySession
+            store.openRepository(alpha.id)
+            store.openRepository(beta.id)
+            store.togglePinTab(alpha.id)
+            let window = tabWindow(store, session)
+            defer { window.close() }
+            let tab = try tabLabel(beta.id, in: window)
+            let rect = tab.convert(tab.bounds, to: nil)
+            let point = NSPoint(x: rect.midX, y: rect.midY)
+            let gap = NSPoint(x: rect.minX - 2, y: rect.midY)
+            let pinned = try tabLabel(alpha.id, in: window)
+            let pin = pinned.convert(NSPoint(x: pinned.bounds.midX, y: pinned.bounds.midY), to: nil)
+            window.click(pin)
+            window.click(gap)
+            window.send(.leftMouseDown, at: point, button: 0)
+            window.send(.leftMouseUp, at: point, button: 0)
+            window.send(.rightMouseDown, at: point, button: 1)
+            window.send(.rightMouseUp, at: point, button: 1)
+            for button in [3, 4] {
+                window.send(.otherMouseDown, at: point, button: button)
+                window.send(.otherMouseUp, at: point, button: button)
+            }
+            #expect(session.openTabRepoIds == [alpha.id, beta.id])
+            #expect(session.selectedDestination == .repository(beta.id))
+            for off in [gap, pin, NSPoint(x: point.x + 6, y: point.y)] {
+                window.send(.otherMouseDown, at: point)
+                window.send(.otherMouseDragged, at: NSPoint(x: point.x + 3, y: point.y))
+                window.send(.otherMouseDragged, at: off)
+                window.send(.otherMouseUp, at: point)
+            }
+            let edge = NSPoint(x: rect.minX + 1, y: point.y)
+            window.send(.otherMouseDown, at: edge)
+            window.send(.otherMouseDragged, at: gap)
+            window.send(.otherMouseUp, at: edge)
+            window.send(.otherMouseDown, at: point)
+            window.send(.otherMouseUp, at: pin)
+            window.send(.otherMouseDown, at: point)
+            NSApplication.shared.sendEvent(try #require(NSEvent.keyEvent(
+                with: .keyDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                isARepeat: false, keyCode: 53
+            )))
+            window.send(.otherMouseUp, at: point)
+            window.send(.otherMouseDown, at: point)
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+            window.send(.otherMouseUp, at: point)
+            #expect(session.openTabRepoIds == [alpha.id, beta.id])
+            #expect(session.pinnedTabRepoIds == [alpha.id])
+            #expect(session.selectedDestination == .repository(beta.id))
+        }
+    }
+
+    @Test func middleClickUsesTheOriginatingSessionAndNormalLastTabBehavior() async throws {
+        try await withDemo { persistence, alpha, beta in
+            let store = AppStore(persistence: persistence)
+            store.repositories = [alpha, beta]
+            let primary = store.primarySession
+            store.openRepository(alpha.id)
+            store.openRepository(beta.id)
+            let otherID = store.openNewWindow(with: beta.id)
+            let other = try #require(store.session(for: otherID))
+            let first = tabWindow(store, primary)
+            let second = tabWindow(store, other)
+            defer { first.close(); second.close() }
+            let tab = try tabLabel(beta.id, in: first)
+            let peer = try tabLabel(beta.id, in: second)
+            let point = tab.convert(NSPoint(x: 12, y: 12), to: nil)
+            let otherPoint = peer.convert(NSPoint(x: 12, y: 12), to: nil)
+            first.send(.otherMouseDown, at: point)
+            second.send(.otherMouseUp, at: otherPoint)
+            first.send(.otherMouseUp, at: point)
+            #expect(primary.openTabRepoIds == [alpha.id, beta.id])
+            #expect(other.openTabRepoIds == [beta.id])
+            second.click(otherPoint)
+            #expect(store.session(for: otherID) == nil)
+            #expect(primary.openTabRepoIds == [alpha.id, beta.id])
+            first.click(point)
+            #expect(primary.selectedDestination == .repository(alpha.id))
+            first.contentView?.layoutSubtreeIfNeeded()
+            let last = try tabLabel(alpha.id, in: first)
+            first.click(last.convert(NSPoint(x: 12, y: 12), to: nil))
+            #expect(primary.selectedDestination == .dashboard)
+            #expect(primary.openTabRepoIds.isEmpty)
+        }
+    }
+
+    @Test func middleClickCannotTransferToAReopenedTabForTheSameRepository() async throws {
+        try await withDemo { persistence, alpha, beta in
+            let store = AppStore(persistence: persistence)
+            store.repositories = [alpha, beta]
+            let session = store.primarySession
+            store.openRepository(alpha.id)
+            store.openRepository(beta.id)
+            let window = tabWindow(store, session)
+            defer { window.close() }
+            let original = try tabLabel(beta.id, in: window)
+            let point = original.convert(NSPoint(x: 12, y: 12), to: nil)
+            window.send(.otherMouseDown, at: point)
+            store.closeTab(beta.id)
+            window.contentView?.layoutSubtreeIfNeeded()
+            store.openRepository(beta.id)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let replacement = try tabLabel(beta.id, in: window)
+            try #require(replacement !== original)
+            window.send(.otherMouseUp, at: point)
+            #expect(session.openTabRepoIds == [alpha.id, beta.id])
+            #expect(session.selectedDestination == .repository(beta.id))
+        }
+    }
+
+    @Test func middleClickRespectsDisabledAndScrolledTabBounds() async throws {
+        try await withDemo { persistence, alpha, beta in
+            let store = AppStore(persistence: persistence)
+            store.repositories = [alpha, beta]
+            let session = store.primarySession
+            store.openRepository(alpha.id)
+            store.openRepository(beta.id)
+            let disabled = tabWindow(store, session, disabled: true)
+            let window = tabWindow(store, session, width: 240)
+            defer { disabled.close(); window.close() }
+            let inactive = try tabLabel(beta.id, in: disabled)
+            disabled.click(inactive.convert(NSPoint(x: 12, y: 12), to: nil))
+            let tab = try tabLabel(alpha.id, in: window)
+            let scroll = try #require(tab.enclosingScrollView)
+            let clip = scroll.contentView
+            try #require(clip.documentRect.width > clip.bounds.width)
+            let point = tab.convert(NSPoint(x: 12, y: 12), to: nil)
+            window.send(.otherMouseDown, at: point)
+            let wheel = TabWheelEvent()
+            wheel.target = window
+            wheel.point = point
+            wheel.delta = -1
+            NSApplication.shared.sendEvent(wheel)
+            #expect(clip.bounds.minX > 0)
+            wheel.delta = 1
+            NSApplication.shared.sendEvent(wheel)
+            #expect(clip.bounds.minX == 0)
+            window.send(.otherMouseUp, at: point)
+            wheel.delta = -1
+            NSApplication.shared.sendEvent(wheel)
+            let hidden = tab.convert(NSPoint(x: 2, y: 12), to: nil)
+            try #require(!scroll.visibleRect.contains(scroll.convert(hidden, from: nil)))
+            window.click(hidden)
+            #expect(session.openTabRepoIds == [alpha.id, beta.id])
+            let visible = tab.convert(NSPoint(x: tab.bounds.maxX - 6, y: 12), to: nil)
+            window.click(visible)
+            #expect(session.openTabRepoIds == [beta.id])
+        }
+    }
+
     @Test(arguments: [0, GlassTransparency.standard])
     func diffDisclosureKeepsSelectionAndExpandsEachGapIndependently(transparency: Int) async throws {
         try await withDemo { _, demo, _ in

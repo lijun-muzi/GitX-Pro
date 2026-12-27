@@ -365,6 +365,13 @@ private struct ActiveRepoTabChip: View {
         store.activeTabDrag?.sourceSessionId == session.id && store.activeTabDrag?.repoId == repo.id
     }
 
+    private func closeTab() {
+        guard !session.pinnedTabRepoIds.contains(repo.id) else { return }
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+            store.closeTab(repo.id, in: session)
+        }
+    }
+
     var body: some View {
         let icon = store.iconPath(for: repo)
         let highlighted = isActive || effectiveHovered
@@ -421,6 +428,8 @@ private struct ActiveRepoTabChip: View {
                     previewTitle: repo.name,
                     accentColor: accent,
                     store: store,
+                    chipWidth: labelFrame?.width,
+                    onMiddleClose: isPinned || isScrolling || session.showQuickSwitcher ? nil : closeTab,
                     onPress: { down in
                         pressedTab = down ? repo.id : nil
                     },
@@ -435,11 +444,7 @@ private struct ActiveRepoTabChip: View {
             .actionPointer(isBeingDragged ? .grabActive : .grabIdle)
 
             if !isPinned {
-                Button {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                        store.closeTab(repo.id, in: session)
-                    }
-                } label: {
+                Button(action: closeTab) {
                     Image(systemName: "xmark")
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(.secondary)
@@ -541,6 +546,23 @@ private final class TabDragCoordinator {
 
     func unregister(_ view: TabDragSourceNSView) {
         entries.removeAll { $0.view == nil || $0.view === view }
+    }
+
+    // The drag view covers the label only. Use its live position and the
+    // measured width of the whole chip, including the separate close button.
+    func closeTarget(at point: NSPoint, in scroll: NSScrollView) -> TabDragSourceNSView? {
+        let local = scroll.convert(point, from: nil)
+        guard scroll.visibleRect.contains(local), Capsule().path(in: scroll.bounds).contains(local) else { return nil }
+        for box in entries {
+            guard let view = box.view, view.window === scroll.window,
+                  view.enclosingScrollView === scroll, !view.isHiddenOrHasHiddenAncestor,
+                  let width = view.chipWidth, view.onMiddleClose != nil,
+                  view.store?.activeTabDrag == nil else { continue }
+            var rect = view.convert(view.bounds, to: nil)
+            rect.size.width = width
+            if rect.contains(point) { return view }
+        }
+        return nil
     }
 
     func setBarHovered(_ hovered: Bool, view: NSView, in window: NSWindow) {
@@ -733,9 +755,17 @@ private struct TabBarHoverLockOverlay: NSViewRepresentable {
 
 @MainActor
 private final class TabBarHoverLockNSView: NSView {
+    private struct MiddlePress {
+        weak var source: TabDragSourceNSView?
+        let repoId: UUID
+        let point: NSPoint
+        let scrollOrigin: NSPoint
+    }
+
     private weak var trackedWindow: NSWindow?
     private var trackingArea: NSTrackingArea?
-    private var wheelMonitor: Any?
+    private var eventMonitor: Any?
+    private var middlePress: MiddlePress?
 
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -767,6 +797,7 @@ private final class TabBarHoverLockNSView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        middlePress = nil
         if let window {
             TabDragCoordinator.shared.setBarHovered(false, view: self, in: window)
         }
@@ -775,19 +806,68 @@ private final class TabBarHoverLockNSView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if trackedWindow !== window {
+            middlePress = nil
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: trackedWindow)
+            center.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
             TabDragCoordinator.shared.cleanupBar(view: self, in: trackedWindow)
             trackedWindow = window
+            if let window {
+                center.addObserver(self, selector: #selector(cancelMiddlePress(_:)),
+                                   name: NSWindow.didResignKeyNotification, object: window)
+                center.addObserver(self, selector: #selector(cancelMiddlePress(_:)),
+                                   name: NSApplication.didResignActiveNotification, object: nil)
+            }
         }
 
-        // One monitor covers tab labels, close buttons and gaps without intercepting clicks or drags.
-        if window != nil, wheelMonitor == nil {
-            wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                self?.scrollTabs(with: event) == true ? nil : event
+        // One local monitor for this strip. Its view never wins hit testing.
+        if window != nil, eventMonitor == nil {
+            eventMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.scrollWheel, .otherMouseDown, .otherMouseDragged, .otherMouseUp,
+                           .leftMouseDown, .rightMouseDown, .keyDown]
+            ) { [weak self] event in
+                self?.handle(event) == true ? nil : event
             }
-        } else if window == nil, let wheelMonitor {
-            NSEvent.removeMonitor(wheelMonitor)
-            self.wheelMonitor = nil
+        } else if window == nil, let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
         }
+    }
+
+    @objc private func cancelMiddlePress(_ notification: Notification) {
+        middlePress = nil
+    }
+
+    private func handle(_ event: NSEvent) -> Bool {
+        let press = middlePress
+        middlePress = nil
+        switch event.type {
+        case .scrollWheel: return scrollTabs(with: event)
+        case .otherMouseDown: break
+        case .otherMouseDragged, .otherMouseUp: guard press != nil else { return false }
+        default: return false
+        }
+        guard event.buttonNumber == 2, let window, event.window === window,
+              window.attachedSheet == nil, !isHiddenOrHasHiddenAncestor,
+              let scroll = enclosingScrollView,
+              let target = TabDragCoordinator.shared.closeTarget(at: event.locationInWindow, in: scroll)
+        else { return false }
+
+        let point = event.locationInWindow
+        let origin = scroll.contentView.bounds.origin
+        if event.type == .otherMouseDown {
+            middlePress = MiddlePress(source: target, repoId: target.repoId, point: point, scrollOrigin: origin)
+        } else if let press, press.source === target, press.repoId == target.repoId, press.scrollOrigin == origin,
+                  hypot(point.x - press.point.x, point.y - press.point.y) <= 5 {
+            // Keep the original down point through jitter. Once invalidated,
+            // a drag back onto this chip cannot re-arm a cancelled click.
+            if event.type == .otherMouseDragged {
+                middlePress = press
+            } else {
+                target.onMiddleClose?()
+            }
+        }
+        return true
     }
 
     private func scrollTabs(with event: NSEvent) -> Bool {
@@ -819,6 +899,8 @@ private struct TabDragSourceOverlay: NSViewRepresentable {
     let previewTitle: String
     let accentColor: Color
     let store: AppStore
+    let chipWidth: CGFloat?
+    let onMiddleClose: (() -> Void)?
     let onPress: (Bool) -> Void
     let onTap: () -> Void
     let onTearOff: (UUID, NSPoint) -> Void
@@ -836,6 +918,8 @@ private struct TabDragSourceOverlay: NSViewRepresentable {
         nsView.previewTitle = previewTitle
         nsView.accentColor = accentColor
         nsView.store = store
+        nsView.chipWidth = chipWidth
+        nsView.onMiddleClose = context.environment.isEnabled ? onMiddleClose : nil
         nsView.onPress = onPress
         nsView.onTap = onTap
         nsView.onTearOff = onTearOff
@@ -849,6 +933,8 @@ private final class TabDragSourceNSView: NSView {
     var previewTitle: String = ""
     var accentColor: Color = Color(hex: 0x3B82F6)
     weak var store: AppStore?
+    var chipWidth: CGFloat?
+    var onMiddleClose: (() -> Void)?
     var onPress: ((Bool) -> Void)?
     var onTap: (() -> Void)?
     var onTearOff: ((UUID, NSPoint) -> Void)?
