@@ -22,16 +22,24 @@ struct WeeklyTrendSeries: Hashable {
         return start..<max(start, min(saturday, through))
     }
 
-    func detail(at index: Int, language: AppLanguage) -> String {
+    func readout(at index: Int, language: AppLanguage) -> (dates: String, commits: String) {
         let dates = interval(at: index).formatted(.interval.year().month(.abbreviated).day().locale(language.locale))
         let count = points[index].count
         let commits = language.t("\(count) 次提交", count == 1 ? "1 commit" : "\(count) commits")
-        return "\(dates)  ·  \(commits)"
+        return (dates, commits)
     }
 
-    func hint(language: AppLanguage) -> String {
+    func detail(at index: Int, language: AppLanguage) -> String {
+        let value = readout(at: index, language: language)
+        return "\(value.dates)  ·  \(value.commits)"
+    }
+
+    func hint(language: AppLanguage, keyboard: Bool = false) -> String {
         if points.allSatisfy({ $0.count == 0 }) {
             return language.t("近 12 周暂无提交", "No commits in the last 12 weeks")
+        }
+        if keyboard {
+            return language.t("左右方向键选周，空格键固定或取消", "Use ← → to browse, Space to pin or unpin.")
         }
         return language.t("悬停查看每周提交，点击固定或取消", "Hover to inspect a week. Click to pin or unpin.")
     }
@@ -43,10 +51,17 @@ struct WeeklyTrendSeries: Hashable {
     }
 }
 
-struct WeeklyTrendSelection {
+struct WeeklyTrendSelection: Equatable {
+    enum Highlight { case none, preview, pinned }
+
     var preview: Int?
     private(set) var pinned: Int?
     var active: Int? { preview ?? pinned }
+
+    func highlight(at index: Int) -> Highlight {
+        guard active == index else { return .none }
+        return pinned == index ? .pinned : .preview
+    }
 
     mutating func toggle(_ index: Int) {
         if preview != index { preview = nil }
@@ -73,9 +88,11 @@ struct WeeklyTrendChart: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selection = WeeklyTrendSelection()
+    @State private var pointerFocus = false
     @FocusState private var focused: Bool
 
     private var palette: GlassPalette { GlassPalette(scheme: scheme) }
+    private var showsKeyboardFocus: Bool { focused && !pointerFocus }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -101,17 +118,25 @@ struct WeeklyTrendChart: View {
     private var readout: some View {
         HStack(spacing: 5) {
             if let index = selection.active {
-                if index == selection.pinned {
+                if selection.highlight(at: index) == .pinned {
                     Image(systemName: "pin.fill")
+                        .foregroundStyle(palette.accent)
                         .accessibilityLabel(lang.t("已固定", "Pinned"))
                 }
-                Text(series.detail(at: index, language: lang))
+                let value = series.readout(at: index, language: lang)
+                let commits = Text(value.commits).fontWeight(.semibold).foregroundStyle(palette.accent)
+                Text("\(value.dates)  ·  \(commits)")
                     .monospacedDigit()
             } else {
-                Text(series.hint(language: lang))
+                if showsKeyboardFocus {
+                    Image(systemName: "keyboard")
+                        .foregroundStyle(palette.accent)
+                        .accessibilityHidden(true)
+                }
+                Text(series.hint(language: lang, keyboard: showsKeyboardFocus))
             }
         }
-        .foregroundStyle(selection.active == nil ? palette.secondary : palette.accent)
+        .foregroundStyle(palette.secondary)
         .font(.system(size: 11.5, weight: .medium))
         .lineLimit(1)
         .minimumScaleFactor(0.8)
@@ -122,17 +147,17 @@ struct WeeklyTrendChart: View {
         Chart(series.points.indices, id: \.self) { index in
             let point = series.points[index]
             let week = PlottableValue.value(lang.t("周", "Week"), point.label)
-            let active = selection.active == index
+            let highlight = selection.highlight(at: index)
+            let tint = highlight == .pinned ? 0.10 : 0.06
             RectangleMark(x: week, width: .ratio(1))
-                .foregroundStyle(palette.accent.opacity(active ? 0.11 : 0))
+                .foregroundStyle(palette.accent.opacity(highlight == .none ? 0 : tint))
                 .cornerRadius(4)
             BarMark(x: week, y: .value(lang.t("提交数", "Commits"), point.count))
-                .foregroundStyle(palette.accent.mix(with: scheme == .dark ? .white : .black, by: active ? 0.24 : 0))
+                .foregroundStyle(palette.accent.mix(with: scheme == .dark ? .white : .black, by: highlight == .none ? 0 : 0.16))
                 .cornerRadius(3)
         }
         .chartXAxis {
             AxisMarks { value in
-                AxisGridLine()
                 AxisTick()
                 if value.index.isMultiple(of: labelStride) {
                     AxisValueLabel(collisionResolution: .disabled, orientation: .horizontal)
@@ -149,14 +174,30 @@ struct WeeklyTrendChart: View {
                     let plot = geometry[anchor]
                     hitArea(size: plot.size)
                         .position(x: plot.midX, y: plot.midY)
+                    if showsKeyboardFocus, let index = selection.active,
+                       let x = proxy.position(forX: series.points[index].label) {
+                        Capsule()
+                            .fill(palette.accent)
+                            .frame(width: min(14, plot.width / CGFloat(series.points.count) * 0.6), height: 2)
+                            .position(x: plot.minX + x, y: plot.minY + 3)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: selection.active)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: selection)
         .focusable()
         .focused($focused)
-        .onChange(of: focused) { if !focused { selection.preview = nil } }
+        .focusEffectDisabled()
+        .onChange(of: focused) {
+            if !focused {
+                selection.preview = nil
+                pointerFocus = false
+            }
+        }
         .onKeyPress(keys: [.leftArrow, .rightArrow, .space, .return, .escape]) { key in
+            pointerFocus = false
             switch key.key {
             case .leftArrow, .rightArrow:
                 selection.move(by: key.key == .leftArrow ? -1 : 1, count: series.points.count)
@@ -190,6 +231,7 @@ struct WeeklyTrendChart: View {
                 switch phase {
                 case .active(let point):
                     let index = WeeklyTrendSelection.index(at: point, size: size, count: series.points.count)
+                    if showsKeyboardFocus { pointerFocus = true }
                     if selection.preview != index { selection.preview = index }
                 case .ended:
                     selection.preview = nil
@@ -197,6 +239,7 @@ struct WeeklyTrendChart: View {
             }
             .onTapGesture { point in
                 if let index = WeeklyTrendSelection.index(at: point, size: size, count: series.points.count) {
+                    pointerFocus = true
                     focused = true
                     selection.toggle(index)
                 }

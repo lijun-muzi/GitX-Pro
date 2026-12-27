@@ -27,9 +27,14 @@ struct WeeklyTrendChartTests {
         for language in AppLanguage.allCases {
             let text = series.detail(at: 11, language: language)
             #expect(text.contains("2030") && text.contains("2031"))
+            let value = series.readout(at: 11, language: language)
+            #expect(value.commits == language.t("1 次提交", "1 commit"))
+            #expect(text == "\(value.dates)  ·  \(value.commits)")
         }
         #expect(series.detail(at: 11, language: .zhHans).hasSuffix("1 次提交"))
         #expect(series.hint(language: .en).contains("Hover"))
+        #expect(series.hint(language: .en, keyboard: true).contains("Space"))
+        #expect(series.hint(language: .zhHans, keyboard: true).contains("方向键"))
     }
 
     @Test func sundayAndEmptyWeeksStayInspectableWithoutInventingCommits() throws {
@@ -46,6 +51,7 @@ struct WeeklyTrendChartTests {
         #expect(series.detail(at: 11, language: .zhHans).hasSuffix("0 次提交"))
         #expect(series.hint(language: .zhHans) == "近 12 周暂无提交")
         #expect(series.hint(language: .en) == "No commits in the last 12 weeks")
+        #expect(series.hint(language: .en, keyboard: true) == series.hint(language: .en))
         #expect(WeeklyTrendSeries(stats: .empty, repositoryID: nil).points.isEmpty)
     }
 
@@ -107,6 +113,24 @@ struct WeeklyTrendChartTests {
         #expect(state.active == 7)
         state.toggle(7)
         #expect(state.active == nil)
+    }
+
+    @Test func onlyTheInspectedWeekIsEmphasizedAndBlurRestoresThePin() {
+        var state = WeeklyTrendSelection()
+        #expect((0..<12).allSatisfy { state.highlight(at: $0) == .none })
+        state.move(by: 1, count: 12)
+        #expect(state.highlight(at: 0) == .preview)
+        state.toggle(0)
+        #expect(state.highlight(at: 0) == .pinned)
+        state.move(by: 1, count: 12)
+        #expect(state.highlight(at: 0) == .none)
+        #expect(state.highlight(at: 1) == .preview)
+        state.preview = nil
+        #expect(state.highlight(at: 0) == .pinned)
+        #expect(state.highlight(at: 1) == .none)
+        state.preview = 0
+        state.toggle(0)
+        #expect(state.highlight(at: 0) == .preview)
     }
 
     @Test func keyboardNavigationStaysWithinBoundsAndCanGiveWayToThePointer() {
