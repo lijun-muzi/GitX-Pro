@@ -33,8 +33,8 @@ struct GlobalDashboardView: View {
                         )
                         HeroKPITile(
                             title: lang.t("待推送提交", "Unpushed Commits"),
-                            value: "\(overview.unpushed)",
-                            subtitle: overview.unpushed > 0 ? lang.t("领先远端", "Ahead of remote") : lang.t("已同步", "Synced")
+                            value: "\(overview.unpushedCommits)",
+                            subtitle: overview.unpushedCommits > 0 ? lang.t("领先远端", "Ahead of remote") : lang.t("已同步", "Synced")
                         )
                         HeroKPITile(
                             title: lang.t("今日提交", "Commits Today"),

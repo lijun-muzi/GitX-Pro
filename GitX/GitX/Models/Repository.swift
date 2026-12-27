@@ -164,6 +164,7 @@ struct RepositoryOverview {
     private(set) var total = 0
     private(set) var dirty = 0
     private(set) var unpushed = 0
+    private(set) var unpushedCommits = 0
     private(set) var missing = 0
     private(set) var visible: [SavedRepository] = []
 
@@ -176,7 +177,10 @@ struct RepositoryOverview {
             let hasUnpushed = !isMissing && status?.hasUnpushed == true
             total += 1
             if isDirty { dirty += 1 }
-            if hasUnpushed { unpushed += 1 }
+            if hasUnpushed, let status {
+                unpushed += 1
+                unpushedCommits += status.aheadCount
+            }
             if isMissing { missing += 1 }
             switch filter {
             case .dirty where !isDirty, .unpushed where !hasUnpushed, .missing where !isMissing:

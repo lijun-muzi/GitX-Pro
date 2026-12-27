@@ -170,7 +170,26 @@ struct WorkspaceLoadingTests {
         #expect(overview.total == 2)
         #expect(overview.dirty == 1)
         #expect(overview.unpushed == 1)
+        #expect(overview.unpushedCommits == 2)
         #expect(overview.missing == 1)
+    }
+
+    @Test func unpushedTileSumsCommitsWhileFilterCountsOnlyEligibleRepositories() {
+        let north = SavedRepository(name: "North", path: "Demo/North")
+        let south = SavedRepository(name: "South", path: "Demo/South")
+        let linked = SavedRepository(name: "Worktree", path: "Demo/Extra", parentRepositoryId: north.id)
+        let missing = SavedRepository(name: "Missing", path: "Demo/Missing")
+        let synced = SavedRepository(name: "Synced", path: "Demo/Synced")
+        let overview = RepositoryOverview(repositories: [north, south, linked, missing, synced], summaries: [
+            north.id: RepositoryStatusSummary(aheadCount: 3, behindCount: 1),
+            south.id: RepositoryStatusSummary(aheadCount: 2),
+            linked.id: RepositoryStatusSummary(aheadCount: 4),
+            missing.id: RepositoryStatusSummary(aheadCount: 5, isMissing: true),
+            synced.id: RepositoryStatusSummary()
+        ], filter: .unpushed, search: "South")
+        #expect(overview.unpushedCommits == 5)
+        #expect(overview.count(for: .unpushed) == 2)
+        #expect(overview.visible == [south])
     }
 
     @Test func sameFileRefreshKeepsPreviewUntilNewContentsArrive() async throws {
