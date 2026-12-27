@@ -118,6 +118,88 @@ struct RepositoryImportTests {
         }
     }
 
+    @Test(arguments: [0, 1, 2])
+    func removingOnlyImportedRootPromotesASurvivingWorktree(survivors: Int) async throws {
+        try await withDemo { demo, store in
+            let others = ["B-second", "C-third"].prefix(survivors).map { demo.projects.appendingPathComponent($0).path }
+            for path in others {
+                try await demo.git(at: demo.main, "worktree", "add", "--detach", path)
+                try await demo.verify(path)
+            }
+            await store.importRepositories(([demo.child] + others.reversed()).map { demo.item($0, group: "Keep") })
+            let root = try #require(store.topLevelRepositories.first)
+            try #require(root.path == demo.child)
+            let kept = store.childWorktrees(for: root.id).sorted { $0.path < $1.path }
+            let models = kept.map { store.workspaceModel(for: $0) }
+            for repo in kept { store.openRepository(repo.id) }
+            if let first = kept.first { store.togglePinTab(first.id) }
+            store.openRepository(root.id)
+            let tabs = store.primarySession.openTabRepoIds.filter { $0 != root.id }
+            let pinned = store.primarySession.pinnedTabRepoIds
+            let model = store.workspaceModel(for: root)
+            let list = try await GitService.worktrees(at: root.path)
+            model.applyWorktreeList(list, readAt: .now)
+            let current = try #require(model.worktrees.first { $0.isCurrent && !$0.isMain })
+            await store.loadGlobalStats()
+            #expect(store.globalStats?.repoActivity.first?.id == root.id)
+            await model.removeWorktree(current, force: false, deleteBranch: false)
+            try #require(!FileManager.default.fileExists(atPath: demo.child))
+            // Observe the automatic refresh without kicking off another scan.
+            let deadline = ContinuousClock.now + .seconds(3)
+            while store.globalStats?.repoActivity.first?.id == root.id && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(Set(store.repositories.map(\.id)) == Set(kept.map(\.id)))
+            #expect(store.topLevelRepositories.map(\.id) == kept.prefix(1).map(\.id))
+            #expect(store.selectedRepository?.id == kept.first?.id)
+            if kept.isEmpty { #expect(store.primarySession.selectedDestination == .dashboard) }
+            #expect(store.globalStats?.totalCommits == (survivors > 0 ? 3 : 0))
+            #expect(store.globalStats?.repoActivity.first?.id == kept.first?.id)
+            let restored = demo.store()
+            #expect(restored.primarySession.openTabRepoIds == tabs)
+            #expect(restored.primarySession.pinnedTabRepoIds == pinned)
+            #expect(restored.topLevelRepositories.map(\.id) == store.topLevelRepositories.map(\.id))
+            for (index, repo) in kept.enumerated() {
+                var expected = repo
+                expected.parentRepositoryId = index == 0 ? nil : kept.first?.id
+                #expect(models[index].repository == expected)
+                #expect(restored.repositories.first { $0.id == repo.id }?.parentRepositoryId == expected.parentRepositoryId)
+                try await demo.verify(repo.path)
+            }
+            try await demo.verify(demo.main)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func changedCheckoutMatchesItsOldSymlinkOnly(move: Bool) async throws {
+        try await withDemo { demo, store in
+            let main = SavedRepository(name: "Primary", path: demo.main)
+            let relative = demo.projects.appendingPathComponent("Relative").path
+            try FileManager.default.createSymbolicLink(atPath: relative, withDestinationPath: (demo.child as NSString).lastPathComponent)
+            let child = SavedRepository(name: "Checkout", path: move ? relative : demo.alias, parentRepositoryId: main.id)
+            store.repositories = [main, child]
+            store.openRepository(child.id)
+            // A stale callback must not remove a live checkout.
+            store.removeLinkedWorktreeRecord(atPath: demo.child, fallbackMainPath: demo.main)
+            try #require(store.repositories == [main, child])
+            let target = try #require(try await GitService.worktrees(at: demo.main).first { !$0.isMain })
+            if move {
+                let moved = demo.projects.appendingPathComponent("Moved").path
+                try await GitService.moveWorktree(at: demo.main, fromPath: target.path, toPath: moved)
+                try await demo.verify(moved)
+                store.updateWorktreePath(from: target.path, to: moved)
+                #expect(store.selectedRepository?.path == moved)
+                #expect(demo.store().childWorktrees(for: main.id).first?.id == child.id)
+            } else {
+                try await GitService.removeWorktree(at: demo.main, worktreePath: target.path)
+                store.removeLinkedWorktreeRecord(atPath: target.path, fallbackMainPath: demo.main)
+                #expect(store.repositories == [main])
+                #expect(store.selectedRepository?.id == main.id)
+            }
+            #expect(store.topLevelRepositories == [main])
+        }
+    }
+
     private struct Demo {
         let root: URL
         var projects: URL { root.appendingPathComponent("Projects") }

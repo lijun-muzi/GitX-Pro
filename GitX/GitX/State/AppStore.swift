@@ -1236,13 +1236,25 @@ final class AppStore {
         return nil
     }
 
-    func updateWorktreePath(from oldPath: String, to newPath: String) {
-        let oldCanonical = WorktreePathHelper.canonicalPath(oldPath)
-        let newCanonical = WorktreePathHelper.canonicalPath(newPath)
-        guard let idx = repositories.firstIndex(where: { WorktreePathHelper.canonicalPath($0.path) == oldCanonical }) else {
-            return
+    private func changedWorktreeIndex(atPath path: String) -> Int? {
+        if let exact = repositories.firstIndex(where: { $0.path == path }) { return exact }
+        // Git already moved or removed the directory. Resolving the whole path now
+        // misses dangling catalog symlinks and even aliases of the parent directory.
+        func key(_ raw: String) -> String {
+            var url = URL(fileURLWithPath: raw)
+            if let link = try? FileManager.default.destinationOfSymbolicLink(atPath: raw) {
+                url = URL(fileURLWithPath: link, relativeTo: url.deletingLastPathComponent()).absoluteURL
+            }
+            let parent = WorktreePathHelper.canonicalPath(url.deletingLastPathComponent().path)
+            return (parent as NSString).appendingPathComponent(url.lastPathComponent)
         }
-        repositories[idx].path = newCanonical
+        let target = key(path)
+        return repositories.firstIndex { key($0.path) == target }
+    }
+
+    func updateWorktreePath(from oldPath: String, to newPath: String) {
+        guard let idx = changedWorktreeIndex(atPath: oldPath) else { return }
+        repositories[idx].path = WorktreePathHelper.canonicalPath(newPath)
         let repoId = repositories[idx].id
         if let model = workspaceCache[repoId] {
             model.stopWatching()
@@ -1254,12 +1266,12 @@ final class AppStore {
     }
 
     func removeLinkedWorktreeRecord(atPath path: String, fallbackMainPath: String?) {
-        let targetCanonical = WorktreePathHelper.canonicalPath(path)
-        guard let repo = repositories.first(where: {
-            $0.isLinkedWorktree && WorktreePathHelper.canonicalPath($0.path) == targetCanonical
-        }) else {
-            return
-        }
+        guard let index = changedWorktreeIndex(atPath: path) else { return }
+        let repo = repositories[index]
+        // A linked checkout may represent the entire group when the main checkout
+        // was never imported. Don't evict a live project on a stale prune callback.
+        guard !GitService.isGitRepository(at: repo.path) else { return }
+        let children = repositories.indices.filter { repositories[$0].parentRepositoryId == repo.id }
 
         let fallbackId: UUID? = {
             if let fallbackMainPath {
@@ -1274,9 +1286,15 @@ final class AppStore {
                repositories.contains(where: { $0.id == parentId }) {
                 return parentId
             }
-            return nil
+            let successor = children.min { repositories[$0].path < repositories[$1].path }
+            return successor.map { repositories[$0].id }
         }()
 
+        for child in children {
+            let id = repositories[child].id
+            repositories[child].parentRepositoryId = id == fallbackId ? nil : fallbackId
+            workspaceCache[id]?.repository = repositories[child]
+        }
         persistence.deleteRepoIcon(fileName: repo.iconFileName)
         persistence.deleteChangeListState(for: repo.id)
         repositories.removeAll { $0.id == repo.id }
@@ -1301,6 +1319,9 @@ final class AppStore {
             }
         }
         saveCatalog()
+        if !repo.isLinkedWorktree {
+            Task { await loadGlobalStats(force: true) }
+        }
     }
 
     /// Linked checkouts share the same worktree list, but not the current checkout or file status.
