@@ -1,7 +1,8 @@
 import SwiftUI
 
 struct ContributionHeatmapView: View {
-    let weeks: [HeatmapWeek]
+    let stats: StatsSnapshot
+    private var weeks: [HeatmapWeek] { stats.weeks }
     var compact: Bool = false
     var onSelectDay: ((DailyContribution) -> Void)? = nil
 
@@ -117,15 +118,15 @@ struct ContributionHeatmapView: View {
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(hoveredDay.count > 0 ? palette.accent : .secondary)
                         if !hoveredDay.repoBreakdown.isEmpty {
-                            let summary = hoveredDay.repoBreakdown
-                                .sorted { $0.value > $1.value }
+                            let summary = stats.contributions(on: hoveredDay)
                                 .prefix(3)
-                                .map { "\($0.key) \($0.value)" }
+                                .map { "\($0.repo.displayName) \($0.count)" }
                                 .joined(separator: " / ")
                             Text("(\(summary))")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .help(summary)
                         }
                     }
                 } else {
@@ -151,6 +152,7 @@ struct ContributionHeatmapView: View {
                 }
             }
         }
+        .onChange(of: stats.generatedAt) { hoveredDay = nil }
     }
 
     private var monthHeaders: some View {

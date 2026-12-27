@@ -25,8 +25,8 @@ enum StatsService {
 
     /// Pure calculation helper (fully unit-testable).
     static func buildStatsSnapshot(
-        dailyRepoCounts: [String: [String: Int]],
-        repoMeta: [(id: UUID, name: String, accentIndex: Int)],
+        dailyRepoCounts: [String: [UUID: Int]],
+        repositories: [SavedRepository],
         authors: [AuthorStat] = [],
         hotFiles: [HotFileStat] = [],
         today: Date = Date()
@@ -48,13 +48,7 @@ enum StatsService {
         var weekCommits = 0
         var currentStreak = 0
         var longestStreak = 0
-        var repoTotals: [String: Int] = [:]
-
-        for breakdown in dailyRepoCounts.values {
-            for (repoName, count) in breakdown {
-                repoTotals[repoName, default: 0] += count
-            }
-        }
+        var repoTotals: [UUID: Int] = [:]
 
         let sevenDaysAgo = calendar.date(byAdding: .day, value: -6, to: todayStart) ?? todayStart
         var weeklyTrend: [WeeklyTrendPoint] = []
@@ -86,7 +80,12 @@ enum StatsService {
                 }
                 let key = isoFormatter.string(from: day)
                 let breakdown = dailyRepoCounts[key] ?? [:]
-                let count = breakdown.values.reduce(0, +)
+                var count = 0
+                // Only include the same days as the heatmap and total, including the partial current week.
+                for (id, commits) in breakdown {
+                    repoTotals[id, default: 0] += commits
+                    count += commits
+                }
                 totalCommits += count
                 weekSum += count
                 if day == todayStart { todayCommits = count }
@@ -125,14 +124,16 @@ enum StatsService {
         }
 
         let grandTotal = max(1, totalCommits)
-        let repoActivity = repoMeta
-            .compactMap { meta -> RepoActivityStat? in
-                let count = repoTotals[meta.name] ?? 0
-                guard count > 0 else { return nil }
+        let namesakes = Dictionary(grouping: repositories, by: \.name)
+        let repoActivity = repositories
+            .compactMap { repo -> RepoActivityStat? in
+                guard let count = repoTotals[repo.id], count > 0 else { return nil }
                 return RepoActivityStat(
-                    id: meta.id,
-                    name: meta.name,
-                    accentIndex: meta.accentIndex,
+                    id: repo.id,
+                    name: repo.name,
+                    displayName: displayName(for: repo, among: namesakes[repo.name] ?? []),
+                    path: repo.abbreviatedPath,
+                    accentIndex: repo.accentIndex,
                     commitCount: count,
                     share: Double(count) / Double(grandTotal)
                 )
@@ -156,11 +157,30 @@ enum StatsService {
         )
     }
 
+    // Use the shortest distinguishing directory suffix without changing the saved name.
+    private static func displayName(for repo: SavedRepository, among namesakes: [SavedRepository]) -> String {
+        guard namesakes.count > 1 else { return repo.name }
+        func context(_ item: SavedRepository) -> [Substring] {
+            var parts = item.path.split(separator: "/")
+            if let leaf = parts.last, leaf == item.name { parts.removeLast() }
+            return parts
+        }
+        let parts = context(repo)
+        let others = namesakes.filter { $0.id != repo.id }.map(context)
+        for length in parts.indices {
+            let suffix = parts.suffix(length + 1)
+            if !others.contains(where: { $0.suffix(length + 1).elementsEqual(suffix) }) {
+                return "\(repo.name) · \(suffix.joined(separator: "/"))"
+            }
+        }
+        return "\(repo.name) · \(repo.abbreviatedPath)"
+    }
+
     static func loadGlobalStats(for repositories: [SavedRepository]) async -> StatsSnapshot {
         guard !Task.isCancelled, !repositories.isEmpty else { return .empty }
 
         let maxConcurrency = 6
-        var dailyRepoCounts: [String: [String: Int]] = [:]
+        var dailyRepoCounts: [String: [UUID: Int]] = [:]
         var validIDs = Set<UUID>()
 
         await withTaskGroup(of: (SavedRepository, [String: Int])?.self) { group in
@@ -181,14 +201,14 @@ enum StatsService {
                 guard let (repo, counts) = result else { continue }
                 validIDs.insert(repo.id)
                 for (dateKey, count) in counts {
-                    dailyRepoCounts[dateKey, default: [:]][repo.name, default: 0] += count
+                    dailyRepoCounts[dateKey, default: [:]][repo.id] = count
                 }
             }
         }
 
         guard !Task.isCancelled, !validIDs.isEmpty else { return .empty }
-        let meta = repositories.filter { validIDs.contains($0.id) }.map { ($0.id, $0.name, $0.accentIndex) }
-        return buildStatsSnapshot(dailyRepoCounts: dailyRepoCounts, repoMeta: meta)
+        let validRepositories = repositories.filter { validIDs.contains($0.id) }
+        return buildStatsSnapshot(dailyRepoCounts: dailyRepoCounts, repositories: validRepositories)
     }
 
     static func loadSingleRepoStats(for repo: SavedRepository) async -> StatsSnapshot {
@@ -202,14 +222,9 @@ enum StatsService {
         let authors = await authorsTask
         let hotFiles = await hotFilesTask
 
-        var dailyRepoCounts: [String: [String: Int]] = [:]
-        for (dateKey, count) in counts {
-            dailyRepoCounts[dateKey] = [repo.name: count]
-        }
-
         return buildStatsSnapshot(
-            dailyRepoCounts: dailyRepoCounts,
-            repoMeta: [(repo.id, repo.name, repo.accentIndex)],
+            dailyRepoCounts: counts.mapValues { [repo.id: $0] },
+            repositories: [repo],
             authors: authors,
             hotFiles: hotFiles
         )

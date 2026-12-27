@@ -121,22 +121,19 @@ struct StatsCalculationTests {
         let dayMinus12 = cal.date(byAdding: .day, value: -12, to: today)!
         let dayMinus13 = cal.date(byAdding: .day, value: -13, to: today)!
 
-        let counts: [String: [String: Int]] = [
-            fmt.string(from: today): ["GitX": 2, "Wnova": 1],
-            fmt.string(from: dayMinus1): ["GitX": 4],
-            fmt.string(from: dayMinus2): ["Wnova": 1],
-            fmt.string(from: dayMinus10): ["GitX": 1],
-            fmt.string(from: dayMinus11): ["GitX": 1],
-            fmt.string(from: dayMinus12): ["GitX": 1],
-            fmt.string(from: dayMinus13): ["GitX": 1]
+        let first = SavedRepository(name: "GitX", path: "Demo/GitX")
+        let second = SavedRepository(name: "Wnova", path: "Demo/Wnova")
+        let counts = [
+            fmt.string(from: today): [first.id: 2, second.id: 1],
+            fmt.string(from: dayMinus1): [first.id: 4],
+            fmt.string(from: dayMinus2): [second.id: 1],
+            fmt.string(from: dayMinus10): [first.id: 1],
+            fmt.string(from: dayMinus11): [first.id: 1],
+            fmt.string(from: dayMinus12): [first.id: 1],
+            fmt.string(from: dayMinus13): [first.id: 1]
         ]
 
-        let repoMeta = [
-            (UUID(), "GitX", 0),
-            (UUID(), "Wnova", 1)
-        ]
-
-        let snapshot = StatsService.buildStatsSnapshot(dailyRepoCounts: counts, repoMeta: repoMeta, today: today)
+        let snapshot = StatsService.buildStatsSnapshot(dailyRepoCounts: counts, repositories: [first, second], today: today)
         #expect(snapshot.weeks.count == 53)
         #expect(snapshot.totalCommits == 12)
         #expect(snapshot.todayCommits == 3)

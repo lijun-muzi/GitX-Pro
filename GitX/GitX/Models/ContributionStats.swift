@@ -5,7 +5,7 @@ struct DailyContribution: Identifiable, Hashable, Sendable {
     let id: String
     let date: Date
     let count: Int
-    let repoBreakdown: [String: Int]
+    let repoBreakdown: [UUID: Int]
 
     var intensityLevel: Int {
         switch count {
@@ -36,6 +36,8 @@ struct WeeklyTrendPoint: Identifiable, Hashable, Sendable {
 struct RepoActivityStat: Identifiable, Hashable, Sendable {
     let id: UUID
     let name: String
+    let displayName: String
+    let path: String
     let accentIndex: Int
     let commitCount: Int
     let share: Double
@@ -68,6 +70,16 @@ struct StatsSnapshot: Equatable, Sendable {
     let authors: [AuthorStat]
     let hotFiles: [HotFileStat]
     let generatedAt: Date
+
+    func contributions(on day: DailyContribution) -> [(repo: RepoActivityStat, count: Int)] {
+        repoActivity.compactMap { repo in
+            day.repoBreakdown[repo.id].map { (repo: repo, count: $0) }
+        }.sorted { $0.count > $1.count }
+    }
+
+    func day(withID id: String) -> DailyContribution? {
+        weeks.lazy.flatMap(\.days).compactMap { $0 }.first { $0.id == id }
+    }
 
     static let empty = StatsSnapshot(
         totalCommits: 0,

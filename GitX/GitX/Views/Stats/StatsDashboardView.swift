@@ -37,7 +37,7 @@ struct StatsDashboardView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
     @State private var compact = false
-    @State private var selectedDay: DailyContribution?
+    @State private var selectedDayID: String?
 
     private var palette: GlassPalette { GlassPalette(scheme: scheme) }
     private var panelInset: CGFloat { compact ? 12 : 18 }
@@ -119,6 +119,7 @@ struct StatsDashboardView: View {
             .padding(.bottom, modeBottomPadding)
         }
         .onGeometryChange(for: Bool.self) { $0.size.width < 800 } action: { compact = $0 }
+        .onChange(of: mode.repositoryID) { selectedDayID = nil }
         .task {
             if case .global = mode, store.globalStats == nil {
                 await store.loadGlobalStats()
@@ -138,9 +139,10 @@ struct StatsDashboardView: View {
             }
 
             if let stats, !stats.weeks.isEmpty {
-                ContributionHeatmapView(weeks: stats.weeks, compact: false) { day in
-                    selectedDay = day
+                ContributionHeatmapView(stats: stats) { day in
+                    selectedDayID = day.id
                 }
+                .id(mode.repositoryID)
             } else if !isLoading {
                 Text(lang.t("暂无提交记录可展示", "No commits to display"))
                     .font(.system(size: 13))
@@ -151,7 +153,7 @@ struct StatsDashboardView: View {
                     .frame(maxWidth: .infinity, minHeight: 110)
             }
 
-            if let day = selectedDay {
+            if let stats, let selectedDayID, let day = stats.day(withID: selectedDayID) {
                 Divider().padding(.vertical, 4)
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -162,14 +164,14 @@ struct StatsDashboardView: View {
                             .foregroundStyle(.secondary)
                     }
                     if !day.repoBreakdown.isEmpty {
-                        let entries = day.repoBreakdown.sorted { $0.value > $1.value }
+                        let entries = stats.contributions(on: day)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), alignment: .leading)], spacing: 8) {
-                            ForEach(entries, id: \.key) { name, count in
+                            ForEach(entries, id: \.repo.id) { repo, count in
                                 HStack(spacing: 5) {
-                                    Text(name)
+                                    Text(repo.displayName)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
-                                        .help(name)
+                                        .help("\(repo.name)\n\(repo.path)")
                                     Text("\(count)")
                                         .monospacedDigit()
                                         .foregroundStyle(palette.accent)
@@ -310,13 +312,16 @@ struct StatsDashboardView: View {
             RepoAvatarBadge(size: 22, cornerRadius: 6, imagePath: store.iconPath(forRepoId: item.id))
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text(item.name)
+                    Text(item.displayName)
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help("\(item.name)\n\(item.path)")
                     Spacer()
                     Text(lang.t("\(item.commitCount) 次 (\(Int(item.share * 100))%)", "\(item.commitCount) (\(Int(item.share * 100))%)"))
                         .font(.system(size: 11, weight: .medium, design: .rounded))
                         .foregroundStyle(.secondary)
+                        .fixedSize()
                 }
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {

@@ -89,7 +89,7 @@ struct GlobalDashboardView: View {
                         }
                         .frame(maxWidth: .infinity, minHeight: 92)
                     } else if let stats = store.globalStats, !stats.weeks.isEmpty {
-                        ContributionHeatmapView(weeks: stats.weeks, compact: true)
+                        ContributionHeatmapView(stats: stats, compact: true)
                     } else {
                         Text(lang.t("添加仓库后将自动生成跨仓库年度提交热力图", "Add repositories to generate a cross-repo yearly commit heatmap"))
                             .font(.system(size: 12))

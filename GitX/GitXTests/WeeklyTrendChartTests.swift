@@ -7,9 +7,10 @@ struct WeeklyTrendChartTests {
 
     @Test func weekEndsAtLastRecordedDayEvenWhenTheSnapshotIsOpenedLater() throws {
         let today = try #require(calendar.date(from: DateComponents(year: 2031, month: 1, day: 2, hour: 16)))
+        let repo = SavedRepository(name: "Garden", path: "Demo/Garden")
         let stats = StatsService.buildStatsSnapshot(
-            dailyRepoCounts: ["2030-12-28": ["Garden": 5], "2030-12-29": ["Garden": 1]],
-            repoMeta: [(UUID(), "Garden", 0)], today: today
+            dailyRepoCounts: ["2030-12-28": [repo.id: 5], "2030-12-29": [repo.id: 1]],
+            repositories: [repo], today: today
         )
         let series = WeeklyTrendSeries(stats: stats, repositoryID: nil)
         try #require(series.points.count == 12)
@@ -33,7 +34,7 @@ struct WeeklyTrendChartTests {
 
     @Test func sundayAndEmptyWeeksStayInspectableWithoutInventingCommits() throws {
         let sunday = try #require(calendar.date(from: DateComponents(year: 2030, month: 12, day: 29)))
-        let stats = StatsService.buildStatsSnapshot(dailyRepoCounts: [:], repoMeta: [], today: sunday)
+        let stats = StatsService.buildStatsSnapshot(dailyRepoCounts: [:], repositories: [], today: sunday)
         let series = WeeklyTrendSeries(stats: stats, repositoryID: nil)
         try #require(series.points.count == 12)
         #expect(series.points.allSatisfy { $0.count == 0 })
@@ -49,7 +50,7 @@ struct WeeklyTrendChartTests {
     }
 
     @Test func narrowAxisSpacesItsTicksEvenlyWithoutDroppingWeeks() {
-        let stats = StatsService.buildStatsSnapshot(dailyRepoCounts: [:], repoMeta: [])
+        let stats = StatsService.buildStatsSnapshot(dailyRepoCounts: [:], repositories: [])
         let series = WeeklyTrendSeries(stats: stats, repositoryID: nil)
         #expect(series.labelStride(width: 522) == 1)
         #expect(series.labelStride(width: 332) == 2)
@@ -59,13 +60,13 @@ struct WeeklyTrendChartTests {
     }
 
     @Test func snapshotAndRepositoryChangesResetChartIdentity() {
-        let initial = StatsService.buildStatsSnapshot(dailyRepoCounts: [:], repoMeta: [])
+        let initial = StatsService.buildStatsSnapshot(dailyRepoCounts: [:], repositories: [])
         let repo = UUID()
         let chart = WeeklyTrendSeries(stats: initial, repositoryID: repo)
         #expect(chart == WeeklyTrendSeries(stats: initial, repositoryID: repo))
         #expect(chart != WeeklyTrendSeries(stats: initial, repositoryID: nil))
         #expect(chart != WeeklyTrendSeries(stats: initial, repositoryID: UUID()))
-        let refreshed = StatsService.buildStatsSnapshot(dailyRepoCounts: [:], repoMeta: [],
+        let refreshed = StatsService.buildStatsSnapshot(dailyRepoCounts: [:], repositories: [],
                                                        today: initial.generatedAt.addingTimeInterval(-14 * 86400))
         #expect(chart != WeeklyTrendSeries(stats: refreshed, repositoryID: repo))
     }
