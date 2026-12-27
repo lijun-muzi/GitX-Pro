@@ -172,7 +172,7 @@ struct BranchesStashesView: View {
 
                 VStack(alignment: .leading, spacing: 2.5) {
                     HStack(spacing: 6) {
-                        Text(branch.name)
+                        Text(branch.shortName)
                             .font(.system(size: 13, weight: branch.isCurrent ? .bold : .medium))
                         if branch.isCurrent {
                             StatusBadgePill(text: lang.t("当前", "Current"), tint: Color(hex: 0x10B981), filled: true)
@@ -400,7 +400,7 @@ struct BranchesStashesView: View {
                                     .font(.system(size: 11))
                                     .foregroundStyle(.tertiary)
                                 Button(lang.t("推送", "Push")) {
-                                    Task { await model.pushTag(tag.name) }
+                                    Task { await model.pushTag(tag) }
                                 }
                                 .buttonStyle(GlassSecondaryButtonStyle(size: .compact))
                                 GlassCircleIconButton(
@@ -410,7 +410,7 @@ struct BranchesStashesView: View {
                                     isDestructive: true,
                                     help: lang.t("删除标签", "Delete Tag")
                                 ) {
-                                    Task { await model.deleteTag(tag.name) }
+                                    Task { await model.deleteTag(tag) }
                                 }
                             }
                             .padding(.horizontal, 12)

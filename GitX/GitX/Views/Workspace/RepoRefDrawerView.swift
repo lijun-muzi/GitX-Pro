@@ -169,7 +169,7 @@ struct RepoRefDrawerView: View {
                 worktreesExpanded = true
             }
         }
-        .onChange(of: model.branches.first(where: { !$0.isRemote && $0.isCurrent })?.name, initial: true) { _, name in
+        .onChange(of: model.branches.first(where: { !$0.isRemote && $0.isCurrent })?.shortName, initial: true) { _, name in
             if let name { localFolders.formUnion(BranchTreeRow.ancestors(of: name)) }
         }
         .onChange(of: model.worktrees.count) { _, newCount in
@@ -266,7 +266,7 @@ struct RepoRefDrawerView: View {
     ) -> some View {
         if !term.isEmpty {
             ForEach(branches) { branch in
-                branchRow(branch, title: branch.name, worktrees: worktrees, wrapTitle: true)
+                branchRow(branch, title: branch.shortName, worktrees: worktrees, wrapTitle: true)
             }
         } else {
             ForEach(BranchTreeRow.visibleRows(branches, expanded: expanded.wrappedValue)) { row in
@@ -354,7 +354,7 @@ struct RepoRefDrawerView: View {
             .padding(.vertical, 5.5)
         }
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .help(branch.name)
+        .help(branch.shortName)
         .onTapGesture(count: 2) {
             if let occupied {
                 Task { _ = await store.openWorktree(occupied, from: model.repository, inNewWindow: false) }
@@ -407,7 +407,7 @@ struct RepoRefDrawerView: View {
             }
             Divider()
             Button(lang.t("复制分支名", "Copy Branch Name")) {
-                model.copyToClipboard(branch.name, label: lang.t("已复制分支名", "Copied branch name"))
+                model.copyToClipboard(branch.shortName, label: lang.t("已复制分支名", "Copied branch name"))
             }
         }
     }
@@ -590,10 +590,10 @@ struct RepoRefDrawerView: View {
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .help(tag.name)
         .contextMenu {
-            Button(lang.t("推送标签", "Push Tag")) { Task { await model.pushTag(tag.name) } }
+            Button(lang.t("推送标签", "Push Tag")) { Task { await model.pushTag(tag) } }
             Button(lang.t("复制标签名", "Copy Tag Name")) { model.copyToClipboard(tag.name, label: lang.t("已复制标签名", "Copied tag name")) }
             Divider()
-            Button(lang.t("删除标签", "Delete Tag"), role: .destructive) { Task { await model.deleteTag(tag.name) } }
+            Button(lang.t("删除标签", "Delete Tag"), role: .destructive) { Task { await model.deleteTag(tag) } }
         }
     }
 }

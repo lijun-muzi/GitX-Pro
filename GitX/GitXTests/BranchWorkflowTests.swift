@@ -454,8 +454,11 @@ struct BranchWorkflowTests {
         let worktree = GitWorktree(path: "/tmp/checkout", headHash: "def", branch: "team/work",
                                    isMain: false, isCurrent: false, isDetached: false, isBare: false,
                                    isLocked: false, lockReason: nil, isPrunable: false, prunableReason: nil)
-        let tags = (1...40).map { GitTag(name: "v\($0)", targetHash: "abc", message: "", date: nil) }
-            + [GitTag(name: "Team/v1", targetHash: "def", message: "", date: nil)]
+        func tag(_ name: String) -> GitTag {
+            GitTag(fullRef: "refs/tags/\(name)", objectID: String(repeating: "a", count: 40),
+                   targetHash: "aaaaaaa", message: "", date: nil)
+        }
+        let tags = (1...40).map { tag("v\($0)") } + [tag("Team/v1")]
         let stash = GitStash(index: 1, ref: "stash@{1}", message: "On team/test: pending", date: nil)
         func filtered(_ query: String) -> RefDrawerResults {
             RefDrawerResults(query: query, branches: branches, worktrees: [worktree], stashes: [stash], tags: tags)

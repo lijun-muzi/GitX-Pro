@@ -118,6 +118,8 @@ enum GitService {
         let padding = CharacterSet(charactersIn: " \t\r\n")
         return raw.components(separatedBy: ", ").compactMap { decoration in
             let token = decoration.trimmingCharacters(in: padding)
+            // A stash can also be reachable from a branch. Only omit Git's own stash ref.
+            guard token != "refs/stash" else { return nil }
             let kind: GitRefKind
             let name: Substring
             if token == "HEAD" {
@@ -934,30 +936,34 @@ enum GitService {
 
     // MARK: - Branches
 
-    static func branches(at path: String) async throws -> [GitBranch] {
-        let sep = "\u{1f}"
-        let format = "%(refname:short)\(sep)%(refname)\(sep)%(HEAD)\(sep)%(upstream:short)\(sep)%(upstream:track)\(sep)%(objectname:short)\(sep)%(contents:subject)\(sep)%(committerdate:unix)"
-        let result = try await GitRunner.shared.run(
+    static func branches(at path: String, runner: GitRunner = .shared) async throws -> [GitBranch] {
+        let format = [
+            "%(refname:short)", "%(refname)", "%(HEAD)", "%(upstream:short)", "%(upstream:track)",
+            "%(objectname:short)", "%(symref)", "%(committerdate:unix)", "%(contents:subject)"
+        ].joined(separator: "%00")
+        let result = try await runner.run(
             args: ["for-each-ref", "--format=\(format)", "refs/heads", "refs/remotes"],
             in: path
         )
 
         var list: [GitBranch] = []
         for line in result.stdout.split(separator: "\n") {
-            let fields = line.split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
-            guard fields.count >= 8 else { continue }
-            let displayName = fields[0]
+            let fields = line.split(separator: "\0", maxSplits: 8, omittingEmptySubsequences: false).map(String.init)
+            guard fields.count == 9 else { continue }
             let fullRef = fields[1]
-            if displayName.hasSuffix("/HEAD") { continue }
-            let isRemote = fullRef.hasPrefix("refs/remotes/")
-            let shortName = String(fullRef.dropFirst(isRemote ? "refs/remotes/".count : "refs/heads/".count))
+            let isRemote = fullRef.utf8.starts(with: "refs/remotes/".utf8)
+            guard isRemote || fullRef.utf8.starts(with: "refs/heads/".utf8) else { continue }
+            // Git can shorten both the default alias and a real remote team/HEAD to their parent.
+            if isRemote && !fields[6].isEmpty && fullRef.hasSuffix("/HEAD") { continue }
+            let prefix = isRemote ? "refs/remotes/" : "refs/heads/"
+            let shortName = String(decoding: fullRef.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
             let isCurrent = fields[2].trimmingCharacters(in: .whitespaces) == "*"
             let upstream = fields[3].isEmpty ? nil : fields[3]
             let track = fields[4]
             let (ahead, behind) = parseTrackCounts(track)
             let ts = TimeInterval(fields[7])
             list.append(GitBranch(
-                name: displayName,
+                name: fields[0],
                 shortName: shortName,
                 isRemote: isRemote,
                 isCurrent: isCurrent,
@@ -965,14 +971,14 @@ enum GitService {
                 ahead: ahead,
                 behind: behind,
                 lastCommitHash: fields[5],
-                lastCommitSubject: fields[6],
+                lastCommitSubject: fields[8],
                 lastCommitDate: ts.map { Date(timeIntervalSince1970: $0) }
             ))
         }
         return list.sorted { lhs, rhs in
             if lhs.isCurrent != rhs.isCurrent { return lhs.isCurrent }
             if lhs.isRemote != rhs.isRemote { return !lhs.isRemote }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            return lhs.shortName.localizedStandardCompare(rhs.shortName) == .orderedAscending
         }
     }
 
@@ -1096,45 +1102,90 @@ enum GitService {
 
     // MARK: - Tags
 
-    static func tags(at path: String) async throws -> [GitTag] {
-        let sep = "\u{1f}"
-        let format = "%(refname:short)\(sep)%(objectname:short)\(sep)%(contents:subject)\(sep)%(creatordate:unix)"
-        let result = try await GitRunner.shared.run(
+    static func tags(at path: String, runner: GitRunner = .shared) async throws -> [GitTag] {
+        let format = "%(refname)%00%(objectname)%00%(objectname:short)%00%(creatordate:unix)%00%(contents:subject)"
+        let result = try await runner.run(
             args: ["for-each-ref", "--sort=-creatordate", "--format=\(format)", "refs/tags"],
             in: path
         )
         return result.stdout.split(separator: "\n").compactMap { line in
-            let fields = line.split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
-            guard fields.count >= 4 else { return nil }
+            let fields = line.split(separator: "\0", maxSplits: 4, omittingEmptySubsequences: false).map(String.init)
+            guard fields.count == 5, fields[0].utf8.starts(with: GitTag.prefix.utf8) else { return nil }
             let ts = TimeInterval(fields[3])
             return GitTag(
-                name: fields[0],
-                targetHash: fields[1],
-                message: fields[2],
+                fullRef: fields[0],
+                objectID: fields[1],
+                targetHash: fields[2],
+                message: fields[4],
                 date: ts.map { Date(timeIntervalSince1970: $0) }
             )
         }
     }
 
-    static func createTag(at path: String, name: String, target: String? = nil, message: String? = nil) async throws {
+    static func createTag(at path: String, name: String, target: String? = nil, message: String? = nil,
+                          runner: GitRunner = .shared) async throws {
+        guard !name.isEmpty, !name.hasPrefix("-"), !name.contains("\0"),
+              target?.contains("\0") != true, message?.contains("\0") != true else {
+            throw GitError.commandFailed(args: ["tag"], exitCode: 1, stderr: L10n.t(
+                "标签名称、目标或说明无效。", "Invalid tag name, target or message."
+            ))
+        }
         var args = ["tag"]
         if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            args.append(contentsOf: ["-a", name, "-m", message])
-        } else {
-            args.append(name)
+            args.append(contentsOf: ["-a", "-m", message])
         }
+        // Git validates the complete tag name. Never parse the name or revision as options.
+        args.append(contentsOf: ["--", name])
         if let target, !target.isEmpty {
             args.append(target)
         }
-        try await GitRunner.shared.run(args: args, in: path)
+        try await runner.run(args: args, in: path)
     }
 
-    static func deleteTag(at path: String, name: String) async throws {
-        try await GitRunner.shared.run(args: ["tag", "-d", name], in: path)
+    private static func verifyTag(_ tag: GitTag, at path: String, runner: GitRunner) async throws {
+        guard tag.fullRef.utf8.starts(with: GitTag.prefix.utf8), !tag.fullRef.contains("\0"),
+              !tag.fullRef.contains("\u{fffd}"), [40, 64].contains(tag.objectID.utf8.count),
+              tag.objectID.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+            throw GitError.commandFailed(args: ["tag"], exitCode: 1, stderr: L10n.t(
+                "标签引用无效，请刷新标签列表。", "Invalid tag reference. Refresh the tag list."
+            ))
+        }
+        // A ref filter can also return descendants. Require exactly the selected, direct ref.
+        let current = try await runner.run(
+            args: ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "--", tag.fullRef],
+            in: path
+        )
+        guard current.stdout.utf8.elementsEqual("\(tag.fullRef)\0\(tag.objectID)\0\n".utf8) else {
+            throw GitError.commandFailed(args: ["tag"], exitCode: 1, stderr: L10n.t(
+                "标签已变化、已删除或为符号引用，请刷新标签列表。",
+                "The tag changed, was deleted or is a symbolic ref. Refresh the tag list."
+            ))
+        }
     }
 
-    static func pushTag(at path: String, name: String) async throws {
-        try await GitRunner.shared.run(args: ["push", "origin", name], in: path)
+    static func deleteTag(at path: String, tag: GitTag, runner: GitRunner = .shared) async throws {
+        try await verifyTag(tag, at: path, runner: runner)
+        try await runner.run(args: ["update-ref", "--no-deref", "-d", tag.fullRef, tag.objectID], in: path)
+    }
+
+    static func pushTag(at path: String, tag: GitTag, runner: GitRunner = .shared) async throws {
+        try await verifyTag(tag, at: path, runner: runner)
+        // Even a full ref can match a nested name. Pin the object without peeling it, and
+        // require an absent destination so Git cannot fast-forward a similarly named branch.
+        let refspec = "\(tag.objectID)^{object}:\(tag.fullRef)"
+        let result = try await runner.run(
+            args: ["push", "--porcelain", "--no-follow-tags", "--force-with-lease=\(tag.fullRef):",
+                   "--", "origin", refspec], in: path
+        )
+        // Git can report "up to date" for a different ref that already has the same object.
+        guard result.stdout.split(separator: "\n").contains(where: { line in
+            let fields = line.split(separator: "\t", maxSplits: 2)
+            return fields.count == 3 && (fields[0] == "*" || fields[0] == "=") && fields[1].utf8.elementsEqual(refspec.utf8)
+        }) else {
+            throw GitError.commandFailed(args: ["push"], exitCode: 1, stderr: L10n.t(
+                "无法确认远程标签 \(tag.fullRef)，请检查远程引用。", "Could not verify remote tag \(tag.fullRef). Check remote refs."
+            ))
+        }
     }
 
     // MARK: - Stashes
@@ -1438,7 +1489,8 @@ enum GitService {
         return (parsed.changes.count, parsed.ahead, parsed.behind)
     }
 
-    static func addWorktree(at path: String, destinationPath: String, mode: WorktreeBranchMode) async throws {
+    static func addWorktree(at path: String, destinationPath: String, mode: WorktreeBranchMode,
+                            runner: GitRunner = .shared) async throws {
         var args = ["worktree", "add"]
         switch mode {
         case .newBranch(let name, let startPoint):
@@ -1454,7 +1506,7 @@ enum GitService {
                 } else {
                     localName = name
                 }
-                let verify = try await GitRunner.shared.run(
+                let verify = try await runner.run(
                     args: ["show-ref", "--verify", "--quiet", "refs/heads/\(localName)"],
                     in: path,
                     allowFailure: true
@@ -1468,9 +1520,12 @@ enum GitService {
                 args.append(contentsOf: [destinationPath, name])
             }
         case .detachedHead(let startPoint):
-            args.append(contentsOf: ["--detach", destinationPath, startPoint])
+            args.append(contentsOf: ["--detach", "--", destinationPath, startPoint])
+        case .detachedTag(let tag):
+            try await verifyTag(tag, at: path, runner: runner)
+            args.append(contentsOf: ["--detach", "--", destinationPath, "\(tag.objectID)^{commit}"])
         }
-        try await GitRunner.shared.run(args: args, in: path)
+        try await runner.run(args: args, in: path)
     }
 
     static func removeWorktree(at path: String, worktreePath: String, force: Bool = false) async throws {

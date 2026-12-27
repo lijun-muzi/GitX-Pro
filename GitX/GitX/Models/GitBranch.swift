@@ -1,9 +1,10 @@
 import Foundation
 
 struct GitBranch: Identifiable, Hashable, Sendable {
-    var id: String { "\(isRemote ? "remote" : "local"):\(name)" }
+    var id: String { "\(isRemote ? "remote" : "local"):\(shortName)" }
+    /// Git's revision spelling for commands that need disambiguation.
     let name: String
-    /// Relative to refs/heads/ or refs/remotes/, even when Git disambiguates the display name.
+    /// Exact list and checkout name relative to refs/heads/ or refs/remotes/.
     let shortName: String
     let isRemote: Bool
     let isCurrent: Bool
@@ -16,8 +17,12 @@ struct GitBranch: Identifiable, Hashable, Sendable {
 }
 
 struct GitTag: Identifiable, Hashable, Sendable {
-    var id: String { name }
-    let name: String
+    static let prefix = "refs/tags/"
+    var id: String { fullRef }
+    var name: String { String(decoding: fullRef.utf8.dropFirst(Self.prefix.utf8.count), as: UTF8.self) }
+    let fullRef: String
+    /// The exact ref value. An annotated tag points to its tag object, not the peeled commit.
+    let objectID: String
     let targetHash: String
     let message: String
     let date: Date?
@@ -57,9 +62,9 @@ struct BranchTreeRow: Identifiable {
         var folders = Set<String>()
         for branch in branches {
             var parent = ""
-            for (depth, part) in branch.name.split(separator: "/").enumerated() {
+            for (depth, part) in branch.shortName.split(separator: "/").enumerated() {
                 let path = parent.isEmpty ? String(part) : "\(parent)/\(part)"
-                let isLeaf = path == branch.name
+                let isLeaf = path == branch.shortName
                 if isLeaf || folders.insert(path).inserted {
                     children[parent, default: []].append(Self(
                         path: path, title: String(part), depth: depth, branch: isLeaf ? branch : nil
@@ -99,7 +104,7 @@ struct RefDrawerResults {
         func matches(_ value: String) -> Bool { term.isEmpty || value.localizedCaseInsensitiveContains(term) }
         var local: [GitBranch] = []
         var remote: [GitBranch] = []
-        for branch in branches where matches(branch.name) {
+        for branch in branches where matches(branch.shortName) {
             if branch.isRemote { remote.append(branch) } else { local.append(branch) }
         }
         self.local = local
