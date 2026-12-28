@@ -8,7 +8,7 @@ struct BranchRenameRemotePlan: Equatable, Sendable, CustomStringConvertible {
     fileprivate let localName: String
     fileprivate let localTip: String
     fileprivate let isCurrent: Bool
-    fileprivate let endpoint: Data
+    let endpointID: String
     let remoteTip: String
 
     var description: String { "\(remoteName)/\(oldName)" }
@@ -133,6 +133,7 @@ extension GitService {
             }
         }
         guard verified else { throw RenameRemoteError.changed }
+        try await checkSharedWorktreeUpstream(at: path, source: name, remote: remote, ref: ref, runner: runner)
         let trackingRef = prefix + (movedTo ?? old)
         let tracking = try await runner.run(
             args: ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)", "--", trackingRef],
@@ -149,8 +150,38 @@ extension GitService {
               urls.count == 2, urls[1].isEmpty, !urls[0].isEmpty, !urls[0].contains("\u{fffd}") else {
             throw RenameRemoteError.unsafe
         }
+        // Match the hook's actual URL without storing credentials in the plan, script or environment.
+        // hash-object without -w only computes the ID and never stores the bytes.
+        let endpoint = try await runner.run(args: ["hash-object", "--stdin"], in: path,
+                                            stdinData: Data(urls[0].utf8), allowFailure: true)
+        let id = endpoint.stdout.trimmingCharacters(in: .newlines)
+        guard endpoint.succeeded, !id.isEmpty else { throw RenameRemoteError.unsafe }
         return .init(remoteName: remote, oldName: old, path: path, localName: name, localTip: branch.objectID,
-                     isCurrent: branch.isCurrent, endpoint: Data(urls[0].utf8), remoteTip: fields[1])
+                     isCurrent: branch.isCurrent, endpointID: id, remoteTip: fields[1])
+    }
+
+    private static func checkSharedWorktreeUpstream(at path: String, source: String, remote: String, ref: String,
+                                                   runner: GitRunner) async throws {
+        guard let dir = resolveGitDirectory(at: path) else { throw BranchRenameError.changed }
+        let common = resolveGitCommonDirectory(gitDirectory: dir)
+        let peers = try await otherWorktreeConfigDirs(at: path, gitDir: dir, common: common, runner: runner)
+        // Let Git resolve each worktree's effective upstreams. Stale settings for deleted
+        // branches cannot block a rename because only existing local heads are enumerated.
+        for peer in peers {
+            let heads = try await runner.run(
+                args: ["--git-dir=\(peer)", "for-each-ref",
+                       "--format=%(refname)%09%(upstream:remotename)%09%(upstream:remoteref)", "refs/heads"],
+                in: path, allowFailure: true
+            )
+            guard heads.succeeded else { throw RenameRemoteError.unsafe }
+            for row in heads.stdout.split(separator: "\n") {
+                let fields = row.components(separatedBy: "\t")
+                guard fields.count == 3 else { throw RenameRemoteError.unsafe }
+                if fields[0] != "refs/heads/" + source, fields[1] == remote, fields[2] == ref {
+                    throw RenameRemoteError.shared
+                }
+            }
+        }
     }
 
     static func renameWithUpstream(at path: String, branch: GitBranch, to newName: String,

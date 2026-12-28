@@ -548,6 +548,76 @@ struct BranchRenameTests {
         }
     }
 
+    @Test func missingOrPartialPorcelainReportsCannotAuthorizeRetry() {
+        func refused(_ first: String, _ second: String? = nil) -> Bool {
+            let lines = "!\t:refs/heads/old\t\(first)\n" + (second.map { "!\ttip:refs/heads/new\t\($0)\n" } ?? "")
+            return GitService.confirmedRenameRefusal(.init(stdout: lines, stderr: "", exitCode: 1))
+        }
+        let failed = "[remote failure] (remote failed to report status)"
+        let rejected = "[remote rejected] (atomic push failure)"
+        #expect(!refused(failed, failed))
+        #expect(!refused(rejected, failed))
+        #expect(!refused(rejected))
+        #expect(refused("[rejected] (stale info)", rejected))
+    }
+
+    @Test func lateURLChangeCannotSendTheSameUpdatesToAnotherServer() async throws {
+        try await withUpstream { repo, server, branch in
+            let other = repo.home.appendingPathComponent("Other Demo.git").path
+            try await repo.git("init", "--bare", "--template=", "-b", "main", other)
+            let actual = try await repo.git("--git-dir=\(other)", "rev-parse", "--absolute-git-dir")
+            try #require(WorktreePathHelper.canonicalPath(actual) == other)
+            try #require(try await repo.git("--git-dir=\(other)", "remote").isEmpty)
+            try await repo.git("remote", "add", "second", other)
+            try #require(try await repo.git("remote", "get-url", "--push", "--all", "second") == other)
+            try await repo.git("push", "--no-follow-tags", "second", "main", "refs/remotes/studio/\(upstream):refs/heads/\(upstream)")
+            let before = try await repo.git("--git-dir=\(server)", "show-ref")
+            try #require(try await repo.git("--git-dir=\(other)", "show-ref") == before)
+            let plan = try #require(try await repo.plan(branch))
+            // Simulate the push URL changing between the final config read and Git's transport setup.
+            try await repo.git("remote", "set-url", "--push", "studio", other)
+            try #require(try await repo.git("remote", "get-url", "--push", "--all", "studio") == other)
+            do {
+                try await GitService.pushRemoteRename(at: repo.root.path, plan: plan, to: destination, runner: repo.runner)
+                Issue.record("The guard must check the negotiated endpoint even with matching refs and OIDs")
+            } catch GitService.RenameRemoteError.rejected {}
+            #expect(try await repo.git("--git-dir=\(server)", "show-ref") == before)
+            #expect(try await repo.git("--git-dir=\(other)", "show-ref") == before)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func otherWorktreeSharingAnUpstreamBlocksPreviewAndConfirmation(linked: Bool) async throws {
+        try await withUpstream(linked: linked) { repo, server, branch in
+            try await repo.git("config", "extensions.worktreeConfig", "true")
+            let peer = Demo(home: repo.home, root: repo.home.appendingPathComponent(linked ? "main" : "linked"), runner: repo.runner)
+            if !linked { try await repo.git("worktree", "add", "--", peer.root.path, "main") }
+            let top = try await peer.git("rev-parse", "--show-toplevel")
+            try #require(WorktreePathHelper.canonicalPath(top) == peer.root.path)
+            try #require(try await peer.git("remote", "get-url", "--push", "--all", "studio") == server)
+            try await peer.git("config", "--worktree", "branch.missing.remote", "studio")
+            try await peer.git("config", "--worktree", "branch.missing.merge", "refs/heads/\(upstream)")
+            try await peer.git("config", "--worktree", "branch.main.remote", "studio")
+            try await peer.git("config", "--worktree", "branch.main.merge", "refs/heads/main")
+            let plan = try #require(try await repo.plan(branch))
+            let before = try await repo.git("--git-dir=\(server)", "show-ref")
+            try await peer.git("config", "--worktree", "branch.main.merge", plan.oldRef)
+            do {
+                _ = try await repo.plan(branch)
+                Issue.record("A shared upstream must be unavailable at preview")
+            } catch GitService.RenameRemoteError.shared {}
+            do {
+                try await repo.rename(branch, to: destination, syncRemote: plan)
+                Issue.record("A late shared upstream must invalidate the original plan")
+            } catch GitService.RenameRemoteError.shared {}
+            #expect(try await peer.git("rev-parse", "--symbolic-full-name", "@{upstream}") == "refs/remotes/studio/\(upstream)")
+            #expect(try await repo.git("--git-dir=\(server)", "show-ref") == before)
+            try await peer.git("config", "--worktree", "branch.main.merge", "refs/heads/main")
+            try await repo.rename(branch, to: destination, syncRemote: plan)
+            #expect(try await peer.git("rev-parse", "--symbolic-full-name", "@{upstream}") == "refs/remotes/studio/main")
+        }
+    }
+
     private func makeStore(_ demo: Demo) -> AppStore {
         let store = AppStore(persistence: RepoStorePersistence(baseDirectory: demo.home.appendingPathComponent("Store")))
         store.settings.autoRefreshEnabled = false
