@@ -3,7 +3,7 @@ import Foundation
 extension GitService {
     enum BranchRenameError: LocalizedError {
         case busy, changed, occupied, invalidName, sameName, exists, pathConflict, configuration, externalTracking, locked
-        case failed(String)
+        case unreadableConfiguration, failed(String)
 
         var errorDescription: String? {
             switch self {
@@ -24,6 +24,8 @@ extension GitService {
                               "The new name conflicts with a local branch path. A branch and a branch folder cannot share a name.")
             case .configuration:
                 return L10n.t("新名称已有关联的 Git 分支配置，请使用其他名称。", "Git already has branch settings for this name. Choose another name.")
+            case .unreadableConfiguration:
+                return L10n.t("无法核对 Git 分支配置，已取消重命名。", "Could not verify the Git branch settings. The branch was left unchanged.")
             case .externalTracking:
                 return L10n.t("此分支的上游或推送设置来自仓库公共配置以外。Git 无法随分支改名迁移这些设置，已取消重命名。",
                               "This branch has upstream or push settings outside the shared repository config. Git cannot move them during a rename, so the branch was left unchanged.")
@@ -74,6 +76,12 @@ extension GitService {
             throw BranchRenameError.occupied
         }
         guard !checkouts.contains(where: { $0.branch == newName }) else { throw BranchRenameError.exists }
+        if checkouts.count > 1 {
+            for dir in try await otherWorktreeConfigDirs(at: path, gitDir: gitDir, common: common, runner: runner) {
+                try await checkRenameConfig(at: path, common: common, from: oldName, to: newName,
+                                            runner: runner, worktreeDir: dir)
+            }
+        }
 
         // Include ancestors of the destination. The source itself can move to or from a subpath.
         let destinationRoot = "refs/heads/" + newName.prefix { $0 != "/" }
@@ -103,20 +111,42 @@ extension GitService {
         }
     }
 
-    // branch -m only rewrites the shared config. Request origin/key pairs, never values.
-    private static func checkRenameConfig(at path: String, common: String, from oldName: String,
-                                          to newName: String, runner: GitRunner) async throws {
-        let keys = try await runner.run(
-            args: ["config", "--null", "--show-origin", "--name-only", "--get-regexp", #"^branch\."#],
+    // A worktree can have settings even for a branch that isn't checked out anywhere.
+    // Only inspect Git's admin directories, without entering any other working copy.
+    private static func otherWorktreeConfigDirs(at path: String, gitDir: String, common: String,
+                                               runner: GitRunner) async throws -> [String] {
+        let enabled = try await runner.run(
+            args: ["config", "--local", "--bool", "--default=false", "--get", "extensions.worktreeConfig"],
             in: path, allowFailure: true
         )
-        guard keys.succeeded || keys.exitCode == 1 else { throw BranchRenameError.configuration }
+        guard enabled.succeeded else { throw BranchRenameError.unreadableConfiguration }
+        guard enabled.stdout == "true\n" else { return [] }
+        let files = FileManager.default
+        let linked = common + "/worktrees"
+        guard let ids = try? files.contentsOfDirectory(atPath: linked) else {
+            throw BranchRenameError.unreadableConfiguration
+        }
+        let current = WorktreePathHelper.canonicalPath(gitDir)
+        return ([common] + ids.map { linked + "/" + $0 }).filter {
+            $0 != current && files.fileExists(atPath: $0 + "/config.worktree")
+        }
+    }
+
+    // branch -m only rewrites the shared config. Request origin/key pairs, never values.
+    private static func checkRenameConfig(at path: String, common: String, from oldName: String,
+                                          to newName: String, runner: GitRunner, worktreeDir: String? = nil) async throws {
+        let config = worktreeDir.map { ["--git-dir=\($0)", "config", "--worktree", "--includes"] } ?? ["config"]
+        let keys = try await runner.run(
+            args: config + ["--null", "--show-origin", "--name-only", "--get-regexp", #"^branch\."#],
+            in: path, allowFailure: true
+        )
+        guard keys.succeeded || keys.exitCode == 1 else { throw BranchRenameError.unreadableConfiguration }
         let shared = WorktreePathHelper.canonicalPath(common + "/config")
         let base = URL(fileURLWithPath: path, isDirectory: true)
         var fields = keys.stdout.split(separator: "\0").makeIterator()
         while let origin = fields.next() {
             guard let key = fields.next(), let dot = key.lastIndex(of: ".") else {
-                throw BranchRenameError.configuration
+                throw BranchRenameError.unreadableConfiguration
             }
             let section = key[..<dot]
             if section == "branch.\(newName)" { throw BranchRenameError.configuration }
