@@ -679,6 +679,32 @@ struct BranchRenameTests {
         }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func localPrecompositionOverridesTheOppositeGlobalSetting(linked: Bool, localMode: Bool) async throws {
+        try await withDemo(globalPrecompose: !localMode) { demo in
+            try await demo.git("branch", "topic")
+            let repo = linked ? try await demo.linked(branch: "topic") : demo
+            try await repo.git("config", "--local", "core.precomposeUnicode", String(localMode))
+            try #require(try await repo.git("config", "--global", "--bool", "--get", "core.precomposeUnicode") == String(!localMode))
+            try #require(try await repo.git("config", "--bool", "--get", "core.precomposeUnicode") == String(localMode))
+            let composed = "orchard/caf\u{e9}", decomposed = "orchard/cafe\u{301}"
+            let source = try await repo.branch(linked ? "topic" : "main")
+            let before = try await repo.refs()
+            do {
+                try await repo.rename(source, to: localMode ? decomposed : composed)
+                Issue.record("The effective repository setting cannot retain the requested bytes")
+            } catch GitService.BranchRenameError.nameEncoding {}
+            #expect(try await repo.refs() == before)
+            #expect(try await repo.git("symbolic-ref", "HEAD") == "refs/heads/" + source.shortName)
+
+            let supported = localMode ? composed : decomposed
+            try await repo.rename(source, to: supported)
+            let head = try await repo.git("symbolic-ref", "HEAD")
+            #expect(head.utf8.elementsEqual("refs/heads/\(supported)".utf8))
+            #expect(try await repo.git("rev-parse", "HEAD") == source.objectID)
+        }
+    }
+
     private func makeStore(_ demo: Demo) -> AppStore {
         let store = AppStore(persistence: RepoStorePersistence(baseDirectory: demo.home.appendingPathComponent("Store")))
         store.settings.autoRefreshEnabled = false
@@ -730,7 +756,7 @@ struct BranchRenameTests {
         }
     }
 
-    private func withDemo(_ body: (Demo) async throws -> Void) async throws {
+    private func withDemo(globalPrecompose: Bool? = nil, _ body: (Demo) async throws -> Void) async throws {
         let files = FileManager.default
         let home = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("Rename Demo \(UUID())")
         let root = home.appendingPathComponent("main")
@@ -738,14 +764,18 @@ struct BranchRenameTests {
         defer { try? files.removeItem(at: home) }
         try files.createDirectory(at: root, withIntermediateDirectories: false)
         try #require(root.resolvingSymlinksInPath().path == root.path)
+        let global = home.appendingPathComponent("demo.global").path
         let runner = GitRunner(environment: [
             "HOME": home.path, "TMPDIR": home.path, "XDG_CONFIG_HOME": home.path, "GIT_CEILING_DIRECTORIES": home.path,
-            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": globalPrecompose == nil ? "/dev/null" : global, "GIT_ATTR_NOSYSTEM": "1",
             "GIT_ALLOW_PROTOCOL": "file", "GIT_SSH_COMMAND": "/usr/bin/false"
         ])
         let demo = Demo(home: home, root: root, runner: runner)
         try await demo.git("init", "--template=", "-b", "main", ".")
         try await demo.checkPath()
+        if let globalPrecompose {
+            try await demo.git("config", "--file", global, "core.precomposeUnicode", String(globalPrecompose))
+        }
         try await demo.git("config", "user.name", "Demo")
         try await demo.git("config", "user.email", "demo@example.invalid")
         try Data("Initial\n".utf8).write(to: root.appendingPathComponent("note.txt"))

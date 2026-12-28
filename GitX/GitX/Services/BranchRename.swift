@@ -120,7 +120,10 @@ extension GitService {
 
     private static func checkRenameSpelling(at path: String, name: String, runner: GitRunner) async throws {
         let args = ["check-ref-format", "--branch", name]
-        let check = try await runner.run(args: args, in: path, allowFailure: true)
+        // check-ref-format can read a global setting without the repository override.
+        // Inspect raw argv first, then apply only the effective mode below.
+        let check = try await runner.run(args: ["-c", "core.precomposeUnicode=false"] + args,
+                                         in: path, allowFailure: true)
         let expected = name + "\n"
         // Reject invalid names and shortcut expansion before considering Unicode equivalence.
         guard check.succeeded, check.stdout == expected else { throw BranchRenameError.invalidName }
