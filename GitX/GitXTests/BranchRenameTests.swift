@@ -648,6 +648,37 @@ struct BranchRenameTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func unicodeRenameRequiresExactBytesThroughGit(sync: Bool) async throws {
+        try await withUpstream { repo, server, branch in
+            let composed = "orchard/caf\u{e9}"
+            let decomposed = "orchard/cafe\u{301}"
+            let plan = sync ? try await repo.plan(branch) : nil
+            if sync { try #require(plan != nil) }
+            let before = try await repo.refs()
+            let serverRefs = try await repo.git("--git-dir=\(server)", "show-ref")
+            for (precompose, input) in [("false", composed), ("true", decomposed)] {
+                try await repo.git("config", "core.precomposeUnicode", precompose)
+                do {
+                    try await repo.rename(branch, to: input, syncRemote: plan)
+                    Issue.record("Git cannot retain this spelling with the selected precomposition setting")
+                } catch GitService.BranchRenameError.nameEncoding {}
+                #expect(try await repo.refs() == before)
+                #expect(try await repo.git("--git-dir=\(server)", "show-ref") == serverRefs)
+                #expect(try await repo.git("symbolic-ref", "HEAD") == "refs/heads/\(local)")
+            }
+            try await repo.rename(branch, to: composed, syncRemote: plan)
+            let head = try await repo.git("symbolic-ref", "HEAD")
+            #expect(head.utf8.elementsEqual("refs/heads/\(composed)".utf8))
+            let expected = sync ? composed : upstream
+            let actual = try await repo.git("rev-parse", "--symbolic-full-name", "@{upstream}")
+            #expect(actual.utf8.elementsEqual("refs/remotes/studio/\(expected)".utf8))
+            let expectedRefs = serverRefs.replacingOccurrences(of: "refs/heads/" + upstream, with: "refs/heads/" + expected)
+            let after = try await repo.git("--git-dir=\(server)", "show-ref")
+            #expect(after.utf8.elementsEqual(expectedRefs.utf8))
+        }
+    }
+
     private func makeStore(_ demo: Demo) -> AppStore {
         let store = AppStore(persistence: RepoStorePersistence(baseDirectory: demo.home.appendingPathComponent("Store")))
         store.settings.autoRefreshEnabled = false

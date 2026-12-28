@@ -3,7 +3,7 @@ import Foundation
 extension GitService {
     enum BranchRenameError: LocalizedError {
         case busy, changed, occupied, invalidName, sameName, exists, pathConflict, configuration, externalTracking, locked
-        case unreadableConfiguration, failed(String)
+        case unreadableConfiguration, nameEncoding, failed(String)
 
         var errorDescription: String? {
             switch self {
@@ -15,6 +15,9 @@ extension GitService {
                 return L10n.t("分支已在其他工作树检出，请前往该工作树重命名。", "This branch is checked out in another worktree. Rename it there.")
             case .invalidName:
                 return L10n.t("请输入有效的 Git 分支名。", "Enter a valid Git branch name.")
+            case .nameEncoding:
+                return L10n.t("当前 Git 环境无法完整保留此分支名的字符编码，请更换名称。未执行重命名。",
+                              "This Git environment cannot preserve the exact encoding of this branch name. Choose another name. Nothing was renamed.")
             case .sameName:
                 return L10n.t("新分支名与原名相同。", "Enter a different branch name.")
             case .exists:
@@ -59,11 +62,7 @@ extension GitService {
             throw BranchRenameError.invalidName
         }
         guard oldName != newName else { throw BranchRenameError.sameName }
-        // --branch can resolve checkout shortcuts. Accept only a literal, unchanged result.
-        let check = try await runner.run(args: ["check-ref-format", "--branch", newName], in: path, allowFailure: true)
-        guard check.succeeded, check.stdout.utf8.elementsEqual("\(newName)\n".utf8) else {
-            throw BranchRenameError.invalidName
-        }
+        try await checkRenameSpelling(at: path, name: newName, runner: runner)
 
         // Git renames the ref before rewriting HEAD and config. Avoid predictable partial moves.
         let common = resolveGitCommonDirectory(gitDirectory: gitDir)
@@ -117,6 +116,29 @@ extension GitService {
         }
         guard verified else { throw BranchRenameError.changed }
         guard operationInProgress(at: path) == nil else { throw BranchRenameError.busy }
+    }
+
+    private static func checkRenameSpelling(at path: String, name: String, runner: GitRunner) async throws {
+        let args = ["check-ref-format", "--branch", name]
+        let check = try await runner.run(args: args, in: path, allowFailure: true)
+        let expected = name + "\n"
+        // Reject invalid names and shortcut expansion before considering Unicode equivalence.
+        guard check.succeeded, check.stdout == expected else { throw BranchRenameError.invalidName }
+        let exact = check.stdout.utf8.elementsEqual(expected.utf8)
+        if exact && name.utf8.elementsEqual(name.precomposedStringWithCanonicalMapping.utf8) { return }
+
+        // macOS Process can decompose argv. Unlike branch and push, check-ref-format does
+        // not automatically read the repository's precomposition setting. Model the same
+        // conversion explicitly and still require the exact bytes the user confirmed.
+        let mode = try await runner.run(args: ["config", "--bool", "--get", "core.precomposeUnicode"],
+                                        in: path, allowFailure: true)
+        if mode.succeeded, mode.stdout == "false\n", exact { return }
+        guard mode.succeeded, mode.stdout == "true\n" else { throw BranchRenameError.nameEncoding }
+        let recheck = try await runner.run(args: ["-c", "core.precomposeUnicode=true"] + args,
+                                           in: path, allowFailure: true)
+        guard recheck.succeeded, recheck.stdout.utf8.elementsEqual(expected.utf8) else {
+            throw BranchRenameError.nameEncoding
+        }
     }
 
     static func moveLocalBranch(at path: String, from oldName: String, to newName: String,
