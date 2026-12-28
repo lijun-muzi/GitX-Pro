@@ -955,7 +955,7 @@ enum GitService {
     static func branches(at path: String, runner: GitRunner = .shared) async throws -> [GitBranch] {
         let format = [
             "%(refname:short)", "%(refname)", "%(HEAD)", "%(upstream:short)", "%(upstream:track)",
-            "%(objectname:short)", "%(symref)", "%(committerdate:unix)", "%(contents:subject)"
+            "%(objectname:short)", "%(symref)", "%(committerdate:unix)", "%(objectname)", "%(contents:subject)"
         ].joined(separator: "%00")
         let result = try await runner.run(
             args: ["for-each-ref", "--format=\(format)", "refs/heads", "refs/remotes"],
@@ -964,8 +964,8 @@ enum GitService {
 
         var list: [GitBranch] = []
         for line in result.stdout.split(separator: "\n") {
-            let fields = line.split(separator: "\0", maxSplits: 8, omittingEmptySubsequences: false).map(String.init)
-            guard fields.count == 9 else { continue }
+            let fields = line.split(separator: "\0", maxSplits: 9, omittingEmptySubsequences: false).map(String.init)
+            guard fields.count == 10 else { continue }
             let fullRef = fields[1]
             let isRemote = fullRef.utf8.starts(with: "refs/remotes/".utf8)
             guard isRemote || fullRef.utf8.starts(with: "refs/heads/".utf8) else { continue }
@@ -987,8 +987,9 @@ enum GitService {
                 ahead: ahead,
                 behind: behind,
                 lastCommitHash: fields[5],
-                lastCommitSubject: fields[8],
-                lastCommitDate: ts.map { Date(timeIntervalSince1970: $0) }
+                lastCommitSubject: fields[9],
+                lastCommitDate: ts.map { Date(timeIntervalSince1970: $0) },
+                objectID: fields[8]
             ))
         }
         return list.sorted { lhs, rhs in
@@ -1483,8 +1484,8 @@ enum GitService {
         return results
     }
 
-    static func worktrees(at path: String) async throws -> [GitWorktree] {
-        let result = try await GitRunner.shared.run(
+    static func worktrees(at path: String, runner: GitRunner = .shared) async throws -> [GitWorktree] {
+        let result = try await runner.run(
             args: ["worktree", "list", "--porcelain", "-z"],
             in: path
         )

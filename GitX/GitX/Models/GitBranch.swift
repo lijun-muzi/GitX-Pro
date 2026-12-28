@@ -14,6 +14,8 @@ struct GitBranch: Identifiable, Hashable, Sendable {
     let lastCommitHash: String
     let lastCommitSubject: String
     let lastCommitDate: Date?
+    /// Full tip for validating mutations. A display-only row cannot authorize a rename.
+    private(set) var objectID: String = ""
 }
 
 struct GitTag: Identifiable, Hashable, Sendable {
