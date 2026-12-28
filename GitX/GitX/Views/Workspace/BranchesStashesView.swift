@@ -276,14 +276,8 @@ struct BranchesStashesView: View {
                 Button(lang.t("合并到当前分支", "Merge into Current Branch")) {
                     Task { await model.mergeBranch(branch.name) }
                 }
-                if !branch.isRemote && occupied == nil {
-                    Divider()
-                    Button(lang.t("删除分支…", "Delete Branch…"), role: .destructive) {
-                        Task { await model.requestBranchDeletion(.branch(branch)) }
-                    }
-                    .disabled(model.isBusy)
-                }
             }
+            LocalBranchMenuActions(model: model, branch: branch, occupied: occupied != nil)
         }
     }
 
@@ -739,6 +733,31 @@ struct BranchesStashesView: View {
                 }
             }
             .glassCard(padding: 14)
+        }
+    }
+}
+
+/// Shared by the branch list and the ref drawer, including filtered results.
+struct LocalBranchMenuActions: View {
+    let model: RepositoryWorkspaceModel
+    let branch: GitBranch
+    let occupied: Bool
+    @Environment(\.appLanguage) private var lang
+
+    var body: some View {
+        if !branch.isRemote {
+            Button(lang.t("重命名分支…", "Rename Branch…")) {
+                model.requestBranchRename(branch)
+            }
+            .disabled(occupied || model.isBusy || model.pendingBranchRename != nil)
+
+            if !branch.isCurrent && !occupied {
+                Divider()
+                Button(lang.t("删除分支…", "Delete Branch…"), role: .destructive) {
+                    Task { await model.requestBranchDeletion(.branch(branch)) }
+                }
+                .disabled(model.isBusy)
+            }
         }
     }
 }

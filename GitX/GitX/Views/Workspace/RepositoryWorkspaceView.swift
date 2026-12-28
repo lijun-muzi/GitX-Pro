@@ -151,6 +151,10 @@ struct RepositoryWorkspaceView: View, Equatable {
             .sheet(isPresented: $model.showCreateBranchSheet) {
                 CreateBranchSheet(model: model)
             }
+            .sheet(item: $model.pendingBranchRename) { branch in
+                BranchRenameSheet(model: model, branch: branch)
+                    .id(branch.id)
+            }
             .sheet(item: $model.pendingBranchDeletion) { plan in
                 BranchDeletionSheet(model: model, plan: plan)
                     .id(plan.id)

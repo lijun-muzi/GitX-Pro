@@ -387,13 +387,6 @@ struct RepoRefDrawerView: View {
                 Button(lang.t("合并到当前分支", "Merge into Current Branch")) {
                     Task { await model.mergeBranch(branch.name) }
                 }
-                if !branch.isRemote {
-                    Divider()
-                    Button(lang.t("删除分支…", "Delete Branch…"), role: .destructive) {
-                        Task { await model.requestBranchDeletion(.branch(branch)) }
-                    }
-                    .disabled(model.isBusy)
-                }
             } else {
                 Button(lang.t("基于当前新建分支...", "New Branch from Here...")) {
                     model.branchStartPoint = nil
@@ -405,6 +398,7 @@ struct RepoRefDrawerView: View {
                     model.showCreateWorktreeSheet = true
                 }
             }
+            LocalBranchMenuActions(model: model, branch: branch, occupied: occupied != nil)
             Divider()
             Button(lang.t("复制分支名", "Copy Branch Name")) {
                 model.copyToClipboard(branch.shortName, label: lang.t("已复制分支名", "Copied branch name"))
