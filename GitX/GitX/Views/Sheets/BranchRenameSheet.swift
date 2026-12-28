@@ -69,6 +69,9 @@ struct BranchRenameSheet: View {
                         .font(.system(size: 13, design: .monospaced))
                         .autocorrectionDisabled()
                         .focused($nameFocused)
+                        .background {
+                            if nameFocused { BranchSelectionReveal().allowsHitTesting(false) }
+                        }
                         .glassInputField(minHeight: 36)
                         .disabled(isSubmitting)
                         .onSubmit(submit)
@@ -129,4 +132,22 @@ struct BranchRenameSheet: View {
             }
         }
     }
+}
+
+private struct BranchSelectionReveal: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let anchor = NSView()
+        // SwiftUI applies the suffix selection after focus, without scrolling the field editor.
+        DispatchQueue.main.async { [weak anchor] in
+            guard let anchor, let editor = anchor.window?.firstResponder as? NSTextView,
+                  editor.isFieldEditor, !editor.hasMarkedText(),
+                  editor.convert(editor.visibleRect, to: anchor).intersects(anchor.bounds) else { return }
+            let range = editor.selectedRange()
+            guard range.location > 0, range.length > 0 else { return }
+            editor.scrollRangeToVisible(range)
+        }
+        return anchor
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
