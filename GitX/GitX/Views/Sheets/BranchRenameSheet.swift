@@ -14,7 +14,8 @@ struct BranchRenameSheet: View {
     init(model: RepositoryWorkspaceModel, branch: GitBranch) {
         self.model = model
         self.branch = branch
-        _name = State(initialValue: branch.shortName)
+        // Match the macOS field editor's UTF-16 offsets when selecting a non-ASCII suffix.
+        _name = State(initialValue: NSString(string: branch.shortName) as String)
     }
 
     private var validationError: String? {
@@ -51,8 +52,9 @@ struct BranchRenameSheet: View {
                     Text(verbatim: branch.shortName)
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(3)
                         .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
                         .help(Text(verbatim: branch.shortName))
                         .textSelection(.enabled)
                 }
@@ -118,8 +120,8 @@ struct BranchRenameSheet: View {
         errorMessage = nil
         Task {
             do {
+                // The model clears pendingBranchRename on success before refreshing related workspaces.
                 try await model.renameBranch(branch, to: newName)
-                dismiss()
             } catch {
                 isSubmitting = false
                 errorMessage = error.localizedDescription
