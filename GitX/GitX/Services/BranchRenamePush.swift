@@ -50,11 +50,15 @@ extension GitService {
         } catch { throw BranchRenameRecoveryError.unknown }
 
         let lines = result.stdout.split(separator: "\n")
-        if !result.succeeded, files.fileExists(atPath: dir.appendingPathComponent("refused").path) ||
-            confirmedRenameRefusal(result) {
+        let checked = files.fileExists(atPath: dir.appendingPathComponent("checked").path)
+        let refused = files.fileExists(atPath: dir.appendingPathComponent("refused").path)
+        // Atomicity is per destination. A later hook refusing a second URL cannot
+        // prove that a previously authorized update did not reach the first server.
+        if checked && refused { throw BranchRenameRecoveryError.unknown }
+        if !result.succeeded, refused || confirmedRenameRefusal(result) {
             throw RenameRemoteError.rejected
         }
-        guard result.succeeded, files.fileExists(atPath: dir.appendingPathComponent("checked").path),
+        guard result.succeeded, checked,
               lines.contains(where: { $0.hasPrefix("*\t\(tip):\(target)\t") }),
               lines.contains(where: { $0.hasPrefix("-\t:\(plan.oldRef)\t") }) else {
             throw BranchRenameRecoveryError.unknown
@@ -85,9 +89,13 @@ extension GitService {
     set -eu
     dir=${0%/*}
     : > "$dir/refused"
+    [ ! -f "$dir/attempted" ] || exit 1
+    : > "$dir/attempted"
     [ "$#" -eq 2 ] && [ "$1" = "$GITX_RENAME_REMOTE" ] || exit 1
-    endpoint=$(printf '%s' "$2" | git hash-object --stdin)
+    endpoint=$(printf '%s\n' "$2" | git hash-object --stdin)
     [ "$endpoint" = "$GITX_RENAME_ENDPOINT" ] || exit 1
+    configured=$(git remote get-url --push --all -- "$1" | git hash-object --stdin)
+    [ "$configured" = "$GITX_RENAME_ENDPOINT" ] || exit 1
     unset GITX_RENAME_REMOTE GITX_RENAME_ENDPOINT
     /bin/cat > "$dir/updates"
     /usr/bin/cmp -s "$dir/updates" "$dir/forward" || /usr/bin/cmp -s "$dir/updates" "$dir/reverse" || exit 1

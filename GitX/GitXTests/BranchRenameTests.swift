@@ -561,8 +561,9 @@ struct BranchRenameTests {
         #expect(refused("[rejected] (stale info)", rejected))
     }
 
-    @Test func lateURLChangeCannotSendTheSameUpdatesToAnotherServer() async throws {
-        try await withUpstream { repo, server, branch in
+    @Test(arguments: [false, true], ["changed", "append", "prepend", "duplicate", "already-sent"])
+    func lateURLChangesRejectFanoutAndProtectMixedOutcomes(linked: Bool, change: String) async throws {
+        try await withUpstream(linked: linked) { repo, server, branch in
             let other = repo.home.appendingPathComponent("Other Demo.git").path
             try await repo.git("init", "--bare", "--template=", "-b", "main", other)
             let actual = try await repo.git("--git-dir=\(other)", "rev-parse", "--absolute-git-dir")
@@ -575,14 +576,43 @@ struct BranchRenameTests {
             try #require(try await repo.git("--git-dir=\(other)", "show-ref") == before)
             let plan = try #require(try await repo.plan(branch))
             // Simulate the push URL changing between the final config read and Git's transport setup.
-            try await repo.git("remote", "set-url", "--push", "studio", other)
-            try #require(try await repo.git("remote", "get-url", "--push", "--all", "studio") == other)
+            let urls: [String]
+            switch change {
+            case "changed": urls = [other]
+            case "prepend": urls = [other, server]
+            case "duplicate": urls = [server, server]
+            default: urls = [server, other]
+            }
+            for url in urls { try await repo.git("config", "--add", "remote.studio.pushurl", url) }
+            let configured = try await repo.git("remote", "get-url", "--push", "--all", "studio")
+            try #require(configured == urls.joined(separator: "\n"))
+            if change == "already-sent" {
+                // Git already captured two URLs. Restore a single URL before the first
+                // hook so it accepts the original push, then refuses the second.
+                let receive = repo.root.appendingPathComponent("demo-receive")
+                let script = #"""
+                #!/bin/sh
+                set -eu
+                case "$1" in "$HOME/Demo Remote.git"|"$HOME/Other Demo.git") ;; *) exit 1 ;; esac
+                git config --file "$HOME/main/.git/config" --replace-all remote.studio.pushurl "$HOME/Demo Remote.git"
+                exec git receive-pack "$1"
+                """#
+                try Data(script.utf8).write(to: receive)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: receive.path)
+                try await repo.git("config", "remote.studio.receivepack", "./demo-receive")
+            }
             do {
                 try await GitService.pushRemoteRename(at: repo.root.path, plan: plan, to: destination, runner: repo.runner)
-                Issue.record("The guard must check the negotiated endpoint even with matching refs and OIDs")
-            } catch GitService.RenameRemoteError.rejected {}
-            #expect(try await repo.git("--git-dir=\(server)", "show-ref") == before)
+                Issue.record("A change in the number of destinations must not be accepted")
+            } catch GitService.RenameRemoteError.rejected {
+                #expect(change != "already-sent")
+            } catch BranchRenameRecoveryError.unknown {
+                #expect(change == "already-sent")
+            }
+            let moved = before.replacingOccurrences(of: "refs/heads/" + upstream, with: "refs/heads/" + destination)
+            #expect(try await repo.git("--git-dir=\(server)", "show-ref") == (change == "already-sent" ? moved : before))
             #expect(try await repo.git("--git-dir=\(other)", "show-ref") == before)
+            #expect(try await repo.git("symbolic-ref", "HEAD") == "refs/heads/\(local)")
         }
     }
 
