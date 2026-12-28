@@ -10,6 +10,10 @@ struct BranchRenameSheet: View {
     @State private var selection: TextSelection?
     @State private var isSubmitting = false
     @State private var errorMessage: String?
+    @State private var recoveryMessage: String?
+    @State private var remotePlan: BranchRenameRemotePlan?
+    @State private var remoteUnavailableReason: String?
+    @State private var syncRemote = false
 
     init(model: RepositoryWorkspaceModel, branch: GitBranch) {
         self.model = model
@@ -38,7 +42,15 @@ struct BranchRenameSheet: View {
     }
 
     private var canSubmit: Bool {
-        !isSubmitting && !model.isBusy && !branch.isRemote && name != branch.shortName && validationError == nil
+        !isSubmitting && recoveryMessage == nil && !model.isBusy && !branch.isRemote
+            && name != branch.shortName && validationError == nil && (!syncRemote || remotePlan != nil)
+    }
+
+    private var confirmTitle: String {
+        guard syncRemote, let remotePlan else { return lang.t("重命名", "Rename") }
+        return name != branch.shortName && name == remotePlan.oldName
+            ? lang.t("仅重命名本地分支", "Rename Local Only")
+            : lang.t("重命名本地和远程", "Rename Both")
     }
 
     var body: some View {
@@ -73,61 +85,178 @@ struct BranchRenameSheet: View {
                             if nameFocused { BranchSelectionReveal().allowsHitTesting(false) }
                         }
                         .glassInputField(minHeight: 36)
-                        .disabled(isSubmitting)
+                        .disabled(isSubmitting || recoveryMessage != nil)
                         .onSubmit(submit)
                         .onChange(of: name) { errorMessage = nil }
                 }
-                if let errorMessage {
-                    InlineErrorBanner(message: errorMessage) { self.errorMessage = nil }
-                } else if !isSubmitting, let validationError {
-                    Label(validationError, systemImage: "exclamationmark.circle")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
+                if let recoveryMessage {
+                    boundedDetails {
+                        warning(recoveryMessage)
+                            .font(.callout)
+                            .textSelection(.enabled)
+                    }
+                } else {
+                    if let errorMessage {
+                        InlineErrorBanner(message: errorMessage) { self.errorMessage = nil }
+                    } else if !isSubmitting, let validationError {
+                        Label(validationError, systemImage: "exclamationmark.circle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    remoteOptions
                 }
-                Text(lang.t("仅重命名本地分支，保留远程跟踪关系和工作树路径。",
-                            "Only the local branch is renamed. Remote tracking and the worktree path stay the same."))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             .glassCard()
         } footer: {
             HStack(spacing: 10) {
                 if isSubmitting { ProgressView().controlSize(.small) }
                 Spacer()
-                Button(lang.t("取消", "Cancel"), role: .cancel) { dismiss() }
+                Button(recoveryMessage == nil ? lang.t("取消", "Cancel") : lang.t("关闭", "Close"), role: .cancel) { dismiss() }
                     .buttonStyle(GlassSecondaryButtonStyle(size: .regular))
                     .keyboardShortcut(.cancelAction)
                     .disabled(isSubmitting)
-                Button(lang.t("重命名", "Rename"), action: submit)
-                    .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canSubmit)
+                if recoveryMessage == nil {
+                    Button(confirmTitle, action: submit)
+                        .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!canSubmit)
+                }
             }
         }
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
         .interactiveDismissDisabled(isSubmitting)
         .onAppear { nameFocused = true }
+        .task(id: branch.id) { await loadRemotePlan() }
         .onChange(of: nameFocused) {
             guard nameFocused, name == branch.shortName, let slash = name.lastIndex(of: "/") else { return }
             selection = TextSelection(range: name.index(after: slash)..<name.endIndex)
         }
     }
 
+    private var remoteOptions: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(lang.t("同步重命名远程分支", "Also rename the remote branch"), isOn: $syncRemote)
+                .toggleStyle(.checkbox)
+                .disabled(remotePlan == nil || isSubmitting)
+                .onChange(of: syncRemote) { errorMessage = nil }
+            VStack(alignment: .leading, spacing: 6) {
+                if let plan = remotePlan, syncRemote {
+                    remotePreview(plan)
+                } else if remotePlan == nil {
+                    Text(verbatim: remoteUnavailableReason ?? lang.t("正在检查本地跟踪配置…", "Checking local tracking settings…"))
+                } else {
+                    Text(lang.t("仅重命名本地分支，保留远程跟踪关系和工作树路径。",
+                                "Only the local branch is renamed. Remote tracking and the worktree path stay the same."))
+                }
+            }
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func remotePreview(_ plan: BranchRenameRemotePlan) -> some View {
+        let oldPath = "\(plan.remoteName)/\(plan.oldName)"
+        if name != branch.shortName && name == plan.oldName {
+            boundedDetails { remotePath(oldPath) }
+            Text(lang.t("远程名称已匹配。仅重命名本地分支，保留原有跟踪关系。",
+                        "The remote name already matches. Only the local branch will be renamed. Tracking stays the same."))
+        } else {
+            if plan.oldName != branch.shortName {
+                warning(lang.t("上游名称与本地分支不同，请核对原远程分支。",
+                               "The upstream name differs. Check the old remote branch."))
+            }
+            boundedDetails {
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
+                    GridRow(alignment: .firstTextBaseline) {
+                        Text(lang.t("原远程分支", "Old remote branch")).fixedSize()
+                        remotePath(oldPath)
+                    }
+                    GridRow(alignment: .firstTextBaseline) {
+                        Text(lang.t("新远程分支", "New remote branch")).fixedSize()
+                        if name != branch.shortName && validationError == nil {
+                            remotePath("\(plan.remoteName)/\(name)")
+                        } else {
+                            Text(lang.t("请输入有效的新名称", "Enter a valid new name"))
+                        }
+                    }
+                }
+            }
+            Text(lang.t("移除旧远程名称，保留原远程提交。本地未推送的提交不会上传。",
+                        "The old remote name will be removed. The remote commit stays the same. Unpushed local commits will not be uploaded."))
+        }
+    }
+
+    private func warning(_ message: String) -> some View {
+        Label {
+            Text(verbatim: message).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func boundedDetails<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ViewThatFits(in: .vertical) {
+            content()
+            SlimScrollView { content().padding(.trailing, 10) }
+                .scrollIndicatorsFlash(onAppear: true)
+        }
+        .frame(maxHeight: 156, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func remotePath(_ path: String) -> some View {
+        Text(verbatim: path)
+            .font(.system(size: 12, weight: .medium, design: .monospaced))
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .help(Text(verbatim: path))
+            .textSelection(.enabled)
+    }
+
+    private func loadRemotePlan() async {
+        syncRemote = false
+        remotePlan = nil
+        remoteUnavailableReason = nil
+        do {
+            let plan = try await model.branchRenameRemotePlan(for: branch)
+            guard !Task.isCancelled else { return }
+            remotePlan = plan
+            if plan == nil {
+                remoteUnavailableReason = lang.t("未设置远程上游，只能重命名本地分支。",
+                                                "No remote upstream is set. Only the local branch can be renamed.")
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            remoteUnavailableReason = error is GitError || !(error is LocalizedError)
+                ? lang.t("无法核对远程上游，只能重命名本地分支。",
+                         "Could not verify the upstream. Only the local branch can be renamed.")
+                : error.localizedDescription
+        }
+    }
+
     private func submit() {
         guard canSubmit else { return }
         let newName = name
+        let plan = syncRemote ? remotePlan : nil
         isSubmitting = true
         errorMessage = nil
         Task {
             do {
                 // The model clears pendingBranchRename on success before refreshing related workspaces.
-                try await model.renameBranch(branch, to: newName)
+                try await model.renameBranch(branch, to: newName, syncRemote: plan)
+            } catch let error as BranchRenameRecoveryError {
+                isSubmitting = false
+                recoveryMessage = error.localizedDescription
             } catch {
                 isSubmitting = false
-                errorMessage = error.localizedDescription
+                errorMessage = plan != nil && (error is GitError || !(error is LocalizedError))
+                    ? lang.t("同步重命名失败，请检查远程分支和权限。", "Could not rename both branches. Check the remote branch and permissions.")
+                    : error.localizedDescription
                 nameFocused = true
             }
         }
