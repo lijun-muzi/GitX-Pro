@@ -156,6 +156,53 @@ struct BranchRenameTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func otherWorktreeSettingsProtectIdleBranchesAndReservedNames(fromLinked: Bool) async throws {
+        try await withDemo { demo in
+            try await demo.git("config", "extensions.worktreeConfig", "true")
+            let tracked = "team/idle.v2"
+            for name in ["child", tracked, "push-only", "unrelated"] { try await demo.git("branch", name) }
+            let linked = try await demo.linked(branch: "child")
+            let repo = fromLinked ? linked : demo
+            let other = fromLinked ? demo : linked
+            try await other.git("config", "--worktree", "branch.\(tracked).remote", ".")
+            try await other.git("config", "--worktree", "branch.\(tracked).merge", "refs/heads/main")
+            try await other.git("config", "--worktree", "branch.push-only.pushRemote", "demo")
+            try await other.git("config", "--worktree", "branch.reserved.remote", "stale")
+            let ref = "refs/heads/\(tracked)"
+            try #require(try await other.git("for-each-ref", "--format=%(upstream)", ref) == "refs/heads/main")
+            try #require(try await repo.git("for-each-ref", "--format=%(upstream)", ref).isEmpty)
+            let dir = try #require(GitService.resolveGitDirectory(at: other.root.path))
+            let settings = URL(fileURLWithPath: dir).appendingPathComponent("config.worktree")
+            let shared = demo.root.appendingPathComponent(".git/config")
+            let original = try Data(contentsOf: settings)
+            let config = try Data(contentsOf: shared)
+            let refs = try await repo.refs()
+
+            for name in [tracked, "push-only"] {
+                do {
+                    try await repo.rename(repo.branch(name), to: "unused")
+                    Issue.record("Expected refusal for tracking or push settings in a different worktree")
+                } catch GitService.BranchRenameError.externalTracking {}
+            }
+            let unrelated = try await repo.branch("unrelated")
+            do {
+                try await repo.rename(unrelated, to: "reserved")
+                Issue.record("Expected refusal for existing destination settings in a different worktree")
+            } catch GitService.BranchRenameError.configuration {}
+            #expect(try await repo.refs() == refs)
+            #expect(try await demo.git("symbolic-ref", "HEAD") == "refs/heads/main")
+            #expect(try await linked.git("symbolic-ref", "HEAD") == "refs/heads/child")
+            #expect(try Data(contentsOf: shared) == config)
+            #expect(try Data(contentsOf: settings) == original)
+
+            try await repo.rename(unrelated, to: "safe")
+            #expect(try await repo.branch("safe").objectID == unrelated.objectID)
+            #expect(try await other.git("for-each-ref", "--format=%(upstream)", ref) == "refs/heads/main")
+            #expect(try Data(contentsOf: settings) == original)
+        }
+    }
+
     @Test func pathConflictsExcludeTheSelectedBranchAndAllowSiblingPaths() async throws {
         try await withDemo { demo in
             try await demo.git("branch", "taken")
