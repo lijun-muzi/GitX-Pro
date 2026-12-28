@@ -151,9 +151,10 @@ extension GitService {
             throw RenameRemoteError.unsafe
         }
         // Match the hook's actual URL without storing credentials in the plan, script or environment.
+        // Include the line ending to match exactly one get-url --push --all record.
         // hash-object without -w only computes the ID and never stores the bytes.
         let endpoint = try await runner.run(args: ["hash-object", "--stdin"], in: path,
-                                            stdinData: Data(urls[0].utf8), allowFailure: true)
+                                            stdinData: Data(write.stdout.utf8), allowFailure: true)
         let id = endpoint.stdout.trimmingCharacters(in: .newlines)
         guard endpoint.succeeded, !id.isEmpty else { throw RenameRemoteError.unsafe }
         return .init(remoteName: remote, oldName: old, path: path, localName: name, localTip: branch.objectID,
