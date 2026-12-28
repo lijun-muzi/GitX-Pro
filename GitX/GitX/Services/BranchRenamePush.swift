@@ -44,19 +44,35 @@ extension GitService {
                        "--force-with-lease=\(plan.oldRef):\(tip)", "--force-with-lease=\(target):",
                        "--", plan.remoteName, "\(tip):\(target)", ":\(plan.oldRef)"],
                 in: path, allowFailure: true,
-                extraEnvironment: ["GITX_RENAME_ORIGINAL": files.isExecutableFile(atPath: original) ? original : ""]
+                extraEnvironment: ["GITX_RENAME_ORIGINAL": files.isExecutableFile(atPath: original) ? original : "",
+                                   "GITX_RENAME_REMOTE": plan.remoteName, "GITX_RENAME_ENDPOINT": plan.endpointID]
             )
         } catch { throw BranchRenameRecoveryError.unknown }
 
         let lines = result.stdout.split(separator: "\n")
         if !result.succeeded, files.fileExists(atPath: dir.appendingPathComponent("refused").path) ||
-            lines.contains(where: { $0.hasPrefix("!\t") }) || result.stderr.contains("does not support --atomic") {
+            confirmedRenameRefusal(result) {
             throw RenameRemoteError.rejected
         }
         guard result.succeeded, files.fileExists(atPath: dir.appendingPathComponent("checked").path),
               lines.contains(where: { $0.hasPrefix("*\t\(tip):\(target)\t") }),
               lines.contains(where: { $0.hasPrefix("-\t:\(plan.oldRef)\t") }) else {
             throw BranchRenameRecoveryError.unknown
+        }
+    }
+
+    // "!" also covers [remote failure] when the server applied updates but its
+    // report was lost. An incomplete or unfamiliar report is never safe to retry.
+    static func confirmedRenameRefusal(_ result: GitCommandResult) -> Bool {
+        if result.stdout.isEmpty,
+           result.stderr.split(separator: "\n").contains("fatal: the receiving end does not support --atomic push") {
+            return true
+        }
+        let updates = result.stdout.split(separator: "\n").filter { $0.dropFirst().first == "\t" }
+        return updates.count == 2 && updates.allSatisfy { line in
+            let fields = line.split(separator: "\t", maxSplits: 2)
+            guard fields.count == 3, fields[0] == "!" else { return false }
+            return fields[2].hasPrefix("[rejected]") || fields[2].hasPrefix("[remote rejected]")
         }
     }
 
@@ -69,6 +85,10 @@ extension GitService {
     set -eu
     dir=${0%/*}
     : > "$dir/refused"
+    [ "$#" -eq 2 ] && [ "$1" = "$GITX_RENAME_REMOTE" ] || exit 1
+    endpoint=$(printf '%s' "$2" | git hash-object --stdin)
+    [ "$endpoint" = "$GITX_RENAME_ENDPOINT" ] || exit 1
+    unset GITX_RENAME_REMOTE GITX_RENAME_ENDPOINT
     /bin/cat > "$dir/updates"
     /usr/bin/cmp -s "$dir/updates" "$dir/forward" || /usr/bin/cmp -s "$dir/updates" "$dir/reverse" || exit 1
     if [ -n "$GITX_RENAME_ORIGINAL" ]; then
