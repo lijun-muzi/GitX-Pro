@@ -18,6 +18,12 @@ struct BranchRenameTests {
             try await repo.git("remote", "add", "origin", remote.path)
             try #require(try await repo.git("remote", "get-url", "--push", "--all", "origin") == remote.path)
             try await repo.git("push", "-u", "origin", "HEAD:refs/heads/upstream/topic")
+            try await repo.git("config", "branch.\(old).pushRemote", "origin")
+            // Unrelated settings outside the common config must not block a normal rename.
+            try await repo.git("config", "extensions.worktreeConfig", "true")
+            try await repo.git("config", "--worktree", "branch.\(old).other.remote", "unused")
+            try await demo.git("config", "--file", ".git/other settings", "branch.other.merge", "refs/heads/main")
+            try await demo.git("config", "include.path", "other settings")
             try await repo.git("tag", old)
             try await repo.git("tag", new)
             try await repo.git("update-ref", "refs/remotes/\(new)", "HEAD")
@@ -39,6 +45,7 @@ struct BranchRenameTests {
             #expect(try await repo.refs() == refs.subtracting(["\(tip) refs/heads/\(old)"]).union(["\(tip) refs/heads/\(new)"]))
             #expect(try await repo.git("config", "branch.\(new).remote") == "origin")
             #expect(try await repo.git("config", "branch.\(new).merge") == "refs/heads/upstream/topic")
+            #expect(try await repo.git("config", "branch.\(new).pushRemote") == "origin")
             #expect(try await repo.git("--git-dir=\(remote.path)", "show-ref") == server)
             #expect(try await repo.git("status", "--porcelain", "-z") == status)
             #expect(try await repo.git("ls-files", "-s") == index)
@@ -102,6 +109,70 @@ struct BranchRenameTests {
             await #expect(throws: GitService.BranchRenameError.self) { try await demo.rename(current, to: "unsafe") }
             #expect(try await demo.refs() == before)
             #expect(try await other.git("symbolic-ref", "HEAD") == "refs/heads/topic")
+        }
+    }
+
+    @Test(arguments: [false, true], ["remote", "merge", "pushRemote"])
+    func externalTrackingStaysIntactAndKeepsSheetOpen(linked: Bool, key: String) async throws {
+        try await withDemo { demo in
+            let old = "team/topic.v2"
+            try await demo.git("branch", old)
+            let repo = linked ? try await demo.linked(branch: old) : demo
+            if !linked { try await repo.git("switch", old) }
+            let config = demo.root.appendingPathComponent(".git/config")
+            let external: URL
+            if linked {
+                try await repo.git("config", "extensions.worktreeConfig", "true")
+                let dir = try #require(GitService.resolveGitDirectory(at: repo.root.path))
+                external = URL(fileURLWithPath: dir).appendingPathComponent("config.worktree")
+            } else {
+                external = demo.root.appendingPathComponent(".git/private settings")
+                try await repo.git("config", "include.path", external.lastPathComponent)
+            }
+            for (setting, value) in [("remote", "."), ("merge", "refs/heads/main"), ("pushRemote", "demo-push")] {
+                let file = setting == key ? external : config
+                try await repo.git("config", "--file", file.path, "branch.\(old).\(setting)", value)
+            }
+            let store = makeStore(demo)
+            let model = store.workspaceModel(for: SavedRepository(name: "Demo", path: repo.root.path))
+            defer { model.stopWatching() }
+            await model.refreshAll()
+            let branch = try #require(model.localBranches.first { $0.isCurrent })
+            let before = try await repo.refs()
+            let sharedData = try Data(contentsOf: config)
+            let externalData = try Data(contentsOf: external)
+            model.requestBranchRename(branch)
+            do {
+                try await model.renameBranch(branch, to: "new")
+                Issue.record("Expected a refusal for external tracking settings")
+            } catch GitService.BranchRenameError.externalTracking {}
+            #expect(model.pendingBranchRename == branch && !model.isBusy && model.errorMessage == nil)
+            #expect(try await repo.refs() == before)
+            #expect(try await repo.git("symbolic-ref", "HEAD") == "refs/heads/\(old)")
+            #expect(try await repo.git("rev-parse", "--symbolic-full-name", "@{upstream}") == "refs/heads/main")
+            #expect(try await repo.git("config", "branch.\(old).pushRemote") == "demo-push")
+            #expect(try Data(contentsOf: config) == sharedData)
+            #expect(try Data(contentsOf: external) == externalData)
+        }
+    }
+
+    @Test func pathConflictsExcludeTheSelectedBranchAndAllowSiblingPaths() async throws {
+        try await withDemo { demo in
+            try await demo.git("branch", "taken")
+            try await demo.git("branch", "group/child")
+            let source = try await demo.branch("main")
+            let before = try await demo.refs()
+            for target in ["taken/topic", "taken/deeper/topic", "group"] {
+                do {
+                    try await demo.rename(source, to: target)
+                    Issue.record("Expected a branch path conflict")
+                } catch GitService.BranchRenameError.pathConflict {}
+            }
+            #expect(try await demo.refs() == before)
+            try await demo.rename(source, to: "main/topic")
+            try await demo.rename(demo.branch("main/topic"), to: "main")
+            try await demo.rename(demo.branch("main"), to: "group/sibling")
+            #expect(try await demo.git("symbolic-ref", "HEAD") == "refs/heads/group/sibling")
         }
     }
 

@@ -2,7 +2,7 @@ import Foundation
 
 extension GitService {
     enum BranchRenameError: LocalizedError {
-        case busy, changed, occupied, invalidName, sameName, exists, configuration, locked
+        case busy, changed, occupied, invalidName, sameName, exists, pathConflict, configuration, externalTracking, locked
         case failed(String)
 
         var errorDescription: String? {
@@ -19,8 +19,14 @@ extension GitService {
                 return L10n.t("新分支名与原名相同。", "Enter a different branch name.")
             case .exists:
                 return L10n.t("本地分支名已被占用，请使用其他名称。", "This local branch name is in use. Choose another name.")
+            case .pathConflict:
+                return L10n.t("新名称与已有本地分支的路径冲突，分支和分支目录不能同名。",
+                              "The new name conflicts with a local branch path. A branch and a branch folder cannot share a name.")
             case .configuration:
                 return L10n.t("新名称已有关联的 Git 分支配置，请使用其他名称。", "Git already has branch settings for this name. Choose another name.")
+            case .externalTracking:
+                return L10n.t("此分支的上游或推送设置来自仓库公共配置以外。Git 无法随分支改名迁移这些设置，已取消重命名。",
+                              "This branch has upstream or push settings outside the shared repository config. Git cannot move them during a rename, so the branch was left unchanged.")
             case .locked:
                 return L10n.t("Git 配置或 HEAD 已锁定，请稍后重试。", "Git configuration or HEAD is locked. Try again later.")
             case .failed(let detail):
@@ -46,20 +52,13 @@ extension GitService {
             throw BranchRenameError.invalidName
         }
 
-        // Git renames the ref before rewriting HEAD and config. Avoid predictable partial moves
-        // and merging unrelated settings left behind by a previously deleted branch.
+        // Git renames the ref before rewriting HEAD and config. Avoid predictable partial moves.
         let common = resolveGitCommonDirectory(gitDirectory: gitDir)
         guard !FileManager.default.fileExists(atPath: common + "/config.lock"),
               !branch.isCurrent || !FileManager.default.fileExists(atPath: gitDir + "/HEAD.lock") else {
             throw BranchRenameError.locked
         }
-        let keys = try await runner.run(args: ["config", "--null", "--name-only", "--get-regexp", #"^branch\."#],
-                                        in: path, allowFailure: true)
-        guard keys.succeeded || keys.exitCode == 1 else { throw BranchRenameError.configuration }
-        if keys.stdout.split(separator: "\0").contains(where: { key in
-            guard let dot = key.lastIndex(of: ".") else { return false }
-            return key[..<dot] == "branch.\(newName)"
-        }) { throw BranchRenameError.configuration }
+        try await checkRenameConfig(at: path, common: common, from: oldName, to: newName, runner: runner)
 
         let oldRef = "refs/heads/\(oldName)"
         let newRef = "refs/heads/\(newName)"
@@ -76,19 +75,56 @@ extension GitService {
         }
         guard !checkouts.contains(where: { $0.branch == newName }) else { throw BranchRenameError.exists }
 
+        // Include ancestors of the destination. The source itself can move to or from a subpath.
+        let destinationRoot = "refs/heads/" + newName.prefix { $0 != "/" }
         let refs = try await runner.run(
-            args: ["for-each-ref", "--count=2", "--format=%(refname)%00%(objectname)%00%(symref)%00%(HEAD)",
-                   "--", oldRef, newRef], in: path
+            args: ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(HEAD)",
+                   "--", oldRef, destinationRoot], in: path
         )
-        let lines = refs.stdout.split(separator: "\n")
-        guard lines.count <= 1 else { throw BranchRenameError.exists }
-        let expected = "\(oldRef)\0\(branch.objectID)\0\0\(branch.isCurrent ? "*" : " ")\n"
-        guard refs.stdout.utf8.elementsEqual(expected.utf8) else { throw BranchRenameError.changed }
+        let expected = "\(oldRef)\0\(branch.objectID)\0\0\(branch.isCurrent ? "*" : " ")"
+        var verified = false
+        for line in refs.stdout.split(separator: "\n") {
+            let ref = line.prefix { $0 != "\0" }
+            if ref == oldRef {
+                guard line.utf8.elementsEqual(expected.utf8) else { throw BranchRenameError.changed }
+                verified = true
+            } else if ref == newRef {
+                throw BranchRenameError.exists
+            } else if ref.hasPrefix(newRef + "/") || newRef.hasPrefix(ref + "/") {
+                throw BranchRenameError.pathConflict
+            }
+        }
+        guard verified else { throw BranchRenameError.changed }
         guard operationInProgress(at: path) == nil else { throw BranchRenameError.busy }
         try Task.checkCancellation()
         let result = try await runner.run(args: ["branch", "-m", "--", oldName, newName], in: path, allowFailure: true)
         guard result.succeeded else {
             throw BranchRenameError.failed(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    // branch -m only rewrites the shared config. Request origin/key pairs, never values.
+    private static func checkRenameConfig(at path: String, common: String, from oldName: String,
+                                          to newName: String, runner: GitRunner) async throws {
+        let keys = try await runner.run(
+            args: ["config", "--null", "--show-origin", "--name-only", "--get-regexp", #"^branch\."#],
+            in: path, allowFailure: true
+        )
+        guard keys.succeeded || keys.exitCode == 1 else { throw BranchRenameError.configuration }
+        let shared = WorktreePathHelper.canonicalPath(common + "/config")
+        let base = URL(fileURLWithPath: path, isDirectory: true)
+        var fields = keys.stdout.split(separator: "\0").makeIterator()
+        while let origin = fields.next() {
+            guard let key = fields.next(), let dot = key.lastIndex(of: ".") else {
+                throw BranchRenameError.configuration
+            }
+            let section = key[..<dot]
+            if section == "branch.\(newName)" { throw BranchRenameError.configuration }
+            guard section == "branch.\(oldName)",
+                  ["remote", "merge", "pushremote"].contains(key[key.index(after: dot)...]) else { continue }
+            guard origin.hasPrefix("file:") else { throw BranchRenameError.externalTracking }
+            let file = URL(fileURLWithPath: String(origin.dropFirst("file:".count)), relativeTo: base)
+            guard WorktreePathHelper.canonicalPath(file.path) == shared else { throw BranchRenameError.externalTracking }
         }
     }
 }
