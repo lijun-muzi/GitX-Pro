@@ -39,7 +39,7 @@ enum BranchRenameRecoveryError: LocalizedError {
 
 extension GitService {
     enum RenameRemoteError: LocalizedError {
-        case unsafe, shared, changed, protected, exists, unavailable, rejected
+        case unsafe, shared, changed, protected, exists, nameEncoding, unavailable, rejected
 
         var errorDescription: String? {
             switch self {
@@ -58,6 +58,9 @@ extension GitService {
             case .exists:
                 return L10n.t("远程新名称或对应的跟踪引用已存在，请检查后换一个名称。",
                               "The new remote name or its tracking ref already exists. Check it and choose another name.")
+            case .nameEncoding:
+                return L10n.t("远端可能改变此名称的字符编码，导致上游跟踪失效。请改用预组合字符（NFC）或取消同步远端。未执行重命名。",
+                              "The remote may normalize this name and break upstream tracking. Use a precomposed (NFC) name or turn off remote sync. Nothing was renamed.")
             case .unavailable:
                 return L10n.t("无法核实远程分支，未执行改名。请检查连接和访问权限。",
                               "Could not verify remote branches. Nothing was renamed. Check connectivity and access.")
@@ -191,6 +194,11 @@ extension GitService {
         else { throw RenameRemoteError.changed }
         guard !newName.utf8.elementsEqual(plan.oldName.utf8) else {
             return try await moveLocalBranch(at: path, from: branch.shortName, to: newName, runner: runner)
+        }
+        // A server can accept a decomposed ref and later advertise it as NFC.
+        // Git cannot negotiate that behavior. Never silently rewrite the selected name.
+        guard newName.utf8.elementsEqual(newName.precomposedStringWithCanonicalMapping.utf8) else {
+            throw RenameRemoteError.nameEncoding
         }
         try await verifyRemoteRename(at: path, plan: plan, to: newName, runner: runner)
         // Network I/O can outlive the local selection, its checkout or the configured URL.

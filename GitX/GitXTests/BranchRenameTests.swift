@@ -705,6 +705,46 @@ struct BranchRenameTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func decomposedNamesRemainLocalUnlessAlreadyTrackedExactly(alreadyTracked: Bool) async throws {
+        try await withUpstream { repo, server, _ in
+            let name = "orchard/cafe\u{301}"
+            try await repo.git("config", "core.precomposeUnicode", "false")
+            try await repo.git("--git-dir=\(server)", "config", "core.precomposeUnicode", String(!alreadyTracked))
+            if alreadyTracked {
+                try await repo.git("push", "--no-follow-tags", "-u", "studio", "HEAD:refs/heads/\(name)")
+            }
+            let selected = try await repo.branch(local)
+            let plan = try #require(try await repo.plan(selected))
+            let original = try await repo.git("--git-dir=\(server)", "show-ref")
+            let before = try await repo.refs()
+            let expected = alreadyTracked ? name : upstream
+            #expect(plan.oldName.utf8.elementsEqual(expected.utf8))
+            // The decision must be local, before even ls-remote. No implicit retry or fallback.
+            let offline = repo.home.appendingPathComponent("offline.git")
+            try FileManager.default.moveItem(at: URL(fileURLWithPath: server), to: offline)
+            if !alreadyTracked {
+                do {
+                    try await repo.rename(selected, to: name, syncRemote: plan)
+                    Issue.record("A new remote name in decomposed form risks losing tracking")
+                } catch GitService.RenameRemoteError.nameEncoding {}
+                #expect(try await repo.refs() == before)
+                #expect(try await repo.git("symbolic-ref", "HEAD") == "refs/heads/\(local)")
+            }
+            try await repo.rename(selected, to: name, syncRemote: alreadyTracked ? plan : nil)
+            let head = try await repo.git("symbolic-ref", "HEAD")
+            #expect(head.utf8.elementsEqual("refs/heads/\(name)".utf8))
+            try FileManager.default.moveItem(at: offline, to: URL(fileURLWithPath: server))
+            try #require(try await repo.git("remote", "get-url", "--all", "studio") == server)
+            #expect(try await repo.git("--git-dir=\(server)", "show-ref") == original)
+            try await repo.git("fetch", "--prune", "studio")
+            try await repo.git("pack-refs", "--all")
+            let tracked = try await repo.git("rev-parse", "--symbolic-full-name", "@{upstream}")
+            #expect(tracked.utf8.elementsEqual("refs/remotes/studio/\(expected)".utf8))
+            #expect(try await repo.git("rev-parse", "@{upstream}") == plan.remoteTip)
+        }
+    }
+
     private func makeStore(_ demo: Demo) -> AppStore {
         let store = AppStore(persistence: RepoStorePersistence(baseDirectory: demo.home.appendingPathComponent("Store")))
         store.settings.autoRefreshEnabled = false
