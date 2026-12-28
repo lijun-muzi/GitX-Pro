@@ -247,6 +247,7 @@ final class RepositoryWorkspaceModel {
     var branchStartPoint: String?
     var pendingBranchRename: GitBranch?
     private var branchRenamePath: String?
+    private var branchRenameRecovery: BranchRenameRecoveryError?
     var pendingBranchDeletion: BranchDeletionPlan?
     private var preparingBranchDeletion = false
     var showSaveStashSheet: Bool = false
@@ -2418,11 +2419,22 @@ final class RepositoryWorkspaceModel {
         guard !isBusy, pendingBranchRename == nil, !branch.isRemote,
               !worktrees.contains(where: { !$0.isCurrent && $0.branch == branch.shortName }) else { return }
         branchRenamePath = repository.path
+        branchRenameRecovery = nil
         pendingBranchRename = branch
     }
 
-    func renameBranch(_ branch: GitBranch, to newName: String) async throws {
+    func branchRenameRemotePlan(for branch: GitBranch) async throws -> BranchRenameRemotePlan? {
+        let path = repository.path
+        guard pendingBranchRename == branch, branchRenamePath == path else { throw GitService.BranchRenameError.changed }
+        let plan = try await GitService.branchRenameRemotePlan(at: path, for: branch)
+        guard repository.path == path, pendingBranchRename == branch else { throw GitService.BranchRenameError.changed }
+        return plan
+    }
+
+    func renameBranch(_ branch: GitBranch, to newName: String,
+                      syncRemote: BranchRenameRemotePlan? = nil) async throws {
         guard !isBusy else { throw GitService.BranchRenameError.busy }
+        if let branchRenameRecovery { throw branchRenameRecovery }
         let path = repository.path
         guard pendingBranchRename == branch, branchRenamePath == path else {
             throw GitService.BranchRenameError.changed
@@ -2437,7 +2449,21 @@ final class RepositoryWorkspaceModel {
             }
         }
         do {
-            try await GitService.renameBranch(at: path, branch: branch, to: newName)
+            try await GitService.renameBranch(at: path, branch: branch, to: newName, syncRemote: syncRemote)
+        } catch let recovery as BranchRenameRecoveryError {
+            branchRenameRecovery = recovery
+            // A cancelled transport may already have changed refs. Re-read outside the cancelled task.
+            await Task {
+                guard repository.path == path else { return }
+                await refreshAll(preserveHistorySelection: true)
+                guard repository.path == path else { return }
+                if branch.isCurrent && statusSummary.currentBranch == newName {
+                    appStore?.branchRenamed(branch, to: newName, in: self)
+                } else {
+                    appStore?.sharedBranchesChanged(in: self)
+                }
+            }.value
+            throw recovery
         } catch {
             // The sheet owns the error. A failed Git command can still have moved a ref.
             if repository.path == path { await performExternalSync(includeGitMetadata: true) }

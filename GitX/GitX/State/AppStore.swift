@@ -1343,6 +1343,10 @@ final class AppStore {
             source.repository = repositories[index]
             saveCatalog()
         }
+        sharedBranchesChanged(in: source)
+    }
+
+    func sharedBranchesChanged(in source: RepositoryWorkspaceModel) {
         guard let mainPath = source.mainWorktree?.path else { return }
         for model in workspaceCache.values where model !== source && model.mainWorktree?.path == mainPath {
             Task { [weak model] in await model?.sharedBranchChanged() }
