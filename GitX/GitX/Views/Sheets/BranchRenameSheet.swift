@@ -41,14 +41,21 @@ struct BranchRenameSheet: View {
         return nil
     }
 
+    private var remoteSpellingConflict: Bool {
+        guard syncRemote, let remotePlan else { return false }
+        // Swift considers canonically equivalent spellings equal. Git compares the ref bytes.
+        return name == remotePlan.oldName && !name.utf8.elementsEqual(remotePlan.oldName.utf8)
+    }
+
     private var canSubmit: Bool {
         !isSubmitting && recoveryMessage == nil && !model.isBusy && !branch.isRemote
-            && name != branch.shortName && validationError == nil && (!syncRemote || remotePlan != nil)
+            && name != branch.shortName && validationError == nil && !remoteSpellingConflict
+            && (!syncRemote || remotePlan != nil)
     }
 
     private var confirmTitle: String {
         guard syncRemote, let remotePlan else { return lang.t("重命名", "Rename") }
-        return name != branch.shortName && name == remotePlan.oldName
+        return name != branch.shortName && name.utf8.elementsEqual(remotePlan.oldName.utf8)
             ? lang.t("仅重命名本地分支", "Rename Local Only")
             : lang.t("重命名本地和远程", "Rename Both")
     }
@@ -160,7 +167,11 @@ struct BranchRenameSheet: View {
     @ViewBuilder
     private func remotePreview(_ plan: BranchRenameRemotePlan) -> some View {
         let oldPath = "\(plan.remoteName)/\(plan.oldName)"
-        if name != branch.shortName && name == plan.oldName {
+        if remoteSpellingConflict {
+            boundedDetails { remotePath(oldPath) }
+            warning(lang.t("新名称与原远程名看起来相同，Git 却将它们视为不同名称。请换一个名称，或取消同步以仅重命名本地分支。",
+                           "Git treats these identical-looking names as different. Choose another name or uncheck remote rename to rename locally."))
+        } else if name != branch.shortName && name == plan.oldName {
             boundedDetails { remotePath(oldPath) }
             Text(lang.t("远程名称已匹配。仅重命名本地分支，保留原有跟踪关系。",
                         "The remote name already matches. Only the local branch will be renamed. Tracking stays the same."))
