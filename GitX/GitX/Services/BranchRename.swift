@@ -38,7 +38,18 @@ extension GitService {
     }
 
     static func renameBranch(at path: String, branch: GitBranch, to newName: String,
+                             syncRemote: BranchRenameRemotePlan? = nil,
                              runner: GitRunner = .shared) async throws {
+        try await validateBranchRename(at: path, branch: branch, to: newName, runner: runner)
+        if let plan = syncRemote {
+            try await renameWithUpstream(at: path, branch: branch, to: newName, plan: plan, runner: runner)
+        } else {
+            try await moveLocalBranch(at: path, from: branch.shortName, to: newName, runner: runner)
+        }
+    }
+
+    static func validateBranchRename(at path: String, branch: GitBranch, to newName: String,
+                                     runner: GitRunner) async throws {
         let oldName = branch.shortName
         guard !branch.isRemote, !branch.objectID.isEmpty, !oldName.isEmpty,
               !oldName.contains("\0"), !oldName.contains("\u{fffd}"), !oldName.contains("@{"),
@@ -57,6 +68,8 @@ extension GitService {
         // Git renames the ref before rewriting HEAD and config. Avoid predictable partial moves.
         let common = resolveGitCommonDirectory(gitDirectory: gitDir)
         guard !FileManager.default.fileExists(atPath: common + "/config.lock"),
+              !FileManager.default.fileExists(atPath: common + "/refs/heads/\(oldName).lock"),
+              !FileManager.default.fileExists(atPath: common + "/refs/heads/\(newName).lock"),
               !branch.isCurrent || !FileManager.default.fileExists(atPath: gitDir + "/HEAD.lock") else {
             throw BranchRenameError.locked
         }
@@ -104,6 +117,10 @@ extension GitService {
         }
         guard verified else { throw BranchRenameError.changed }
         guard operationInProgress(at: path) == nil else { throw BranchRenameError.busy }
+    }
+
+    static func moveLocalBranch(at path: String, from oldName: String, to newName: String,
+                                runner: GitRunner) async throws {
         try Task.checkCancellation()
         let result = try await runner.run(args: ["branch", "-m", "--", oldName, newName], in: path, allowFailure: true)
         guard result.succeeded else {
@@ -113,8 +130,10 @@ extension GitService {
 
     // A worktree can have settings even for a branch that isn't checked out anywhere.
     // Only inspect Git's admin directories, without entering any other working copy.
-    private static func otherWorktreeConfigDirs(at path: String, gitDir: String, common: String,
-                                               runner: GitRunner) async throws -> [String] {
+    static func otherWorktreeConfigDirs(at path: String, gitDir: String, common: String,
+                                        runner: GitRunner) async throws -> [String] {
+        let linked = common + "/worktrees"
+        guard FileManager.default.fileExists(atPath: linked) else { return [] }
         let enabled = try await runner.run(
             args: ["config", "--local", "--bool", "--default=false", "--get", "extensions.worktreeConfig"],
             in: path, allowFailure: true
@@ -122,7 +141,6 @@ extension GitService {
         guard enabled.succeeded else { throw BranchRenameError.unreadableConfiguration }
         guard enabled.stdout == "true\n" else { return [] }
         let files = FileManager.default
-        let linked = common + "/worktrees"
         guard let ids = try? files.contentsOfDirectory(atPath: linked) else {
             throw BranchRenameError.unreadableConfiguration
         }
@@ -133,8 +151,8 @@ extension GitService {
     }
 
     // branch -m only rewrites the shared config. Request origin/key pairs, never values.
-    private static func checkRenameConfig(at path: String, common: String, from oldName: String,
-                                          to newName: String, runner: GitRunner, worktreeDir: String? = nil) async throws {
+    static func checkRenameConfig(at path: String, common: String, from oldName: String,
+                                  to newName: String?, runner: GitRunner, worktreeDir: String? = nil) async throws {
         let config = worktreeDir.map { ["--git-dir=\($0)", "config", "--worktree", "--includes"] } ?? ["config"]
         let keys = try await runner.run(
             args: config + ["--null", "--show-origin", "--name-only", "--get-regexp", #"^branch\."#],
@@ -149,7 +167,7 @@ extension GitService {
                 throw BranchRenameError.unreadableConfiguration
             }
             let section = key[..<dot]
-            if section == "branch.\(newName)" { throw BranchRenameError.configuration }
+            if let newName, section == "branch.\(newName)" { throw BranchRenameError.configuration }
             guard section == "branch.\(oldName)",
                   ["remote", "merge", "pushremote"].contains(key[key.index(after: dot)...]) else { continue }
             guard origin.hasPrefix("file:") else { throw BranchRenameError.externalTracking }

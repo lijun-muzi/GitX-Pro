@@ -325,6 +325,229 @@ struct BranchRenameTests {
         }
     }
 
+    // MARK: - Optional upstream rename
+
+    private let local = "worktree/old"
+    private let upstream = "team/remote.old"
+    private let destination = "team/新名称"
+
+    private func withUpstream(linked: Bool = false, _ body: (Demo, String, GitBranch) async throws -> Void) async throws {
+        try await withDemo { demo in
+            let server = demo.home.appendingPathComponent("Demo Remote.git").path
+            try await demo.git("init", "--bare", "--template=", "-b", "main", server)
+            let actual = try await demo.git("--git-dir=\(server)", "rev-parse", "--absolute-git-dir")
+            try #require(WorktreePathHelper.canonicalPath(actual) == server)
+            try #require(try await demo.git("--git-dir=\(server)", "remote").isEmpty)
+            try await demo.git("branch", local)
+            let repo = linked ? try await demo.linked(branch: local) : demo
+            if !linked { try await repo.git("switch", local) }
+            try await repo.git("remote", "add", "studio", server)
+            try #require(try await repo.git("remote", "get-url", "--all", "studio") == server)
+            try #require(try await repo.git("remote", "get-url", "--push", "--all", "studio") == server)
+            try await repo.git("push", "studio", "main")
+            try await repo.git("commit", "--allow-empty", "-m", "Remote tip")
+            try await repo.git("push", "-u", "studio", "HEAD:refs/heads/\(upstream)")
+            try await repo.git("tag", "-a", "unpublished", "-m", "Stay local")
+            try await repo.git("config", "push.followTags", "true")
+            try await repo.git("commit", "--allow-empty", "-m", "Local only")
+            try await body(repo, server, repo.branch(local))
+        }
+    }
+
+    private func installHook(_ repo: Demo, script: String) async throws -> URL {
+        let directory = repo.home.appendingPathComponent("custom hooks")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let hook = directory.appendingPathComponent("pre-push")
+        try Data(("#!/bin/sh\nset -eu\n" + script + "\n").utf8).write(to: hook)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
+        try await repo.git("config", "core.hooksPath", directory.path)
+        return hook
+    }
+
+    @Test(arguments: [false, true])
+    func syncMovesTheExactUpstreamAndPreservesLocalOnlyCommits(linked: Bool) async throws {
+        try await withUpstream(linked: linked) { repo, server, branch in
+            let original = try await installHook(repo, script: #"""
+            test "$1" = studio
+            test "$2" = "$HOME/Demo Remote.git"
+            test "$(git config --get core.hooksPath)" = "$HOME/custom hooks"
+            cat > "$HOME/updates"
+            """#)
+            let hook = try Data(contentsOf: original)
+            let old = try await repo.git("--git-dir=\(server)", "rev-parse", "refs/heads/\(upstream)")
+            let before = try await repo.git("--git-dir=\(server)", "show-ref")
+            let file = repo.root.appendingPathComponent("note.txt")
+            try Data("staged".utf8).write(to: file)
+            try await repo.git("add", "--", "note.txt")
+            try Data("edited".utf8).write(to: file)
+            let index = try await repo.git("ls-files", "-s")
+            let plan = try #require(try await repo.plan(branch))
+            #expect(plan.remoteName == "studio" && plan.oldName == upstream && plan.remoteTip == old)
+            #expect(branch.objectID != old)
+            try await repo.rename(branch, to: destination, syncRemote: plan)
+            let after = try await repo.git("--git-dir=\(server)", "show-ref")
+            let expected = before.replacingOccurrences(of: "refs/heads/" + upstream, with: "refs/heads/" + destination)
+            #expect(after == expected)
+            #expect(try await repo.git("rev-parse", "HEAD") == branch.objectID)
+            #expect(try await repo.git("rev-parse", "--symbolic-full-name", "@{upstream}") == "refs/remotes/studio/\(destination)")
+            #expect(try await repo.git("rev-parse", "@{upstream}") == old)
+            #expect(try await repo.git("ls-files", "-s") == index)
+            #expect(try Data(contentsOf: file) == Data("edited".utf8))
+            #expect(try Data(contentsOf: original) == hook)
+            let updates = try String(contentsOf: repo.home.appendingPathComponent("updates"), encoding: .utf8)
+            #expect(updates.split(separator: "\n").count == 2)
+            #expect(updates.contains("refs/heads/\(upstream) \(old)") && updates.contains("\(old) \(old) refs/heads/\(destination) "))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func previewAndLocalOnlyPathsWorkWithServerOffline(keepRemoteName: Bool) async throws {
+        try await withUpstream { repo, server, branch in
+            try FileManager.default.moveItem(at: URL(fileURLWithPath: server), to: repo.home.appendingPathComponent("offline.git"))
+            #expect(try await repo.plan(repo.branch("main")) == nil)
+            let plan = try #require(try await repo.plan(branch))
+            let name = keepRemoteName ? upstream : destination
+            try await repo.rename(branch, to: name, syncRemote: keepRemoteName ? plan : nil)
+            #expect(try await repo.git("symbolic-ref", "HEAD") == "refs/heads/\(name)")
+            #expect(try await repo.git("config", "branch.\(name).merge") == "refs/heads/\(upstream)")
+        }
+    }
+
+    @Test func unsafeOrChangedRoutingCannotReuseAConfirmation() async throws {
+        try await withUpstream { repo, server, branch in
+            let plan = try #require(try await repo.plan(branch))
+            let before = try await repo.git("--git-dir=\(server)", "show-ref")
+            let refs = try await repo.refs()
+            for (key, value) in [("remote.studio.mirror", "true"), ("remote.studio.push", "refs/heads/main"),
+                                 ("branch.\(local).pushRemote", "other"), ("branch.\(local).merge", "refs/heads/main"),
+                                 ("branch.\(local).remote", "studio"), ("remote.studio.pushurl", server + ".different")] {
+                try await repo.git("config", "--add", key, value)
+                await #expect(throws: GitService.RenameRemoteError.self) {
+                    try await repo.rename(branch, to: destination, syncRemote: plan)
+                }
+                try await repo.git("config", "--fixed-value", "--unset-all", key, value)
+                if key == "branch.\(local).remote" { try await repo.git("config", key, "studio") }
+            }
+            try await repo.git("config", "--add", "remote.studio.pushurl", server)
+            try await repo.git("config", "--add", "remote.studio.pushurl", server)
+            await #expect(throws: GitService.RenameRemoteError.self) { try await repo.plan(branch) }
+            try await repo.git("config", "--unset-all", "remote.studio.pushurl")
+            try await repo.git("branch", "--track", "also-tracks", "studio/\(upstream)")
+            await #expect(throws: GitService.RenameRemoteError.self) {
+                try await repo.rename(branch, to: destination, syncRemote: plan)
+            }
+            #expect(try await repo.refs() == refs.union(["\(plan.remoteTip) refs/heads/also-tracks"]))
+            #expect(try await repo.git("--git-dir=\(server)", "show-ref") == before)
+        }
+    }
+
+    @Test(arguments: ["pre-push", "pre-receive", "update", "no-atomic"])
+    func hooksAndAtomicSupportCanRefuseWithoutChangingEitherSide(_ refusal: String) async throws {
+        try await withUpstream { repo, server, branch in
+            let marker = "hook-ran"
+            let original: URL?
+            if refusal == "pre-push" {
+                original = try await installHook(repo, script: #"""
+                test "$(git config --get core.hooksPath)" = "../custom hooks"
+                cat > hook-ran
+                echo "demo-secret" >&2
+                exit 1
+                """#)
+                try await repo.git("config", "core.hooksPath", "../custom hooks")
+            } else if refusal == "no-atomic" {
+                original = nil
+                try await repo.git("--git-dir=\(server)", "config", "receive.advertiseAtomic", "false")
+            } else {
+                let hooks = URL(fileURLWithPath: server).appendingPathComponent("hooks")
+                try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: true)
+                let hook = hooks.appendingPathComponent(refusal)
+                let check = refusal == "pre-receive"
+                    ? #"while read -r old new ref; do if [ "$ref" = "refs/heads/team/remote.old" ]; then : > hook-ran; exit 1; fi; done"#
+                    : #"if [ "$1" = "refs/heads/team/remote.old" ]; then : > hook-ran; exit 1; fi"#
+                try Data(("#!/bin/sh\n" + check + "\nexit 0\n").utf8).write(to: hook)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
+                original = hook
+            }
+            let before = try await repo.git("--git-dir=\(server)", "show-ref")
+            let refs = try await repo.refs()
+            let plan = try #require(try await repo.plan(branch))
+            do {
+                try await repo.rename(branch, to: destination, syncRemote: plan)
+                Issue.record("Expected refusal")
+            } catch let error as GitService.RenameRemoteError {
+                #expect(!error.localizedDescription.contains("demo-secret"))
+                #expect(!error.localizedDescription.contains(server))
+            }
+            if let original {
+                let folder = refusal == "pre-push" ? repo.root.path : server
+                #expect(FileManager.default.fileExists(atPath: folder + "/" + marker))
+                #expect(FileManager.default.isExecutableFile(atPath: original.path))
+            }
+            #expect(try await repo.refs() == refs)
+            #expect(try await repo.git("--git-dir=\(server)", "show-ref") == before)
+        }
+    }
+
+    @Test(arguments: ["same-tip", "missing", "advanced", "default"])
+    func staleRemoteStateCannotTurnAnAtomicRenameIntoOneUpdate(_ change: String) async throws {
+        try await withUpstream { repo, server, branch in
+            let plan = try #require(try await repo.plan(branch))
+            let gitDir = "--git-dir=\(server)"
+            switch change {
+            case "same-tip":
+                try await repo.git(gitDir, "update-ref", "refs/heads/\(destination)", plan.remoteTip)
+            case "missing":
+                try await repo.git(gitDir, "update-ref", "-d", plan.oldRef, plan.remoteTip)
+            case "advanced":
+                try await repo.git(gitDir, "update-ref", plan.oldRef, "refs/heads/main", plan.remoteTip)
+            default:
+                try await repo.git(gitDir, "symbolic-ref", "HEAD", plan.oldRef)
+            }
+            let before = try await repo.git(gitDir, "show-ref")
+            let refs = try await repo.refs()
+            await #expect(throws: GitService.RenameRemoteError.self) {
+                try await repo.rename(branch, to: destination, syncRemote: plan)
+            }
+            if change != "default" {
+                // Simulate a concurrent change *after* ls-remote by exercising the actual push phase directly.
+                await #expect(throws: GitService.RenameRemoteError.self) {
+                    try await GitService.pushRemoteRename(at: repo.root.path, plan: plan, to: destination, runner: repo.runner)
+                }
+            }
+            #expect(try await repo.git(gitDir, "show-ref") == before)
+            #expect(try await repo.refs() == refs)
+            #expect(try await repo.git("symbolic-ref", "HEAD") == "refs/heads/\(local)")
+        }
+    }
+
+    @Test func remoteSuccessLocalLockRefreshesAndBlocksRetriesInTheSameSheet() async throws {
+        try await withUpstream { repo, server, branch in
+            _ = try await installHook(repo, script: "cat >/dev/null\n: > .git/config.lock")
+            let store = makeStore(repo)
+            let model = store.workspaceModel(for: SavedRepository(name: "Demo", path: repo.root.path))
+            defer { model.stopWatching() }
+            await model.refreshAll()
+            model.requestBranchRename(branch)
+            let plan = try #require(try await model.branchRenameRemotePlan(for: branch))
+            do {
+                try await model.renameBranch(branch, to: destination, syncRemote: plan)
+                Issue.record("Expected remote-only success")
+            } catch BranchRenameRecoveryError.remoteOnly {}
+            #expect(model.pendingBranchRename == branch && !model.isBusy)
+            #expect(model.localBranches.contains { $0.shortName == local })
+            #expect(model.remoteBranches.contains { $0.shortName == "studio/\(destination)" })
+            #expect(!model.remoteBranches.contains { $0.shortName == "studio/\(upstream)" })
+            let remote = try await repo.git("--git-dir=\(server)", "show-ref")
+            #expect(remote.contains("\(plan.remoteTip) refs/heads/\(destination)"))
+            try FileManager.default.removeItem(at: repo.root.appendingPathComponent(".git/config.lock"))
+            await #expect(throws: BranchRenameRecoveryError.self) {
+                try await model.renameBranch(branch, to: "retry")
+            }
+            #expect(try await repo.git("symbolic-ref", "HEAD") == "refs/heads/\(local)")
+            #expect(try await repo.git("--git-dir=\(server)", "show-ref") == remote)
+        }
+    }
+
     private func makeStore(_ demo: Demo) -> AppStore {
         let store = AppStore(persistence: RepoStorePersistence(baseDirectory: demo.home.appendingPathComponent("Store")))
         store.settings.autoRefreshEnabled = false
@@ -351,8 +574,12 @@ struct BranchRenameTests {
             return try #require(branches.first { $0.shortName == name && $0.isRemote == remote })
         }
 
-        func rename(_ branch: GitBranch, to newName: String) async throws {
-            try await GitService.renameBranch(at: root.path, branch: branch, to: newName, runner: runner)
+        func plan(_ branch: GitBranch) async throws -> BranchRenameRemotePlan? {
+            try await GitService.branchRenameRemotePlan(at: root.path, for: branch, runner: runner)
+        }
+
+        func rename(_ branch: GitBranch, to newName: String, syncRemote: BranchRenameRemotePlan? = nil) async throws {
+            try await GitService.renameBranch(at: root.path, branch: branch, to: newName, syncRemote: syncRemote, runner: runner)
         }
 
         func linked(branch: String, duplicate: Bool = false) async throws -> Demo {
