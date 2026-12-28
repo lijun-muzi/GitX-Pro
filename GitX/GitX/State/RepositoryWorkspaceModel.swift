@@ -245,6 +245,8 @@ final class RepositoryWorkspaceModel {
     private var preparingPush = false
     var showCreateBranchSheet: Bool = false
     var branchStartPoint: String?
+    var pendingBranchRename: GitBranch?
+    private var branchRenamePath: String?
     var pendingBranchDeletion: BranchDeletionPlan?
     private var preparingBranchDeletion = false
     var showSaveStashSheet: Bool = false
@@ -384,7 +386,7 @@ final class RepositoryWorkspaceModel {
         }
         lastKnownRefsFingerprint = newFingerprint
 
-        if historyLoadedOnce || selectedTab == .history {
+        if historyLoadedOnce || isLoadingHistory || selectedTab == .history {
             await loadHistory(reset: true, preserveSelection: true)
         }
         await loadBranchesAndMeta(force: true, usingWorkspaceStatus: true)
@@ -643,7 +645,7 @@ final class RepositoryWorkspaceModel {
         await request.value
     }
 
-    func refreshAll() async {
+    func refreshAll(preserveHistorySelection: Bool = false) async {
         let tab = selectedTab
         let path = repository.path
         await refreshStatusAndChanges()
@@ -659,7 +661,7 @@ final class RepositoryWorkspaceModel {
         // Don't mark new refs as seen while a previously visited history pane
         // still contains the old graph. Preserve the user's selection off-tab.
         if tab == .history || (refsChanged && (historyLoadedOnce || isLoadingHistory)) {
-            await loadHistory(reset: true, preserveSelection: tab != .history)
+            await loadHistory(reset: true, preserveSelection: preserveHistorySelection || tab != .history)
         }
         if tab == .stats { await loadStats(force: true) }
         if tab == .changes { await diffLoadTask?.value }
@@ -2410,6 +2412,46 @@ final class RepositoryWorkspaceModel {
             await self.loadBranchesAndMeta(force: true)
             if self.historyLoadedOnce { await self.loadHistory(reset: true) }
         }
+    }
+
+    func requestBranchRename(_ branch: GitBranch) {
+        guard !isBusy, pendingBranchRename == nil, !branch.isRemote,
+              !worktrees.contains(where: { !$0.isCurrent && $0.branch == branch.shortName }) else { return }
+        branchRenamePath = repository.path
+        pendingBranchRename = branch
+    }
+
+    func renameBranch(_ branch: GitBranch, to newName: String) async throws {
+        guard !isBusy else { throw GitService.BranchRenameError.busy }
+        let path = repository.path
+        guard pendingBranchRename == branch, branchRenamePath == path else {
+            throw GitService.BranchRenameError.changed
+        }
+        isBusy = true
+        busyMessage = L10n.t("正在重命名分支…", "Renaming branch…")
+        defer {
+            isBusy = false
+            busyMessage = ""
+            if !pendingWatcherKinds.isEmpty {
+                Task { [weak self] in await self?.drainPendingWatcherEvents() }
+            }
+        }
+        do {
+            try await GitService.renameBranch(at: path, branch: branch, to: newName)
+        } catch {
+            // The sheet owns the error. A failed Git command can still have moved a ref.
+            if repository.path == path { await performExternalSync(includeGitMetadata: true) }
+            throw error
+        }
+        if repository.path == path { await refreshAll(preserveHistorySelection: true) }
+        if pendingBranchRename == branch { pendingBranchRename = nil }
+        guard repository.path == path else { return }
+        appStore?.branchRenamed(branch, to: newName, in: self)
+        appStore?.showToast(L10n.t("分支已重命名为 \(newName)", "Branch renamed to \(newName)"))
+    }
+
+    func sharedBranchChanged() async {
+        await handleWatcherEvent(.gitMetadata)
     }
 
     func requestBranchDeletion(_ request: BranchDeletionPlan.Request) async {

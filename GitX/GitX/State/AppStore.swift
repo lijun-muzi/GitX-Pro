@@ -1332,6 +1332,23 @@ final class AppStore {
         }
     }
 
+    func branchRenamed(_ branch: GitBranch, to newName: String, in source: RepositoryWorkspaceModel) {
+        // Only update the default tab label created by openWorktree. Preserve custom names.
+        if branch.isCurrent,
+           let index = repositories.firstIndex(where: { $0.id == source.repository.id && $0.path == source.repository.path }),
+           let parentID = repositories[index].parentRepositoryId,
+           let parent = repositories.first(where: { $0.id == parentID }),
+           repositories[index].name == "\(parent.name) · \(branch.shortName)" {
+            repositories[index].name = "\(parent.name) · \(newName)"
+            source.repository = repositories[index]
+            saveCatalog()
+        }
+        guard let mainPath = source.mainWorktree?.path else { return }
+        for model in workspaceCache.values where model !== source && model.mainWorktree?.path == mainPath {
+            Task { [weak model] in await model?.sharedBranchChanged() }
+        }
+    }
+
     func refreshWorktreesIfCached(atPath path: String) async {
         let targetCanonical = WorktreePathHelper.canonicalPath(path)
         guard let repo = repositories.first(where: { WorktreePathHelper.canonicalPath($0.path) == targetCanonical }),
