@@ -9,13 +9,14 @@ struct MergeReviewSource: Sendable {
     let original: MergeReviewFile
     let stages: [Int: Stage]
     let operation: [Data?]
+    let forInlineEditor: Bool
 
     struct Stage: Equatable, Sendable {
         let mode: String
         let oid: String
     }
 
-    init(repoPath: String, path: String, runner: GitRunner) async throws {
+    init(repoPath: String, path: String, runner: GitRunner, forInlineEditor: Bool = false) async throws {
         try Task.checkCancellation()
         guard repoPath.hasPrefix("/"), !repoPath.utf8.contains(0), !path.utf8.contains(0),
               path.utf8.split(separator: 47, omittingEmptySubsequences: false).allSatisfy({
@@ -25,7 +26,8 @@ struct MergeReviewSource: Sendable {
         git = MergeReviewGit(repo: repoPath, dir: dir, path: path, runner: runner)
         operation = try git.operation()
         stages = try await git.stages()
-        original = try MergeReviewFile(repo: repoPath, path: path)
+        self.forInlineEditor = forInlineEditor
+        original = try MergeReviewFile(repo: repoPath, path: path, read: forInlineEditor ? .inline : .bounded)
     }
 
     static func validateText(_ text: String) throws {
@@ -183,28 +185,50 @@ struct MergeReviewGit: Sendable {
 }
 
 struct MergeReviewFile: Equatable, Sendable {
+    enum Read {
+        case bounded, inline, matching(Data)
+    }
+
     let bytes: Data
     let mode: mode_t
     let inode: ino_t
     let device: dev_t
 
-    init(repo: String, path: String) throws {
+    init(repo: String, path: String, read: Read = .bounded) throws {
         let root = open(repo, O_DIRECTORY | O_RDONLY | O_CLOEXEC)
         guard root >= 0 else { throw MergeReviewError.unsupported }
         defer { close(root) }
-        try self.init(parent: root, path: path)
+        try self.init(parent: root, path: path, read: read)
     }
 
-    init(parent: Int32, path: String) throws {
+    init(parent: Int32, path: String, read: Read) throws {
         let fd = openat(parent, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw MergeReviewError.unsupported }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? file.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw MergeReviewError.unsupported }
-        guard info.st_size <= MergeReviewSource.byteLimit else { throw MergeReviewError.tooLarge }
-        bytes = try file.read(upToCount: MergeReviewSource.byteLimit + 1) ?? Data()
-        guard bytes.count == info.st_size else { throw MergeReviewError.changed }
+        guard let size = Int(exactly: info.st_size), size >= 0 else { throw MergeReviewError.tooLarge }
+        if case .bounded = read, size > MergeReviewSource.byteLimit { throw MergeReviewError.tooLarge }
+        if case .matching(let expected) = read, size != expected.count { throw MergeReviewError.changed }
+
+        // The inline editor reads the whole file, independent of the three-pane
+        // display budget. Subsequent checks reuse its bytes and compare in chunks.
+        var data = Data()
+        var offset = 0
+        while let chunk = try file.read(upToCount: 64 * 1024), !chunk.isEmpty {
+            guard chunk.count <= size - offset else { throw MergeReviewError.changed }
+            if case .matching(let expected) = read {
+                let start = expected.startIndex + offset
+                guard chunk == expected[start..<(start + chunk.count)] else { throw MergeReviewError.changed }
+            } else {
+                if case .inline = read { try Task.checkCancellation() }
+                data.append(chunk)
+            }
+            offset += chunk.count
+        }
+        guard offset == size else { throw MergeReviewError.changed }
+        if case .matching(let expected) = read { bytes = expected } else { bytes = data }
         mode = info.st_mode
         inode = info.st_ino
         device = info.st_dev
