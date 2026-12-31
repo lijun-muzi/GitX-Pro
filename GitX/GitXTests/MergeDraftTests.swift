@@ -209,12 +209,16 @@ struct MergeDraftTests {
             theirsRanges: [1: (right as NSString).range(of: "right"), 2: (right as NSString).range(of: "beta")]
         )
         var draft = MergeDraft(snapshot: snapshot)
-        let view = MergeThreePaneHost(snapshot: snapshot, draft: Binding(get: { draft }, set: { draft = $0 }),
-                                      lang: .zhHans, enabled: true)
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: binding, lang: .zhHans, enabled: true)
         defer { view.detach() }
         view.frame = NSRect(x: 0, y: 0, width: 1020, height: height)
         view.layoutSubtreeIfNeeded()
         let columns = [view.left, view.center, view.right]
+        #expect(view.center.textView.selectedRange().location == draft.anchors[0].range.location)
+        draft.navigate(by: 1)
+        view.update(draft: binding, lang: .zhHans, enabled: true)
+        #expect(view.center.textView.selectedRange().location == draft.anchors[1].range.location)
         for choice in [MergeDraft.Resolution.ours, .theirs] {
             view.left.scrollVertically(to: 8)
             let position = view.left.scrollY
