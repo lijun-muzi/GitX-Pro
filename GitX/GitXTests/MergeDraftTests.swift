@@ -135,6 +135,30 @@ struct MergeDraftTests {
         #expect(contents(draft, 1) == "insert\n")
     }
 
+    @Test func consecutiveEmptyChoicesRestoreOnlyTheirOwnSeparators() throws {
+        let block = "<<<<<<< HEAD\n=======\ninsert\n>>>>>>> side"
+        let blank = "<<<<<<< HEAD\n=======\n\n>>>>>>> side"
+        let input = [block, blank, block].joined(separator: "\n")
+        var draft = MergeDraft(parsed: parsed(input))
+        draft.choose(.theirs, for: 1)
+        draft.choose(.theirs, for: 3)
+        #expect(draft.text == "insert\ninsert")
+        #expect(contents(draft, 0) == "insert\n")
+        #expect(draft.anchors[1].range.location == 7)
+        let inverse = try requireEdit(draft.choose(.ours, for: 1))
+        #expect(draft.text == "insert")
+        draft.restore(inverse)
+        draft.choose(.theirs, for: 2)
+        #expect(draft.text == "insert\n\ninsert")
+        draft.choose(.ours, for: 3)
+        #expect(draft.text == "insert\n")
+        draft.choose(.ours, for: 2)
+        #expect(draft.text == "insert")
+        draft = MergeDraft(parsed: parsed("\n" + input))
+        draft.choose(.theirs, for: 3)
+        #expect(draft.text == "\ninsert")
+    }
+
     @Test func inlineChoicesAreImportedAtomicallyAndCannotReplaceNewerEdits() throws {
         var inline = parsed(example)
         for i in inline.segments.indices {
@@ -213,6 +237,46 @@ struct MergeDraftTests {
                 #expect(baselines.max()! - baselines.min()! < 0.5)
             }
         }
+    }
+
+    @Test(arguments: ["8", "8123", "光🪐"])
+    @MainActor func undoRestoresDecisionAndPermitsImmediateReselection(replacement: String) throws {
+        let source = "<<<<<<< HEAD\n4\n||||||| base\n2\n=======\n5\n>>>>>>> side\n"
+        let range = NSRange(location: 0, length: 1)
+        let snapshot = MergeReviewSnapshot(parsed: parsed(source), ours: "4\n", theirs: "5\n",
+                                           oursRanges: [1: range], theirsRanges: [1: range])
+        var draft = MergeDraft(snapshot: snapshot)
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: Binding(get: { draft }, set: { draft = $0 }),
+                                      lang: .en, enabled: true)
+        defer { view.detach() }
+        let editor = view.center.textView
+        let history = try #require(editor.undoManager)
+        history.groupsByEvent = false
+        history.beginUndoGrouping()
+        view.accept(.ours, id: 1)
+        history.endUndoGrouping()
+        history.beginUndoGrouping()
+        editor.setSelectedRange(range)
+        editor.insertText(replacement, replacementRange: NSRange(location: NSNotFound, length: 0))
+        history.endUndoGrouping()
+        let revision = draft.revision
+        #expect(draft.activeAnchor?.resolution == .manual)
+        history.undo()
+        #expect(draft.revision == revision + 1)
+        #expect(editor.string == "4\n" && draft.text == editor.string)
+        #expect(draft.activeAnchor?.resolution == .ours && draft.activeAnchor?.edited == false)
+        history.redo()
+        #expect(editor.string == replacement + "\n" && draft.text == editor.string)
+        #expect(draft.activeAnchor?.resolution == .manual && draft.activeAnchor?.edited == true)
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                  timestamp: 0, windowNumber: 0, context: nil, characters: "z",
+                                                  charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6))
+        let handled = editor.performKeyEquivalent(with: event)
+        #expect(handled && draft.activeAnchor?.resolution == .ours && draft.activeAnchor?.edited == false)
+        history.beginUndoGrouping()
+        view.accept(.theirs, id: 1)
+        history.endUndoGrouping()
+        #expect(draft.activeAnchor?.resolution == .theirs && editor.string == "5\n")
     }
 
     @Test @MainActor func nativeEditsComposeWithArrowsAndUndoWithoutCrossingFiles() throws {
