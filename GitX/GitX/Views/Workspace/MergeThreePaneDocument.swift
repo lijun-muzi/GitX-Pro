@@ -18,6 +18,18 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
     private var lastWidths: [CGFloat] = []
     private var measuredWidths: [CGFloat] = []
     private var resizeWork: DispatchWorkItem?
+    private struct Composition {
+        var original: NSRange
+        var delta = 0
+        var current: NSRange { NSRange(location: original.location, length: original.length + delta) }
+
+        mutating func include(_ edit: NSRange, change: Int) {
+            let union = NSUnionRange(current, edit)
+            original = NSRange(location: union.location, length: union.length - delta)
+            delta += change
+        }
+    }
+    private var composition: Composition?
     private var applying = false
     private var syncing = false
     private var detached = false
@@ -66,6 +78,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         right.load(snapshot.theirs)
         history.levelsOfUndo = 100
         center.textView.localUndo = history
+        center.textView.onCompositionEnded = { [weak self] in self?.commitComposition() }
         center.textView.textStorage?.delegate = self
         columns.forEach { $0.textView.delegate = self }
         rule.boxType = .separator
@@ -97,6 +110,8 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         cancelResize()
         clearFeedback()
         center.textView.textStorage?.delegate = nil
+        center.textView.onCompositionEnded = nil
+        composition = nil
         columns.forEach { $0.textView.delegate = nil }
         history.removeAllActions()
     }
@@ -124,6 +139,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         if changed {
             // Only an external draft replacement takes this path.
             history.removeAllActions()
+            composition = nil
             center.load(value.text)
         }
         present(value)
@@ -358,11 +374,15 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
     }
 
     func accept(_ choice: MergeDraft.Resolution, id: Int, overwrite: Bool = false) {
+        if composition != nil { center.textView.unmarkText() }
         guard var draft = current, let anchor = draft.anchors.first(where: { $0.id == id }) else { return }
         clearFeedback()
         if choice == .manual && anchor.resolution != .pending { return }
         if choice == anchor.resolution && !anchor.edited &&
-            (choice != .both || anchor.block.choice != .bothTheirsFirst) { return }
+            (choice != .both || anchor.block.choice != .bothTheirsFirst) {
+            activate(id, in: draft)
+            return
+        }
         if choice != .manual && anchor.edited && !overwrite && !anchor.crossedBoundary {
             guard let window else { return }
             let check = NSAlert()
@@ -380,11 +400,22 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         guard let inverse = draft.choose(choice, for: id, replacingEdits: overwrite) else { return }
         if anchor.resolution == .both && choice == .both {
             let replacement = (draft.text as NSString).substring(with: inverse.range)
-            if replacement.utf8.elementsEqual(inverse.replacement.utf8) { return }
+            if replacement.utf8.elementsEqual(inverse.replacement.utf8) {
+                activate(id, in: binding.wrappedValue)
+                return
+            }
         }
         let origin = choice == .ours ? left : choice == .theirs ? right : center
         let y = origin.marks.first { $0.id == id }.map { origin.y(for: $0.displayRow) - origin.scrollY }
         publish(draft, inverse: inverse, typed: false, preferredY: y, accepted: choice)
+    }
+
+    private func activate(_ id: Int, in value: MergeDraft) {
+        guard value.activeBlockID != id else { return }
+        var draft = value
+        draft.activate(id)
+        binding.wrappedValue = draft
+        present(draft)
     }
 
     private func restore(_ edit: MergeDraft.UndoEdit) {
@@ -393,14 +424,15 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
     }
 
     private func publish(_ draft: MergeDraft, inverse: MergeDraft.UndoEdit, typed: Bool,
-                         preferredY: CGFloat? = nil, accepted: MergeDraft.Resolution? = nil) {
+                         preferredY: CGFloat? = nil, accepted: MergeDraft.Resolution? = nil,
+                         alreadyMeasured: Bool = false) {
         cancelResize()
         clearFeedback()
         applying = true
         defer { applying = false }
         var change: NSRange?
         let replaced = NSRange(location: inverse.range.location, length: inverse.replacement.utf16.count)
-        if replaced.length > 0 || inverse.range.length > 0 {
+        if !alreadyMeasured && (replaced.length > 0 || inverse.range.length > 0) {
             let value = (draft.text as NSString).substring(with: inverse.range)
             if accepted != nil {
                 change = MergeBlockFeedback.changedRange(old: inverse.replacement, new: value, at: inverse.range.location)
@@ -433,8 +465,34 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         // Do not rewrite the text view, which would discard marked text.
         let oldRange = NSRange(location: range.location, length: range.length - delta)
         let inserted = (textStorage.string as NSString).substring(with: range)
+        if center.textView.composing || composition != nil {
+            // Keep marked text local to AppKit. In particular a save shortcut
+            // must never see the intermediate spelling or a partial undo.
+            clearFeedback()
+            var edit = composition ?? Composition(original: oldRange)
+            edit.include(oldRange, change: delta)
+            composition = edit
+            center.apply(oldRange, replacement: inserted, alreadyInStorage: true)
+            let provisional = (textStorage.string as NSString).substring(with: edit.current)
+            draft.edit(edit.original, replacingWith: provisional)
+            center.present(draft, ranges: nil, lang: lang, enabled: enabled)
+            needsLayout = true
+            return
+        }
         guard let inverse = draft.edit(oldRange, replacingWith: inserted) else { return }
         publish(draft, inverse: inverse, typed: true)
+    }
+
+    private func commitComposition() {
+        guard let edit = composition, var draft = current else { return }
+        composition = nil
+        let value = (center.textView.string as NSString).substring(with: edit.current)
+        let original = (draft.text as NSString).substring(with: edit.original)
+        if original.utf8.elementsEqual(value.utf8) {
+            present(draft)
+        } else if let inverse = draft.edit(edit.original, replacingWith: value) {
+            publish(draft, inverse: inverse, typed: true, alreadyMeasured: true)
+        }
     }
 
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange,
@@ -446,17 +504,16 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
             textView.insertText(normalized, replacementRange: affectedCharRange)
             return false
         }
+        if textView === center.textView { center.willEdit(affectedCharRange) }
         return true
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
         guard let text = notification.object as? NSTextView, window?.firstResponder === text,
-              !text.hasMarkedText(), var draft = current,
+              !text.hasMarkedText(), !center.textView.composing, composition == nil, let draft = current,
               let column = columns.first(where: { $0.textView === text }),
               let id = column.id(at: text.selectedRange().location), id != activeID else { return }
-        draft.activate(id)
         clearFeedback()
-        binding.wrappedValue = draft
-        present(draft)
+        activate(id, in: draft)
     }
 }

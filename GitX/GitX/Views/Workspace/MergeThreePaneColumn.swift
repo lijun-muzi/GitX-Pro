@@ -81,6 +81,34 @@ private final class MergeParagraphSpacing: NSObject, NSLayoutManagerDelegate {
 final class MergePaneTextView: NSTextView {
     var localUndo: UndoManager?
     override var undoManager: UndoManager? { localUndo ?? super.undoManager }
+    private(set) var composing = false
+    var onCompositionEnded: (() -> Void)?
+
+    // Text storage can change before hasMarkedText() is set, and insertText
+    // can call unmarkText before replacing the provisional characters.
+    private func compose(_ operation: () -> Void) {
+        let nested = composing
+        composing = true
+        operation()
+        composing = nested
+        if !nested && !hasMarkedText() { onCompositionEnded?() }
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        compose { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        guard hasMarkedText() else {
+            super.insertText(string, replacementRange: replacementRange)
+            return
+        }
+        compose { super.insertText(string, replacementRange: replacementRange) }
+    }
+
+    override func unmarkText() {
+        compose { super.unmarkText() }
+    }
 
     override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
         // NSTextView registers an independent text-only undo here when a
@@ -150,7 +178,14 @@ final class MergeThreePaneColumn: NSView {
     private(set) var wrapsLines = false
     private var visualCount = 1
     private var metricsChanged = true
+    private struct LineEdit {
+        let row: Int
+        let height: Int
+    }
+    private var editingLine: LineEdit?
+    private var pendingLine: LineEdit?
     private var unwrappedX: CGFloat = 0
+    private var hiddenCaretOnEntry: Int?
     private var containerWidth: CGFloat = 0
     var rowCount: Int { visualCount }
     var largeDocument: Bool { lines.starts.count > 1_500 || (textView.textStorage?.length ?? 0) > 64 * 1024 }
@@ -231,15 +266,42 @@ final class MergeThreePaneColumn: NSView {
 
     func load(_ text: String) {
         lines = MergeLineMap(text)
+        editingLine = nil
+        pendingLine = nil
         metricsChanged = true
         textView.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: attributes))
         textView.typingAttributes = attributes
         needsLayout = true
     }
 
+    private func fragmentCount(for row: Int) -> Int {
+        let first = lines.starts[row]
+        let end = row + 1 < lines.starts.count ? lines.starts[row + 1] : textView.textStorage?.length ?? first
+        guard end > first else { return 1 }
+        return max(1, fragmentRow(at: end - 1) - fragmentRow(at: first) + 1)
+    }
+
+    /// Capture the old height *before* NSTextStorage invalidates its glyphs.
+    /// Repeated input into one paragraph only needs that paragraph measured.
+    func willEdit(_ range: NSRange) {
+        editingLine = nil
+        guard wrapsLines, range.location != NSNotFound, invalidSpacing == nil else { return }
+        let row = lines.row(at: range.location)
+        guard row == lines.row(at: NSMaxRange(range)) else { return }
+        if let pendingLine, pendingLine.row == row {
+            editingLine = pendingLine
+        } else if !metricsChanged {
+            editingLine = LineEdit(row: row, height: fragmentCount(for: row))
+        }
+    }
+
     func apply(_ range: NSRange, replacement: String, alreadyInStorage: Bool) {
         let oldWidth = numberWidth
         let oldCount = lines.starts.count
+        let row = lines.row(at: range.location)
+        pendingLine = alreadyInStorage && editingLine?.row == row && row == lines.row(at: NSMaxRange(range))
+            && !replacement.utf8.contains(10) ? editingLine : nil
+        editingLine = nil
         lines.replace(range, with: replacement)
         metricsChanged = true
         // Offset-only edits move a paragraph with its existing spacing.
@@ -285,7 +347,10 @@ final class MergeThreePaneColumn: NSView {
             let adopted = role != .result && (anchor.adopted == .both ||
                 anchor.adopted == (role == .ours ? .ours : .theirs))
             let old = index < prior.count ? prior[index] : nil
-            if old?.row != first || old?.lastRow != last || old?.empty != empty { metricsChanged = true }
+            if old?.row != first || old?.lastRow != last || old?.empty != empty {
+                pendingLine = nil
+                metricsChanged = true
+            }
             return Mark(id: anchor.id, row: first, lastRow: last, empty: empty,
                         resolution: anchor.resolution, adopted: adopted,
                         crossedBoundary: anchor.crossedBoundary, displayRow: old?.displayRow ?? first,
@@ -361,26 +426,52 @@ final class MergeThreePaneColumn: NSView {
     struct Viewport {
         let offset: Int
         let screenY: CGFloat
+        let followCaret: Bool
+    }
+
+    private func insertionPoint(at offset: Int, length: Int) -> NSPoint {
+        let origin = textView.textContainerOrigin
+        guard let manager = textView.layoutManager, length > 0 else { return origin }
+        if offset == length, lines.starts.last == length {
+            return NSPoint(x: origin.x, y: y(for: displayRow(for: lines.starts.count - 1)))
+        }
+        let glyph = manager.glyphIndexForCharacter(at: min(offset, length - 1))
+        let box = manager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+        let x = offset == length ? box.maxX : manager.location(forGlyphAt: glyph).x
+        return NSPoint(x: origin.x + x, y: origin.y + box.minY)
     }
 
     func viewport() -> Viewport? {
         guard let manager = textView.layoutManager, let container = textView.textContainer,
               let length = textView.textStorage?.length, length > 0 else { return nil }
-        let caret = min(textView.selectedRange().location, length - 1)
-        let currentY = y(for: fragmentRow(at: caret)) - scrollY
-        if currentY >= 0 && currentY + Self.lineHeight <= bounds.height {
-            return Viewport(offset: caret, screenY: currentY)
+        let selection = textView.selectedRange()
+        let caret = min(selection.location, length)
+        let point = insertionPoint(at: caret, length: length)
+        let clip = scroll.contentView.bounds
+        let visible = clip.contains(point) && point.y + Self.lineHeight <= clip.maxY
+        if !wrapsLines { hiddenCaretOnEntry = visible ? nil : caret }
+        if visible && hiddenCaretOnEntry != caret {
+            return Viewport(offset: caret, screenY: point.y - scrollY, followCaret: selection.length == 0)
         }
-        let point = NSPoint(x: 0, y: scrollY + bounds.height * 0.25)
-        let glyph = manager.glyphIndex(for: point, in: container)
+        let sample = NSPoint(x: clip.minX, y: scrollY + bounds.height * 0.25)
+        let glyph = manager.glyphIndex(for: sample, in: container)
         guard glyph < manager.numberOfGlyphs else { return nil }
         let offset = manager.characterIndexForGlyph(at: glyph)
-        return Viewport(offset: offset, screenY: y(for: fragmentRow(at: offset)) - scrollY)
+        return Viewport(offset: offset, screenY: y(for: fragmentRow(at: offset)) - scrollY, followCaret: false)
     }
 
     func restore(_ position: Viewport) {
-        guard position.offset < (textView.textStorage?.length ?? 0) else { return }
-        scrollVertically(to: y(for: fragmentRow(at: position.offset)) - position.screenY)
+        guard let length = textView.textStorage?.length, position.offset <= length else { return }
+        let point = insertionPoint(at: position.offset, length: length)
+        scrollVertically(to: point.y - position.screenY)
+        guard !wrapsLines, position.followCaret else { return }
+        // A horizontal reader offset wins unless the insertion point was
+        // actually visible before unwrapping and would now be clipped.
+        let clip = scroll.contentView
+        guard point.x < clip.bounds.minX || point.x + 2 > clip.bounds.maxX else { return }
+        let x = point.x < clip.bounds.minX ? point.x - 8 : point.x + 8 - clip.bounds.width
+        clip.scroll(to: NSPoint(x: max(0, min(x, textView.frame.width - clip.bounds.width)), y: scrollY))
+        scroll.reflectScrolledClipView(clip)
     }
 
     func prepare(wrapping wrap: Bool) {
@@ -394,6 +485,7 @@ final class MergeThreePaneColumn: NSView {
         }
         let width = wrap ? max(1, scroll.contentSize.width - textView.textContainerInset.width * 2) : textView.maxSize.width
         if changed || width != containerWidth {
+            pendingLine = nil
             containerWidth = width
             textView.textContainer?.containerSize = NSSize(width: width, height: textView.maxSize.height)
             metricsChanged = true
@@ -402,6 +494,18 @@ final class MergeThreePaneColumn: NSView {
         guard metricsChanged else { return }
         metricsChanged = false
         invalidateParagraphs()
+        if wrap, let edit = pendingLine {
+            pendingLine = nil
+            let delta = fragmentCount(for: edit.row) - edit.height
+            guard delta != 0 else { return }
+            visualCount += delta
+            for i in marks.indices {
+                if marks[i].row > edit.row { marks[i].rawRow += delta }
+                else if marks[i].endRow > edit.row { marks[i].height += delta }
+            }
+            needsLayout = true
+            return
+        }
         let length = textView.textStorage?.length ?? 0
         if wrap && length > 0 {
             let trailingLF = lines.starts.last == length
@@ -535,10 +639,14 @@ final class MergeThreePaneColumn: NSView {
             let symbol: String
             switch role {
             case .ours:
-                title = lang.t("第 \(mark.id) 段，采用左侧", "Conflict \(mark.id), accept left")
+                title = mark.resolution == .ours
+                    ? lang.t("已采用左侧 · 定位第 \(mark.id) 段", "Left accepted · Go to conflict \(mark.id)")
+                    : lang.t("第 \(mark.id) 段，采用左侧", "Conflict \(mark.id), accept left")
                 symbol = "chevron.right.2"
             case .theirs:
-                title = lang.t("第 \(mark.id) 段，采用右侧", "Conflict \(mark.id), accept right")
+                title = mark.resolution == .theirs
+                    ? lang.t("已采用右侧 · 定位第 \(mark.id) 段", "Right accepted · Go to conflict \(mark.id)")
+                    : lang.t("第 \(mark.id) 段，采用右侧", "Conflict \(mark.id), accept right")
                 symbol = "chevron.left.2"
             case .result:
                 title = mark.resolution == .pending
@@ -590,10 +698,22 @@ final class MergeThreePaneColumn: NSView {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         let numbers: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.secondaryLabelColor]
         let firstVisible = max(0, Int((dirtyRect.minY + scrollY - Self.inset) / Self.lineHeight))
-        var low = 0, high = lines.starts.count
-        while low < high {
-            let mid = (low + high) / 2
-            if displayRow(for: mid) < firstVisible { low = mid + 1 } else { high = mid }
+        var low = 0
+        if wrapsLines, let manager = textView.layoutManager, let container = textView.textContainer {
+            // Never probe the document midpoint to draw a gutter at the top.
+            let point = NSPoint(x: 0, y: CGFloat(firstVisible) * Self.lineHeight)
+            let glyph = manager.glyphIndex(for: point, in: container)
+            if glyph < manager.numberOfGlyphs {
+                low = max(0, lines.row(at: manager.characterIndexForGlyph(at: glyph)) - 1)
+            } else {
+                low = lines.starts.count - 1
+            }
+        } else {
+            var high = lines.starts.count
+            while low < high {
+                let mid = (low + high) / 2
+                if displayRow(for: mid) < firstVisible { low = mid + 1 } else { high = mid }
+            }
         }
         for row in low..<lines.starts.count {
             let top = y(for: displayRow(for: row)) - scrollY
