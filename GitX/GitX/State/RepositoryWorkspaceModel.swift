@@ -974,8 +974,10 @@ final class RepositoryWorkspaceModel {
     }
 
     func abortCurrentOperation() async {
-        guard let op = operationInProgress else { return }
-        await performAction(op.kind.abortTitle(in: L10n.current)) {
+        guard let op = operationInProgress, !isBusy else { return }
+        // Conflicts predate the abort. Redirecting to them on failure would
+        // hide Git's actual error and reload the user's current choices.
+        await performAction(op.kind.abortTitle(in: L10n.current), redirectToConflicts: false) {
             try await GitService.abortOperation(at: self.repository.path, kind: op.kind)
             self.activeConflictFile = nil
             await self.loadBranchesAndMeta(force: true)
@@ -1092,6 +1094,7 @@ final class RepositoryWorkspaceModel {
         _ label: String,
         successMessage: ((RepositoryStatusSummary) throws -> String)? = nil,
         onFailure: ((String) -> Void)? = nil,
+        redirectToConflicts: Bool = true,
         operation: @escaping () async throws -> Void
     ) async {
         isBusy = true
@@ -1120,7 +1123,7 @@ final class RepositoryWorkspaceModel {
             appStore?.showToast(message)
         } catch {
             await refreshStatusAndChanges()
-            if hasConflicts {
+            if redirectToConflicts && hasConflicts {
                 selectedTab = .changes
                 selectFirstConflictedFile()
                 errorMessage = nil
