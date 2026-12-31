@@ -1,5 +1,15 @@
 import SwiftUI
 
+// Changes and History can both stay mounted. Keep the edit text local and
+// report just the tab that owns it, including when that tab is hidden.
+struct InlineConflictEdits: PreferenceKey {
+    static let defaultValue: Set<WorkspaceTab> = []
+
+    static func reduce(value: inout Set<WorkspaceTab>, nextValue: () -> Set<WorkspaceTab>) {
+        value.formUnion(nextValue())
+    }
+}
+
 struct ConflictResolverView: View {
     @Bindable var model: RepositoryWorkspaceModel
     let file: GitFileChange
@@ -9,6 +19,7 @@ struct ConflictResolverView: View {
     @Environment(\.appLanguage) private var lang
 
     @State private var editingBlockId: Int? = nil
+    @State private var editingTab: WorkspaceTab = .changes
     @State private var editingDraft: String = ""
     @State private var expandedContextIds: Set<String> = []
     @State private var expandedBaseBlockIds: Set<Int> = []
@@ -78,6 +89,7 @@ struct ConflictResolverView: View {
             }
         }
         .workspacePanel()
+        .preference(key: InlineConflictEdits.self, value: editingBlockId == nil ? [] : [editingTab])
         .onAppear {
             if conflictFile == nil {
                 model.loadConflictFile(for: file, force: true)
@@ -429,6 +441,7 @@ struct ConflictResolverView: View {
                         }()
                     ) {
                         editingDraft = block.defaultEditText()
+                        editingTab = model.selectedTab
                         editingBlockId = block.id
                     }
 

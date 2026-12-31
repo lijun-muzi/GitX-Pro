@@ -870,6 +870,36 @@ final class RepositoryWorkspaceModel {
         }
     }
 
+    /// Stage just the reviewed file. A different file may still have in-place
+    /// choices, so don't change the workspace selection to advance the sheet.
+    func saveMergeReview(_ snapshot: MergeReviewSnapshot, result: String, repoPath: String) async throws -> [GitFileChange] {
+        let path = snapshot.parsed.path
+        guard !isBusy, repository.path.utf8.elementsEqual(repoPath.utf8),
+              conflictedFiles.contains(where: { $0.path.utf8.elementsEqual(path.utf8) }) else {
+            throw MergeReviewIssue.fileChanged
+        }
+        isBusy = true
+        busyMessage = L10n.t("正在保存并暂存当前文件…", "Saving and staging this file…")
+        defer {
+            isBusy = false
+            busyMessage = ""
+        }
+
+        try await snapshot.saveAndStage(result: result)
+        if activeConflictFile?.path == path {
+            conflictLoadTask?.cancel()
+            activeConflictFile = nil
+            isLoadingConflict = false
+        }
+        await refreshStatusAndChanges()
+        lastAutoSyncAt = Date()
+        if !hasConflicts {
+            prefillOperationCommitMessageIfEmpty()
+            appStore?.showToast(L10n.t("全部冲突已解决并暂存，请检查后继续。", "All conflicts are staged. Review before continuing."))
+        }
+        return conflictedFiles
+    }
+
     func markConflictedFileResolved(_ file: GitFileChange) async {
         let onDisk = ConflictParser.loadFromDisk(repoPath: repository.path, filePath: file.path)
         if onDisk.existsOnDisk && !onDisk.isBinary && onDisk.totalConflictCount > 0 {

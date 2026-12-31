@@ -109,6 +109,8 @@ struct RepositoryWorkspaceView: View, Equatable {
     @Environment(\.workspaceIsActive) private var active
     @State private var visits = WorkspacePaneHistory()
     @State private var showGitFlow = false
+    @State private var mergeReview: MergeReviewSession?
+    @State private var inlineEdits: Set<WorkspaceTab> = []
     @AppStorage("workspace.refDrawerWidth") private var preferredDrawerWidth = 0.0
     @State private var drawerTranslation: CGFloat = 0
     @State private var confirmForcePush = false
@@ -147,6 +149,10 @@ struct RepositoryWorkspaceView: View, Equatable {
             .allowsHitTesting(false)
             .sheet(isPresented: $showGitFlow) {
                 GitFlowSheet(model: model)
+            }
+            .sheet(item: $mergeReview) { session in
+                MergeReviewSheet(model: model, session: session)
+                    .id(session.id)
             }
             .sheet(isPresented: $model.showCreateBranchSheet) {
                 CreateBranchSheet(model: model)
@@ -217,7 +223,7 @@ struct RepositoryWorkspaceView: View, Equatable {
     private func workspaceBody(workspaceWidth: CGFloat) -> some View {
         VStack(spacing: 0) {
             if model.hasActiveOperationOrConflicts {
-                operationBanner
+                operationBanner(width: workspaceWidth)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 8)
             }
@@ -299,6 +305,7 @@ struct RepositoryWorkspaceView: View, Equatable {
         .onChange(of: mounted, initial: true) { _, _ in
             visits.record(selected, active: active)
         }
+        .onPreferenceChange(InlineConflictEdits.self) { inlineEdits = $0 }
     }
 
     private func resizableDrawer(workspaceWidth: CGFloat) -> some View {
@@ -668,12 +675,36 @@ struct RepositoryWorkspaceView: View, Equatable {
         }
     }
 
-    private var operationBanner: some View {
+    private func operationBanner(width: CGFloat) -> some View {
         let op = model.operationInProgress
         let hasConflicts = model.hasConflicts
         let tint: Color = hasConflicts ? Color(hex: 0xEF4444) : Color(hex: 0x10B981)
+        let stacked = hasConflicts && width < (lang.isEnglish ? 910 : 760)
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                             : AnyLayout(HStackLayout(spacing: 10))
 
-        return HStack(spacing: 10) {
+        return layout {
+            operationSummary(op, hasConflicts: hasConflicts, tint: tint)
+            HStack(spacing: 10) {
+                if stacked { Spacer(minLength: 0) }
+                operationActions(op, hasConflicts: hasConflicts)
+            }
+            .fixedSize(horizontal: !stacked, vertical: true)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(
+            tint.opacity(scheme == .dark ? 0.16 : 0.10),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(tint.opacity(0.32), lineWidth: 1)
+        }
+    }
+
+    private func operationSummary(_ op: GitOperationInProgress?, hasConflicts: Bool, tint: Color) -> some View {
+        HStack(spacing: 10) {
             Image(systemName: op?.kind.icon ?? "exclamationmark.triangle.fill")
                 .font(.system(size: 13.5, weight: .bold))
                 .foregroundStyle(tint)
@@ -706,7 +737,7 @@ struct RepositoryWorkspaceView: View, Equatable {
                 }
                 Text(
                     hasConflicts
-                        ? lang.t("请在右侧冲突编辑器中选择保留当前/传入/双方或微调后保存。", "Resolve each conflict on the right, then save and continue.")
+                        ? lang.t("可就地解决冲突，或打开冲突详情逐处合并。", "Resolve conflicts inline or open Conflict Details for a three-way merge.")
                         : lang.t("所有冲突文件已解决并暂存，可点击右侧按钮完成操作。", "All conflicts are staged. Click the button on the right to finish.")
                 )
                 .font(.system(size: 11))
@@ -715,8 +746,13 @@ struct RepositoryWorkspaceView: View, Equatable {
             }
 
             Spacer(minLength: 6)
+        }
+    }
 
-            if hasConflicts && model.selectedTab != .changes {
+    @ViewBuilder
+    private func operationActions(_ op: GitOperationInProgress?, hasConflicts: Bool) -> some View {
+        if hasConflicts {
+            if model.selectedTab != .changes {
                 Button(lang.t("前往解决", "Resolve")) {
                     model.selectedTab = .changes
                     model.selectFirstConflictedFile()
@@ -724,41 +760,43 @@ struct RepositoryWorkspaceView: View, Equatable {
                 .buttonStyle(GlassSecondaryButtonStyle(tint: Color(hex: 0xEF4444), size: .compact))
             }
 
-            if let op {
-                Button(op.kind.abortTitle(in: lang)) {
-                    confirmAbortDialog = GlassConfirmDialogData(
-                        title: lang.t("确认\(op.kind.abortTitle(in: lang))？", "Confirm \(op.kind.abortTitle(in: lang))?"),
-                        subtitle: op.sourceLabel ?? op.kind.title(in: lang),
-                        message: lang.t(
-                            "中止操作将回退此次操作产生的所有冲突修改与暂存状态。",
-                            "Aborting will roll back all changes and conflict resolutions from this operation."
-                        ),
-                        confirmTitle: op.kind.abortTitle(in: lang),
-                        symbol: op.kind.icon,
-                        isDestructive: true
-                    ) {
-                        Task { await model.abortCurrentOperation() }
-                    }
+            Button(lang.t("冲突详情", "Conflict Details")) {
+                if let editingTab = inlineEdits.first {
+                    if !inlineEdits.contains(model.selectedTab) { model.selectedTab = editingTab }
+                    store.showToast(lang.t("请先在微调中点击「应用修改」或「取消」，再打开冲突详情。",
+                                           "Choose Apply Edit or Cancel in the inline editor before opening Conflict Details."))
+                    return
                 }
-                .buttonStyle(GlassDestructiveButtonStyle(size: .compact))
-                .disabled(model.isBusy)
-
-                Button(op.kind.continueTitle(in: lang)) {
-                    Task { await model.continueCurrentOperation() }
-                }
-                .buttonStyle(GlassPrimaryButtonStyle(size: .compact))
-                .disabled(hasConflicts || model.isBusy)
+                mergeReview = MergeReviewSession(model: model)
             }
+            .buttonStyle(GlassSecondaryButtonStyle(tint: .accentColor, size: .compact))
+            .disabled(model.isBusy || model.statusSummary.isMissing)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(
-            tint.opacity(scheme == .dark ? 0.16 : 0.10),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(tint.opacity(0.32), lineWidth: 1)
+
+        if let op {
+            Button(op.kind.abortTitle(in: lang)) {
+                confirmAbortDialog = GlassConfirmDialogData(
+                    title: lang.t("确认\(op.kind.abortTitle(in: lang))？", "Confirm \(op.kind.abortTitle(in: lang))?"),
+                    subtitle: op.sourceLabel ?? op.kind.title(in: lang),
+                    message: lang.t(
+                        "中止操作将回退此次操作产生的所有冲突修改与暂存状态。",
+                        "Aborting will roll back all changes and conflict resolutions from this operation."
+                    ),
+                    confirmTitle: op.kind.abortTitle(in: lang),
+                    symbol: op.kind.icon,
+                    isDestructive: true
+                ) {
+                    Task { await model.abortCurrentOperation() }
+                }
+            }
+            .buttonStyle(GlassDestructiveButtonStyle(size: .compact))
+            .disabled(model.isBusy)
+
+            Button(op.kind.continueTitle(in: lang)) {
+                Task { await model.continueCurrentOperation() }
+            }
+            .buttonStyle(GlassPrimaryButtonStyle(size: .compact))
+            .disabled(hasConflicts || model.isBusy)
         }
     }
 }
