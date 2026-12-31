@@ -372,6 +372,121 @@ struct MergeDraftTests {
         #expect(MergeBlockFeedback.changedRange(old: "ok", new: String(repeating: "x", count: 5000), at: 0) == nil)
     }
 
+    @Test @MainActor func repeatingChoiceOnlyRetargetsTheFooter() throws {
+        let left = "left\nleft 2\nalpha", right = "right\nbeta"
+        let snapshot = MergeReviewSnapshot(
+            parsed: parsed(example), ours: left, theirs: right,
+            oursRanges: [1: (left as NSString).range(of: "left\nleft 2"), 2: (left as NSString).range(of: "alpha")],
+            theirsRanges: [1: (right as NSString).range(of: "right"), 2: (right as NSString).range(of: "beta")]
+        )
+        var draft = MergeDraft(snapshot: snapshot)
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: Binding(get: { draft }, set: { draft = $0 }),
+                                      lang: .en, enabled: true)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 960, height: 400)
+        view.layoutSubtreeIfNeeded()
+        let history = try #require(view.center.textView.undoManager)
+        history.groupsByEvent = false
+        let arrow = try #require(view.left.subviews.compactMap { $0 as? MergeActionButton }.first { $0.tag == 1 })
+        let both = try #require(view.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Keep Both" })
+        for id in [1, 2] {
+            history.beginUndoGrouping()
+            view.accept(.ours, id: id)
+            history.endUndoGrouping()
+        }
+        let before = draft
+        arrow.performClick(nil)
+        #expect(before.activeBlockID == 2 && draft.activeBlockID == 1)
+        #expect(before.text == draft.text && before.revision == draft.revision)
+        #expect(view.center.feedback.blockID == nil)
+        history.beginUndoGrouping()
+        both.performClick(nil)
+        history.endUndoGrouping()
+        #expect(contents(draft, 0) == "left\nleft 2\nright\n" && contents(draft, 1) == "alpha\n")
+        history.undo()
+        #expect(draft.text == before.text)
+        history.undo()
+        #expect(draft.anchors[1].resolution == .pending)
+    }
+
+    @Test @MainActor func compositionCommitsOneUndoAcrossEventsAndDoesNotPublishPhoneticInput() throws {
+        let text = "note\nleft\n"
+        let snapshot = MergeReviewSnapshot(
+            parsed: parsed("note\n<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> side\n"),
+            ours: text, theirs: "note\nright\n",
+            oursRanges: [1: NSRange(location: 5, length: 4)], theirsRanges: [1: NSRange(location: 5, length: 5)]
+        )
+        var draft = MergeDraft(snapshot: snapshot)
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: binding, lang: .en, enabled: true, wrapsLines: true)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 960, height: 400)
+        view.layoutSubtreeIfNeeded()
+        let editor = view.center.textView
+        let history = try #require(editor.undoManager)
+        history.groupsByEvent = false
+        history.beginUndoGrouping()
+        view.accept(.ours, id: 1)
+        history.endUndoGrouping()
+        let revision = draft.revision
+        let implicit = NSRange(location: NSNotFound, length: 0)
+        editor.setSelectedRange(NSRange(location: 4, length: 0))
+        for spelling in ["y", "yun"] {
+            history.beginUndoGrouping()
+            editor.setMarkedText(spelling, selectedRange: NSRange(location: spelling.utf16.count, length: 0),
+                                 replacementRange: implicit)
+            history.endUndoGrouping()
+            view.frame.size.width -= 48
+            view.layoutSubtreeIfNeeded()
+            #expect(editor.hasMarkedText() && editor.string.hasPrefix("note" + spelling))
+            #expect(draft.text == text && draft.revision == revision)
+        }
+        history.beginUndoGrouping()
+        editor.insertText("云", replacementRange: implicit)
+        history.endUndoGrouping()
+        #expect(draft.text == "note云\nleft\n" && draft.revision == revision + 1)
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                  timestamp: 0, windowNumber: 0, context: nil, characters: "z",
+                                                  charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6))
+        let handled = editor.performKeyEquivalent(with: event)
+        #expect(handled && draft.text == text && editor.string == text && draft.remainingCount == 0)
+        history.redo()
+        #expect(draft.text == "note云\nleft\n" && editor.string == draft.text)
+    }
+
+    @Test @MainActor func unwrapFollowsVisibleCaretWithoutOverridingScrolledReader() throws {
+        let code = String(repeating: "Code", count: 100) + "END"
+        let snapshot = MergeReviewSnapshot(
+            parsed: parsed("<<<<<<< HEAD\n\(code)\n=======\nother\n>>>>>>> side\n"), ours: code, theirs: "other",
+            oursRanges: [1: NSRange(location: 0, length: code.utf16.count)],
+            theirsRanges: [1: NSRange(location: 0, length: 5)]
+        )
+        var draft = MergeDraft(snapshot: snapshot)
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: binding, lang: .en, enabled: true, wrapsLines: true)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 960, height: 460)
+        view.layoutSubtreeIfNeeded()
+        let editor = view.center.textView
+        let clip = view.center.scroll.contentView
+        let offset = code.utf16.count - 1
+        editor.setSelectedRange(NSRange(location: offset, length: 0))
+        editor.scrollRangeToVisible(editor.selectedRange())
+        view.update(draft: binding, lang: .en, enabled: true, wrapsLines: false)
+        view.layoutSubtreeIfNeeded()
+        let manager = try #require(editor.layoutManager)
+        let glyph = manager.glyphIndexForCharacter(at: offset)
+        let x = manager.location(forGlyphAt: glyph).x + editor.textContainerOrigin.x
+        #expect(clip.bounds.minX < x && x < clip.bounds.maxX)
+        clip.scroll(to: NSPoint(x: 108, y: 0))
+        for wrap in [true, false] {
+            view.update(draft: binding, lang: .en, enabled: true, wrapsLines: wrap)
+            view.layoutSubtreeIfNeeded()
+        }
+        #expect(clip.bounds.minX == 108)
+        #expect(editor.selectedRange().location == offset && !draft.isDirty)
+    }
+
     @Test(arguments: ["8", "8123", "光🪐"])
     @MainActor func undoRestoresDecisionAndPermitsImmediateReselection(replacement: String) throws {
         let source = "<<<<<<< HEAD\n4\n||||||| base\n2\n=======\n5\n>>>>>>> side\n"
