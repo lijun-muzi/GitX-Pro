@@ -605,6 +605,40 @@ struct MergeDraftTests {
         }
     }
 
+    @Test @MainActor func wrappedChoiceLeavesTheSharedLineEndingAndCachedTailIntact() throws {
+        let intro = String(repeating: "星轨日记 e\u{0301}月光 🔭\n", count: 8)
+        let tail = String(repeating: "夜观🌖 " + String(repeating: "abcXYZ", count: 12) + "\n", count: 360)
+        let a = "0000/east01 🪐", b = "0000/west02 🪐", base = "0000/base00 🪐"
+        let source = intro + "<<<<<<< HEAD\n\(a)\n||||||| base\n\(base)\n=======\n\(b)\n>>>>>>> side\n" + tail
+        let range = NSRange(location: intro.utf16.count, length: a.utf16.count)
+        let snapshot = MergeReviewSnapshot(parsed: parsed(source), ours: intro + a + "\n" + tail,
+                                           theirs: intro + b + "\n" + tail, oursRanges: [1: range], theirsRanges: [1: range])
+        var draft = MergeDraft(snapshot: snapshot)
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: binding, lang: .en, enabled: true, wrapsLines: true)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 1152, height: 760)
+        view.layoutSubtreeIfNeeded()
+        let editor = view.center.textView
+        let manager = try #require(editor.layoutManager)
+        let history = try #require(editor.undoManager)
+        let original = draft.text
+        history.groupsByEvent = false
+        #expect(view.window == nil && view.center.wrapsLines)
+        #expect(manager.firstUnlaidCharacterIndex() == original.utf16.count)
+        for choice in [MergeDraft.Resolution.ours, .theirs] {
+            history.beginUndoGrouping()
+            view.accept(choice, id: 1)
+            history.endUndoGrouping()
+            #expect(manager.firstUnlaidCharacterIndex() == draft.text.utf16.count)
+            #expect(editor.string == (choice == .ours ? snapshot.ours : snapshot.theirs))
+            #expect(editor.string.utf8.elementsEqual(draft.text.utf8))
+            history.undo()
+            #expect(editor.string.utf8.elementsEqual(original.utf8) && !draft.isDirty)
+            #expect(manager.firstUnlaidCharacterIndex() == original.utf16.count)
+        }
+    }
+
     @Test(arguments: [false, true])
     @MainActor func localReplacementKeepsTheLaidOutSuffix(wrap: Bool) async throws {
         let tail = String(repeating: "星云 🪐 0123456789\n", count: 2_000)
