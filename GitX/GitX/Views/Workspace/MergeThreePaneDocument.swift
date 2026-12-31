@@ -13,6 +13,11 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
     private var binding: Binding<MergeDraft>
     private var lang: AppLanguage
     private var enabled: Bool
+    private var split: MergePaneSplit
+    private var wrapsLines: Bool
+    private var lastWidths: [CGFloat] = []
+    private var measuredWidths: [CGFloat] = []
+    private var resizeWork: DispatchWorkItem?
     private var applying = false
     private var syncing = false
     private var detached = false
@@ -29,11 +34,14 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
 
     override var isFlipped: Bool { true }
 
-    init(snapshot: MergeReviewSnapshot, draft: Binding<MergeDraft>, lang: AppLanguage, enabled: Bool) {
+    init(snapshot: MergeReviewSnapshot, draft: Binding<MergeDraft>, lang: AppLanguage, enabled: Bool,
+         split: MergePaneSplit = .init(), wrapsLines: Bool = false) {
         self.snapshot = snapshot
         self.binding = draft
         self.lang = lang
         self.enabled = enabled
+        self.split = split
+        self.wrapsLines = wrapsLines
         let value = draft.wrappedValue
         documentID = value.documentID
         revision = value.revision
@@ -81,17 +89,25 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
 
     func detach() {
         detached = true
+        cancelResize()
         center.textView.textStorage?.delegate = nil
         columns.forEach { $0.textView.delegate = nil }
         history.removeAllActions()
     }
 
-    func update(draft: Binding<MergeDraft>, lang: AppLanguage, enabled: Bool) {
+    func update(draft: Binding<MergeDraft>, lang: AppLanguage, enabled: Bool,
+                split: MergePaneSplit = .init(), wrapsLines: Bool = false) {
         let value = draft.wrappedValue
         guard value.documentID == documentID, !detached else { return }
         binding = draft
+        if self.split != split || self.wrapsLines != wrapsLines {
+            self.split = split
+            self.wrapsLines = wrapsLines
+            needsLayout = true
+        }
         let changed = value.revision != revision
         let locate = value.navigationRevision != navigation
+        if changed || locate { cancelResize() }
         guard changed || locate || value.activeBlockID != activeID || self.lang != lang || self.enabled != enabled else { return }
         self.lang = lang
         self.enabled = enabled
@@ -104,7 +120,10 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         }
         present(value)
         if changed || locate { placeInsertionPoint(in: value) }
-        if locate { locateActiveBlock(resetHorizontal: true) }
+        if locate {
+            layoutSubtreeIfNeeded()
+            locateActiveBlock(resetHorizontal: true)
+        }
     }
 
     private func placeInsertionPoint(in draft: MergeDraft) {
@@ -121,7 +140,9 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         left.present(draft, ranges: snapshot.oursRanges, lang: lang, enabled: enabled)
         center.present(draft, ranges: nil, lang: lang, enabled: enabled)
         right.present(draft, ranges: snapshot.theirsRanges, lang: lang, enabled: enabled)
-        alignConflicts()
+        // An NSTextStorage callback can run before TextKit has invalidated
+        // its old glyphs. Measure the new fragments in layout, never here.
+        needsLayout = true
         guard let anchor = draft.activeAnchor else {
             both.isHidden = true
             confirm.isHidden = true
@@ -149,19 +170,50 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         both.isEnabled = enabled && !anchor.crossedBoundary
         confirm.title = lang.t("确认此段", "Confirm Block")
         confirm.isEnabled = enabled && anchor.resolution == .pending
-        needsLayout = true
     }
 
     override func layout() {
         super.layout()
         syncing = true
         defer { syncing = false }
-        let width = (bounds.width / 3).rounded(.down)
+        let sizes = split.widths(for: bounds.width)
+        let widths = [sizes.left, sizes.center, sizes.right]
         let height = max(0, bounds.height - barHeight)
-        for (index, column) in columns.enumerated() {
-            let x = CGFloat(index) * width
-            column.frame = NSRect(x: x, y: 0, width: index == 2 ? bounds.width - x : width, height: height)
-            column.layoutSubtreeIfNeeded()
+        let resizing = !lastWidths.isEmpty && lastWidths != widths
+        let toggling = wrapsLines != center.wrapsLines
+        if toggling || !wrapsLines {
+            cancelResize()
+        } else if resizing && columns.contains(where: \.largeDocument) {
+            // Keep the clips and headings moving together. Reflow expensive
+            // documents once after successive drag events have settled.
+            cancelResize()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.detached else { return }
+                self.resizeWork = nil
+                self.needsLayout = true
+            }
+            resizeWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.07, execute: work)
+        }
+        lastWidths = widths
+        let reflow = resizeWork == nil && (toggling || (wrapsLines && measuredWidths != widths))
+        let position = reflow && !locateOnLayout ? center.viewport() : nil
+        var x: CGFloat = 0
+        for (column, width) in zip(columns, widths) {
+            column.frame = NSRect(x: x, y: 0, width: width, height: height)
+            if width > 0, resizeWork == nil { column.prepare(wrapping: wrapsLines) }
+            x += width
+        }
+        if resizeWork == nil {
+            measuredWidths = widths
+            alignConflicts()
+        }
+        columns.forEach { $0.layoutSubtreeIfNeeded() }
+        if let position {
+            center.restore(position)
+            syncing = false
+            synchronize(from: center)
+            syncing = true
         }
         rule.frame = NSRect(x: 0, y: height, width: bounds.width, height: 1)
         var trailing = bounds.width - 10
@@ -179,13 +231,18 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         }
     }
 
+    private func cancelResize() {
+        resizeWork?.cancel()
+        resizeWork = nil
+    }
+
     private func alignConflicts() {
         let panes = columns
         // A manual edit can merge two logical blocks onto a single text line.
         // Never insert spacing inside a line or invent a missing side range.
         guard panes.allSatisfy({ pane in
             pane.marks.count == center.marks.count && zip(pane.marks, pane.marks.dropFirst()).allSatisfy {
-                $0.row + $0.height <= $1.row
+                $0.endRow <= $1.row
             }
         }) else {
             for pane in panes { pane.align(MergePanePadding(), starts: []) }
@@ -197,14 +254,20 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
             var first = 0, height = 1
             for j in panes.indices {
                 let mark = panes[j].marks[i]
-                first = max(first, mark.row + plans[j].total)
+                first = max(first, mark.rawRow + plans[j].total)
                 height = max(height, mark.height)
             }
             starts.append(first)
             for j in panes.indices {
                 let mark = panes[j].marks[i]
-                plans[j].pad(before: mark.row, to: first)
-                plans[j].pad(before: mark.row + mark.height, to: first + height)
+                plans[j].pad(before: mark.row, from: mark.rawRow, to: first)
+                plans[j].pad(before: mark.endRow, from: mark.rawRow + mark.height, to: first + height)
+            }
+        }
+        if wrapsLines {
+            let end = panes.indices.map { panes[$0].rowCount + plans[$0].total }.max() ?? 0
+            for j in panes.indices {
+                plans[j].pad(before: panes[j].lines.starts.count, from: panes[j].rowCount, to: end)
             }
         }
         for j in panes.indices { panes[j].align(plans[j], starts: starts) }
@@ -297,6 +360,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
     }
 
     private func publish(_ draft: MergeDraft, inverse: MergeDraft.UndoEdit, typed: Bool, preferredY: CGFloat? = nil) {
+        cancelResize()
         applying = true
         defer { applying = false }
         let replaced = NSRange(location: inverse.range.location, length: inverse.replacement.utf16.count)
@@ -311,7 +375,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         if !typed {
             window?.makeFirstResponder(center.textView)
             center.textView.setSelectedRange(NSRange(location: inverse.range.location, length: 0))
-            columns.forEach { $0.layoutSubtreeIfNeeded() }
+            layoutSubtreeIfNeeded()
             if history.isUndoing || history.isRedoing {
                 center.textView.scrollRangeToVisible(center.textView.selectedRange())
             } else {

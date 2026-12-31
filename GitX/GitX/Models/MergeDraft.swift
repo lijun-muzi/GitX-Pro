@@ -16,6 +16,9 @@ struct MergeDraft: Sendable {
         var ending: Ending = .ordinary
         var hasLines: Bool { range.length > 0 || ending == .finalLine }
         var resolution: Resolution
+        // A subsequent manual edit changes review status, but it doesn't
+        // retroactively choose a different source. Undo restores both values.
+        var adopted: Resolution?
         var edited = false
         var crossedBoundary = false
     }
@@ -107,8 +110,9 @@ struct MergeDraft: Sendable {
                 case .bothOursFirst, .bothTheirsFirst: resolution = .both
                 case .custom: resolution = .manual
                 }
+                let adopted = resolution == .manual || resolution == .pending ? nil : resolution
                 anchors.append(Anchor(block: block, range: NSRange(location: offset, length: piece.utf16.count),
-                                      resolution: resolution, edited: resolution == .manual))
+                                      resolution: resolution, adopted: adopted, edited: resolution == .manual))
             }
             text += piece
             offset += piece.utf16.count
@@ -255,6 +259,7 @@ struct MergeDraft: Sendable {
             anchors[index].ending = .ordinary
         }
         anchors[index].resolution = choice
+        anchors[index].adopted = choice
         anchors[index].edited = false
         for next in anchors.indices.dropFirst(index + 1) {
             anchors[next].range.location += inverse.range.length - target.length
