@@ -33,6 +33,75 @@ struct MergeReviewSnapshotTests {
         }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func canAbortImmediatelyAfterOneSaveOrContinueAfterBoth(linked: Bool, abort: Bool) async throws {
+        try await withDemo { demo in
+            let eol = linked ? "\r\n" : "\n"
+            let conflict = Versions("旧" + eol, "当前" + eol, "传入" + eol)
+            try await demo.merge(["a.txt": conflict, "b.txt": conflict])
+            let repo = linked ? try await demo.linked() : demo
+            if linked {
+                try await repo.git("config", "core.fileMode", "false")
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: repo.file("a.txt").path)
+            }
+            let first = try await repo.load("a.txt")
+            let second = try await repo.load("b.txt")
+            try await first.saveAndStage(result: first.theirs)
+            // No status, diff, refresh or other opportunity to repair a stat-less index.
+            if abort {
+                try await repo.git("merge", "--abort")
+                #expect(try repo.read("a.txt") == Data(("当前" + eol).utf8))
+                #expect(try repo.read("b.txt") == Data(("当前" + eol).utf8))
+            } else {
+                try await second.saveAndStage(result: "手动合并\n")
+                try await repo.git("-c", "core.editor=true", "merge", "--continue")
+                #expect(try await repo.git("show", "HEAD:a.txt") == "传入" + eol)
+                #expect(try await repo.git("show", "HEAD:b.txt") == "手动合并" + eol)
+            }
+            #expect(try await repo.git("ls-files", "-u").isEmpty)
+            #expect(try await repo.git("status", "--porcelain").isEmpty)
+        }
+    }
+
+    @Test func privateIndexSkipsHooksAndStillFiltersOnlyTheSelectedFileOnce() async throws {
+        try await withDemo { demo in
+            let conflict = Versions("base\n", "ours\n", "theirs\n")
+            try await demo.merge(["a.txt": conflict, "b.txt": .init("B", "B", "B"), "c.txt": conflict])
+            try demo.write("staged B", "b.txt")
+            try await demo.git("add", "--", "b.txt")
+            try demo.write("edited B", "b.txt")
+            let before = try await demo.git("ls-files", "-s", "-z", "--", "b.txt", "c.txt")
+            try demo.write("""
+                #!/bin/sh
+                test -e .git/hook-ran && exit 0
+                echo called > .git/hook-ran
+                git add -- b.txt
+                """, ".git/demo-hooks/post-index-change")
+            try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                                  ofItemAtPath: demo.file(".git/demo-hooks/post-index-change").path)
+            try await demo.git("config", "core.hooksPath", ".git/demo-hooks")
+            try demo.write("a.txt filter=demo text eol=crlf\n", ".git/info/attributes")
+            try await demo.git("config", "filter.demo.clean", "echo called >> .git/clean-ran; tr 'a-z' 'A-Z'")
+            try await demo.git("config", "filter.demo.required", "true")
+            let draft = String(decoding: try demo.read("a.txt"), as: UTF8.self)
+            try demo.write(draft.replacingOccurrences(of: "\n", with: "\r\n"), "a.txt")
+            let snapshot = try await demo.load("a.txt")
+            try await snapshot.saveAndStage(result: "merged\n")
+            #expect(try demo.read(".git/clean-ran") == Data("called\n".utf8))
+            #expect(try demo.read("a.txt") == Data("merged\r\n".utf8))
+            #expect(try await demo.git("show", ":a.txt") == "MERGED\n")
+            #expect(try await demo.git("ls-files", "-s", "-z", "--", "b.txt", "c.txt") == before)
+            #expect(try demo.read("b.txt") == Data("edited B".utf8))
+            #expect(!FileManager.default.fileExists(atPath: demo.file(".git/hook-ran").path))
+            #expect(try await demo.git("config", "core.hooksPath") == ".git/demo-hooks\n")
+            // An ordinary write to the real index still calls the original hook.
+            try demo.write("new", "d.txt")
+            try await demo.git("add", "--", "d.txt")
+            #expect(try demo.read(".git/hook-ran") == Data("called\n".utf8))
+            #expect(try await demo.git("show", ":b.txt") == "edited B")
+        }
+    }
+
     @Test func acceptsEmptySidesAndAddAddWithoutInventingAnAncestor() async throws {
         try await withDemo { demo in
             try await demo.merge([
@@ -201,10 +270,16 @@ struct MergeReviewSnapshotTests {
             try demo.write("a filter=demo\n", ".git/info/attributes")
             try await demo.git("config", "filter.demo.clean", "test -f .git/index.lock && \(action) && cat")
             try await demo.git("config", "filter.demo.required", "true")
-            await #expect(throws: MergeReviewError.changed) { try await snapshot.saveAndStage(result: "merged\n") }
+            let error: MergeReviewError = event == "externalFile" ? .interrupted : .changed
+            await #expect(throws: error) { try await snapshot.saveAndStage(result: "merged\n") }
             let expectedIndex = event == "externalIndex" ? try demo.read(".git/external") : before
             #expect(try demo.read(".git/index") == expectedIndex)
             #expect(try demo.read("a") == (event == "externalFile" ? Data("edited".utf8) : original))
+            if event == "externalFile" {
+                let names = try FileManager.default.contentsOfDirectory(atPath: demo.root.path)
+                let backup = try #require(names.first { $0.hasPrefix(".gitx-merge-") })
+                #expect(try demo.read(backup) == original)
+            }
             #expect(try await demo.git("show", ":b") == (event == "externalIndex" ? "external" : "keep"))
             if event == "replaced" {
                 #expect(try demo.read(".git/index.lock") == Data("other".utf8))
