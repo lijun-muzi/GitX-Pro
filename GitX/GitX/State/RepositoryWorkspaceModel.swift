@@ -169,7 +169,16 @@ final class RepositoryWorkspaceModel {
 
     // Conflict Resolution & In-Progress Operation
     var operationInProgress: GitOperationInProgress? = nil
-    var activeConflictFile: ParsedConflictFile? = nil
+    var activeConflictFile: ParsedConflictFile? = nil {
+        didSet {
+            if activeConflictFile == nil {
+                inlineSource = nil
+                inlineConflictChanged = false
+            }
+        }
+    }
+    @ObservationIgnored private var inlineSource: MergeReviewSource?
+    private(set) var inlineConflictChanged = false
     var isLoadingConflict: Bool = false
 
     private(set) var conflictedFiles: [GitFileChange] = []
@@ -708,6 +717,13 @@ final class RepositoryWorkspaceModel {
         updateCurrentWorktreeStatus()
 
         if let sel = selectedFile {
+            // A watcher can observe an external resolution while a sheet is up.
+            // Keep the in-place draft for copying until an explicit reload or selection.
+            if sel.isConflicted, let draft = activeConflictFile, draft.path == sel.path, draft.hasAnySelection,
+               !snapshot.changes.contains(where: { $0.path == sel.path && $0.isConflicted }) {
+                inlineConflictChanged = true
+                return
+            }
             let stillExists: GitFileChange?
             if changesViewMode == .changelists {
                 stillExists = snapshot.changes.first { $0.path == sel.path }
@@ -769,6 +785,7 @@ final class RepositoryWorkspaceModel {
             loadConflictFile(for: file, force: true)
         } else {
             conflictLoadTask?.cancel()
+            isLoadingConflict = false
             activeConflictFile = nil
         }
     }
@@ -788,12 +805,37 @@ final class RepositoryWorkspaceModel {
         let repoPath = repository.path
         let filePath = file.path
         conflictLoadTask = Task { [weak self] in
-            let parsed = await Task.detached(priority: .userInitiated) {
-                ConflictParser.loadFromDisk(repoPath: repoPath, filePath: filePath)
-            }.value
-            guard !Task.isCancelled, let self else { return }
+            let (parsed, source) = await Self.readInlineConflict(repo: repoPath, file: file)
+            guard !Task.isCancelled, let self, self.repository.path == repoPath,
+                  self.selectedFile?.path == filePath else { return }
+            self.inlineSource = source
+            self.inlineConflictChanged = false
             self.activeConflictFile = parsed
             self.isLoadingConflict = false
+        }
+    }
+
+    // Read the worktree bytes and the unmerged entries together. Loading the
+    // side blobs and aligning blocks is only necessary in Conflict Details.
+    private nonisolated static func readInlineConflict(repo: String, file: GitFileChange) async
+        -> (ParsedConflictFile, MergeReviewSource?) {
+        if file.conflictKind?.isDeleteModify != true,
+           let source = try? await MergeReviewSource(repoPath: repo, path: file.path, runner: .shared) {
+            let data = source.original.bytes
+            if !data.prefix(4096).contains(0) {
+                let parsed = ConflictParser.parse(text: String(decoding: data, as: UTF8.self), path: file.path)
+                return (parsed, source)
+            }
+        }
+        return (ConflictParser.loadFromDisk(repoPath: repo, filePath: file.path), nil)
+    }
+
+    func reloadInlineConflict(_ file: GitFileChange) {
+        if inlineConflictChanged {
+            activeConflictFile = nil
+            Task { await refreshStatusAndChanges() }
+        } else {
+            loadConflictFile(for: file, force: true)
         }
     }
 
@@ -825,7 +867,15 @@ final class RepositoryWorkspaceModel {
     }
 
     func saveAndStageResolvedConflict() async {
-        guard let conflictFile = activeConflictFile else { return }
+        guard !isBusy, !isLoadingConflict, let conflictFile = activeConflictFile else { return }
+        guard !inlineConflictChanged, let source = inlineSource,
+              source.git.repo.utf8.elementsEqual(repository.path.utf8),
+              source.git.path.utf8.elementsEqual(conflictFile.path.utf8),
+              selectedFile?.path == conflictFile.path, conflictedFiles.contains(where: { $0.path == conflictFile.path }) else {
+            inlineConflictChanged = true
+            errorMessage = MergeReviewError.changed.localizedDescription
+            return
+        }
         guard conflictFile.allResolved, let rendered = ConflictParser.render(file: conflictFile) else {
             appStore?.showToast(
                 L10n.t("请先解决文件中的所有冲突块", "Resolve all conflict blocks in this file first"),
@@ -850,11 +900,8 @@ final class RepositoryWorkspaceModel {
         }
 
         do {
-            try await GitService.saveResolvedFileAndStage(
-                at: repository.path,
-                filePath: conflictFile.path,
-                content: rendered
-            )
+            // The inline renderer already restored its original line endings.
+            try await source.save(Data(rendered.utf8))
             activeConflictFile = nil
             await refreshStatusAndChanges()
             lastAutoSyncAt = Date()
@@ -866,6 +913,9 @@ final class RepositoryWorkspaceModel {
                 appStore?.showToast(L10n.t("全部冲突已解决，可以点击完成合并/继续操作", "All conflicts resolved; ready to continue"))
             }
         } catch {
+            if let issue = error as? MergeReviewError, issue == .changed || issue == .interrupted {
+                inlineConflictChanged = true
+            }
             errorMessage = error.localizedDescription
         }
     }
@@ -885,7 +935,15 @@ final class RepositoryWorkspaceModel {
             busyMessage = ""
         }
 
-        try await snapshot.saveAndStage(result: result)
+        do {
+            try await snapshot.saveAndStage(result: result)
+        } catch {
+            if activeConflictFile?.path == path, activeConflictFile?.hasAnySelection == true,
+               let issue = error as? MergeReviewError, issue == .changed || issue == .interrupted {
+                inlineConflictChanged = true
+            }
+            throw error
+        }
         if activeConflictFile?.path == path {
             conflictLoadTask?.cancel()
             activeConflictFile = nil
@@ -907,7 +965,7 @@ final class RepositoryWorkspaceModel {
                 L10n.t("文件中仍有 \(onDisk.totalConflictCount) 处冲突标记，请先解决后再标记", "\(onDisk.totalConflictCount) conflict marker(s) remain in this file"),
                 isError: true
             )
-            activeConflictFile = onDisk
+            loadConflictFile(for: file, force: true)
             return
         }
 

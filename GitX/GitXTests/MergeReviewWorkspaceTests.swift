@@ -4,6 +4,63 @@ import Testing
 
 @MainActor
 struct MergeReviewWorkspaceTests {
+    @Test(arguments: ["file", "staged", "index", "operation"], [false, true])
+    func staleInlineDraftCannotOverwriteExternalWork(change: String, openDetails: Bool) async throws {
+        try await withConflict { demo, model in
+            let before = try #require(model.activeConflictFile)
+            let session = MergeReviewSession(model: model)
+            if openDetails {
+                let request = try #require(session.request)
+                await session.load(request, inline: before)
+                try #require(session.current?.draft.remainingCount == 0)
+            }
+            switch change {
+            case "file":
+                try Data("External edit\n".utf8).write(to: demo.file)
+            case "staged":
+                try Data("External resolution\n".utf8).write(to: demo.file)
+                try await demo.git("add", "--", demo.path)
+            case "index":
+                let oid = try await demo.git("rev-parse", ":1:\(demo.path)").trimmingCharacters(in: .newlines)
+                let step = Data("100644 \(oid) 2\t\(demo.path)\0".utf8)
+                _ = try await demo.runner.run(args: ["update-index", "-z", "--index-info"], in: demo.root.path, stdinData: step)
+            default:
+                try await demo.git("merge", "--quit")
+            }
+            let index = demo.root.appendingPathComponent(".git/index")
+            let disk = try Data(contentsOf: demo.file)
+            let expected = try Data(contentsOf: index)
+            if openDetails {
+                let doc = try #require(session.current)
+                await session.save(doc) { snapshot, text in
+                    try await model.saveMergeReview(snapshot, result: text, repoPath: session.repoPath)
+                }
+                #expect(doc.saveError != nil && session.hasDrafts)
+                #expect(model.inlineConflictChanged)
+            }
+            await model.saveAndStageResolvedConflict()
+            #expect(model.inlineConflictChanged && model.errorMessage != nil && !model.isBusy)
+            #expect(model.activeConflictFile == before)
+            #expect(try Data(contentsOf: demo.file) == disk)
+            #expect(try Data(contentsOf: index) == expected)
+            await model.refreshStatusAndChanges()
+            #expect(model.activeConflictFile == before && model.inlineConflictChanged)
+        }
+    }
+
+    @Test func unchangedInlineDraftSavesOnlyItsLiteralPath() async throws {
+        try await withConflict { demo, model in
+            let unrelated = demo.root.appendingPathComponent("look 1 🌱.txt")
+            try Data("new text".utf8).write(to: unrelated)
+            try await demo.git("add", "--", unrelated.lastPathComponent)
+            await model.saveAndStageResolvedConflict()
+            #expect(model.errorMessage == nil && !model.hasConflicts)
+            #expect(try await demo.git("show", ":\(demo.path)") == "orchard\nviolet\n")
+            #expect(try await demo.git("show", ":\(unrelated.lastPathComponent)") == "new text")
+            #expect(model.operationInProgress?.kind == .merge)
+        }
+    }
+
     @Test func abortReportsGitFailureWithoutLosingExistingChoices() async throws {
         try await withConflict { demo, model in
             let before = try #require(model.activeConflictFile)

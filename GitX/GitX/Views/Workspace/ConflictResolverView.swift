@@ -50,6 +50,15 @@ struct ConflictResolverView: View {
         VStack(spacing: 0) {
             headerBar
             GlassHairlineDivider()
+            if model.inlineConflictChanged, conflictFile != nil {
+                Label(lang.t("文件或冲突状态已变。选择仍保留，请复制需要的内容后从磁盘重新读取。",
+                             "The file or conflict changed. Your choices are preserved. Copy what you need before reloading from disk."),
+                      systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.1))
+            }
 
             if model.isLoadingConflict && conflictFile == nil {
                 ProgressView(lang.t("正在解析冲突...", "Parsing conflicts..."))
@@ -91,7 +100,7 @@ struct ConflictResolverView: View {
         .workspacePanel()
         .preference(key: InlineConflictEdits.self, value: editingBlockId == nil ? [] : [editingTab])
         .onAppear {
-            if conflictFile == nil {
+            if conflictFile == nil && !model.isLoadingConflict {
                 model.loadConflictFile(for: file, force: true)
             }
         }
@@ -101,7 +110,9 @@ struct ConflictResolverView: View {
             expandedContextIds = []
             expandedBaseBlockIds = []
             peekOriginalBlockIds = []
-            model.loadConflictFile(for: file, force: true)
+            if conflictFile == nil && !model.isLoadingConflict {
+                model.loadConflictFile(for: file, force: true)
+            }
         }
     }
 
@@ -142,7 +153,7 @@ struct ConflictResolverView: View {
                 help: lang.t("从磁盘重新读取文件", "Reload from Disk")
             ) {
                 editingBlockId = nil
-                model.loadConflictFile(for: file, force: true)
+                model.reloadInlineConflict(file)
             }
 
             Button {
@@ -733,7 +744,8 @@ struct ConflictResolverView: View {
                 Label(lang.t("保存并标记已解决", "Save & Mark Resolved"), systemImage: "checkmark")
             }
             .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
-            .disabled(!parsed.allResolved || editingBlockId != nil || model.isBusy)
+            .disabled(!parsed.allResolved || editingBlockId != nil || model.isBusy ||
+                      model.isLoadingConflict || model.inlineConflictChanged)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

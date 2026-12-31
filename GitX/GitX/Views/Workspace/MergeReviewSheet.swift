@@ -133,7 +133,7 @@ struct MergeReviewSheet: View {
     private func navigation(_ document: MergeReviewDocument) -> some View {
         let draft = document.draft
         let count = draft.remainingCount
-        let remaining = count == 0 ? lang.t("已全部处理", "All reviewed")
+        let remaining = count == 0 ? lang.t("本文件已处理", "File reviewed")
                                    : lang.t("剩余 \(count) 处", "\(count) remaining")
         return HStack(spacing: 8) {
             Label(remaining, systemImage: count == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle")
