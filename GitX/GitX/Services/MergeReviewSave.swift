@@ -4,7 +4,7 @@ import Foundation
 extension MergeReviewSource {
     func save(_ content: Data) async throws {
         try Task.checkCancellation()
-        guard content.count <= Self.byteLimit else { throw MergeReviewError.tooLarge }
+        guard forInlineEditor || content.count <= Self.byteLimit else { throw MergeReviewError.tooLarge }
         let dir = open(git.dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard dir >= 0 else { throw MergeReviewError.changed }
         defer { close(dir) }
@@ -79,7 +79,8 @@ extension MergeReviewSource {
     }
 
     private func matchesOriginal() throws -> Bool {
-        try git.operation() == operation && MergeReviewFile(repo: git.repo, path: git.path) == original
+        try git.operation() == operation &&
+            MergeReviewFile(repo: git.repo, path: git.path, read: .matching(original.bytes)) == original
     }
 
     private func install(_ content: Data, indexDir: Int32, prepared: String, stillCurrent: () -> Bool) async throws {
@@ -104,8 +105,8 @@ extension MergeReviewSource {
             try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: content)
             guard fchmod(fd, original.mode & 0o777) == 0 else { throw MergeReviewError.notSaved }
         } catch { throw MergeReviewError.notSaved }
-        let candidate = try MergeReviewFile(parent: parent, path: temp)
-        guard candidate.bytes == content, (try? matchesOriginal()) == true, stillCurrent() else { throw MergeReviewError.changed }
+        let candidate = try MergeReviewFile(parent: parent, path: temp, read: .matching(content))
+        guard (try? matchesOriginal()) == true, stillCurrent() else { throw MergeReviewError.changed }
         try Task.checkCancellation()
 
         // A plain atomic replace can lose edits between the last read and the
@@ -113,8 +114,8 @@ extension MergeReviewSource {
         func swap() -> Bool { renameatx_np(parent, temp, parent, name, UInt32(RENAME_SWAP)) == 0 }
         guard swap() else { throw MergeReviewError.notSaved }
         func unchanged() -> Bool {
-            (try? MergeReviewFile(parent: parent, path: temp)) == original &&
-                (try? MergeReviewFile(repo: git.repo, path: git.path)) == candidate &&
+            (try? MergeReviewFile(parent: parent, path: temp, read: .matching(original.bytes))) == original &&
+                (try? MergeReviewFile(repo: git.repo, path: git.path, read: .matching(content))) == candidate &&
                 (try? git.operation()) == operation && stillCurrent()
         }
         do {
@@ -127,7 +128,7 @@ extension MergeReviewSource {
             guard renameat(indexDir, prepared, indexDir, "index") == 0 else { throw MergeReviewError.notSaved }
         } catch {
             // Never roll back over an editor's newer contents.
-            guard (try? MergeReviewFile(parent: parent, path: name)) == candidate, swap() else {
+            guard (try? MergeReviewFile(parent: parent, path: name, read: .matching(content))) == candidate, swap() else {
                 removeTemp = false
                 throw MergeReviewError.interrupted
             }

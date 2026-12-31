@@ -309,6 +309,64 @@ struct MergeReviewSnapshotTests {
         }
     }
 
+    @Test func inlineEditorKeepsLargeTextAndStaleChecksWithoutRaisingReviewLimits() async throws {
+        try await withDemo { demo in
+            let path = "目录/纸船.txt"
+            let line = String(repeating: "纸船", count: 250) + "\r\n"
+            let prefix = String(repeating: line, count: 1500)
+            let incoming = prefix + "传入\r\n"
+            try await demo.merge([path: .init(prefix + "原文\r\n", prefix + "当前\r\n", incoming),
+                                  "small": .init("base", "ours", "theirs")])
+            func loadInline() async throws -> MergeReviewSource {
+                try await MergeReviewSource(repoPath: demo.root.path, path: path,
+                                            runner: demo.runner, forInlineEditor: true)
+            }
+            let source = try await loadInline()
+            let original = try demo.read(path)
+            try #require(original.count > 2 * 1024 * 1024)
+            #expect(source.original.bytes == original)
+            await #expect(throws: MergeReviewError.tooLarge) { try await demo.load(path) }
+            await #expect(throws: MergeReviewError.tooLarge) { try await source.snapshot() }
+            let small = try await demo.load("small")
+            await #expect(throws: MergeReviewError.tooLarge) { try await small.saveAndStage(result: incoming) }
+
+            var parsed = ConflictParser.parse(text: String(decoding: original, as: UTF8.self), path: path)
+            try #require(parsed.totalConflictCount == 1)
+            for id in parsed.segments.indices {
+                guard case .conflict(var block) = parsed.segments[id] else { continue }
+                block.choice = .theirs
+                parsed.segments[id] = .conflict(block)
+            }
+            let result = try #require(ConflictParser.render(file: parsed))
+            try #require(result.utf8.elementsEqual(incoming.utf8))
+            let bytes = Data(result.utf8)
+            let index = try demo.read(".git/index")
+            try demo.write("held", ".git/index.lock")
+            await #expect(throws: MergeReviewError.locked) { try await source.save(bytes) }
+            #expect(try demo.read(".git/index.lock") == Data("held".utf8))
+            try FileManager.default.removeItem(at: demo.file(".git/index.lock"))
+
+            // Same inode and size, with just one byte changed beyond 2 MiB.
+            let writer = try FileHandle(forWritingTo: demo.file(path))
+            try writer.seek(toOffset: UInt64(original.count - 1))
+            try writer.write(contentsOf: Data([33]))
+            try writer.close()
+            await #expect(throws: MergeReviewError.changed) { try await source.save(bytes) }
+            #expect(try demo.read(path).last == 33)
+            #expect(try demo.read(".git/index") == index)
+
+            try original.write(to: demo.file(path))
+            let reloaded = try await loadInline()
+            try await reloaded.save(bytes)
+            #expect(try demo.read(path) == bytes)
+            let diskOID = try await demo.git("hash-object", "--", path)
+            #expect(try await demo.git("rev-parse", ":0:\(path)") == diskOID)
+            #expect(try await !demo.git("ls-files", "-u", "--", "small").isEmpty)
+            try await demo.git("merge", "--abort")
+            #expect(try demo.read(path) == Data((prefix + "当前\r\n").utf8))
+        }
+    }
+
     @Test func refusesUnsafeInputsAndRemainingMarkers() async throws {
         try await withDemo { demo in
             try await demo.merge(["normal": .init("old", "a", "b"), "binary": .init("a\0", "b\0", "c\0"),
