@@ -1,0 +1,302 @@
+import AppKit
+import SwiftUI
+
+/// AppKit owns the selection, marked text and two-dimensional scroll positions.
+/// The binding only carries document state; SwiftUI updates never reset the caret.
+final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegate {
+    let left = MergeThreePaneColumn(role: .ours)
+    let center = MergeThreePaneColumn(role: .result)
+    let right = MergeThreePaneColumn(role: .theirs)
+    private var columns: [MergeThreePaneColumn] { [left, center, right] }
+    private let snapshot: MergeReviewSnapshot
+    private let documentID: UUID
+    private var binding: Binding<MergeDraft>
+    private var lang: AppLanguage
+    private var enabled: Bool
+    private var applying = false
+    private var syncing = false
+    private var detached = false
+    private var locateOnLayout = true
+    private var revision: Int
+    private var navigation: Int
+    private var activeID: Int?
+    private let history = UndoManager()
+    private let status = NSTextField(labelWithString: "")
+    private let confirm = NSButton()
+    private let both = NSButton()
+    private let rule = NSBox()
+    private let barHeight: CGFloat = 36
+
+    override var isFlipped: Bool { true }
+
+    init(snapshot: MergeReviewSnapshot, draft: Binding<MergeDraft>, lang: AppLanguage, enabled: Bool) {
+        self.snapshot = snapshot
+        self.binding = draft
+        self.lang = lang
+        self.enabled = enabled
+        let value = draft.wrappedValue
+        documentID = value.documentID
+        revision = value.revision
+        navigation = value.navigationRevision
+        super.init(frame: .zero)
+        for column in columns {
+            addSubview(column)
+            column.onVerticalScroll = { [weak self, weak column] in
+                if let column { self?.synchronize(from: column) }
+            }
+        }
+        left.onChoice = { [weak self] id in self?.accept(.ours, id: id) }
+        right.onChoice = { [weak self] id in self?.accept(.theirs, id: id) }
+        center.onChoice = { [weak self] id in self?.accept(.manual, id: id) }
+        left.load(snapshot.ours)
+        center.load(value.text)
+        right.load(snapshot.theirs)
+        history.levelsOfUndo = 100
+        center.textView.localUndo = history
+        center.textView.textStorage?.delegate = self
+        columns.forEach { $0.textView.delegate = self }
+        rule.boxType = .separator
+        status.font = .systemFont(ofSize: 11.5, weight: .medium)
+        status.textColor = .secondaryLabelColor
+        status.lineBreakMode = .byTruncatingTail
+        addSubview(status)
+        addSubview(rule)
+        for button in [both, confirm] {
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.target = self
+            button.action = #selector(review(_:))
+            addSubview(button)
+        }
+        present(value)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.controlBackgroundColor.setFill()
+        dirtyRect.intersection(bounds).fill()
+    }
+
+    func detach() {
+        detached = true
+        center.textView.textStorage?.delegate = nil
+        columns.forEach { $0.textView.delegate = nil }
+        history.removeAllActions()
+    }
+
+    func update(draft: Binding<MergeDraft>, lang: AppLanguage, enabled: Bool) {
+        let value = draft.wrappedValue
+        guard value.documentID == documentID, !detached else { return }
+        binding = draft
+        let changed = value.revision != revision
+        let locate = value.navigationRevision != navigation
+        guard changed || locate || value.activeBlockID != activeID || self.lang != lang || self.enabled != enabled else { return }
+        self.lang = lang
+        self.enabled = enabled
+        applying = true
+        defer { applying = false }
+        if changed {
+            // Only an external draft replacement takes this path.
+            history.removeAllActions()
+            center.load(value.text)
+        }
+        present(value)
+        if locate { locateActiveBlock(resetHorizontal: true) }
+    }
+
+    private func present(_ draft: MergeDraft) {
+        revision = draft.revision
+        navigation = draft.navigationRevision
+        activeID = draft.activeBlockID
+        left.present(draft, ranges: snapshot.oursRanges, lang: lang, enabled: enabled)
+        center.present(draft, ranges: nil, lang: lang, enabled: enabled)
+        right.present(draft, ranges: snapshot.theirsRanges, lang: lang, enabled: enabled)
+        guard let anchor = draft.activeAnchor else {
+            both.isHidden = true
+            confirm.isHidden = true
+            return
+        }
+        let message: String
+        switch anchor.resolution {
+        case .pending where anchor.crossedBoundary:
+            message = lang.t("跨段编辑，请核对并确认。撤销后可重新选侧。", "Edits span blocks. Review and confirm, or undo to choose a side.")
+        case .pending where anchor.edited:
+            message = lang.t("已手动编辑，待确认", "Manually edited, awaiting confirmation")
+        case .pending where anchor.block.baseLines != nil:
+            message = lang.t("共同版本预览，待确认", "Base preview, awaiting confirmation")
+        case .pending:
+            message = lang.t("左侧版本预览，待确认", "Left preview, awaiting confirmation")
+        case .ours: message = lang.t("已采用左侧", "Accepted left")
+        case .theirs: message = lang.t("已采用右侧", "Accepted right")
+        case .both: message = lang.t("已保留双方", "Accepted both")
+        case .manual: message = lang.t("已确认合并结果", "Merge result confirmed")
+        }
+        status.stringValue = lang.t("第 \(anchor.id) 段", "Conflict \(anchor.id)") + "  ·  " + message
+        status.toolTip = status.stringValue
+        both.title = lang.t("保留双方", "Keep Both")
+        both.toolTip = lang.t("先插入左侧内容，再插入右侧内容", "Insert the left version followed by the right version")
+        both.isEnabled = enabled && !anchor.crossedBoundary
+        confirm.title = lang.t("确认此段", "Confirm Block")
+        confirm.isEnabled = enabled && anchor.resolution == .pending
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        syncing = true
+        defer { syncing = false }
+        let width = (bounds.width / 3).rounded(.down)
+        let height = max(0, bounds.height - barHeight)
+        for (index, column) in columns.enumerated() {
+            let x = CGFloat(index) * width
+            column.frame = NSRect(x: x, y: 0, width: index == 2 ? bounds.width - x : width, height: height)
+            column.layoutSubtreeIfNeeded()
+        }
+        rule.frame = NSRect(x: 0, y: height, width: bounds.width, height: 1)
+        var trailing = bounds.width - 10
+        for button in [confirm, both] {
+            let size = button.fittingSize
+            trailing -= size.width
+            button.frame = NSRect(x: trailing, y: height + (barHeight - size.height) / 2,
+                                  width: size.width, height: size.height)
+            trailing -= 8
+        }
+        status.frame = NSRect(x: 12, y: height + 10, width: max(0, trailing - 12), height: 17)
+        if locateOnLayout && height > 0 {
+            locateOnLayout = false
+            locateActiveBlock()
+        }
+    }
+
+    private func locateActiveBlock(resetHorizontal: Bool = false) {
+        let previous = syncing
+        syncing = true
+        defer { syncing = previous }
+        for column in columns {
+            guard let mark = column.marks.first(where: { $0.id == activeID }) else { continue }
+            if resetHorizontal {
+                column.scroll.contentView.scroll(to: NSPoint(x: 0, y: column.scrollY))
+            }
+            column.scrollVertically(to: column.y(for: mark.row) - column.bounds.height * 0.32)
+        }
+    }
+
+    private func synchronize(from source: MergeThreePaneColumn) {
+        guard !syncing, !applying, !detached, source.bounds.height > 0 else { return }
+        syncing = true
+        defer { syncing = false }
+        let focus = source.bounds.height * 0.32
+        let pivot = source.scrollY + focus
+        let next = source.marks.firstIndex { source.y(for: $0.row) > pivot } ?? source.marks.endIndex
+        let before = next > 0 ? source.marks[next - 1] : nil
+        let after = next < source.marks.count ? source.marks[next] : nil
+        for target in columns where target !== source {
+            // Interpolate between corresponding conflicts, not between file lengths.
+            func delta(_ mark: MergeThreePaneColumn.Mark?) -> CGFloat? {
+                guard let mark, let match = target.marks.first(where: { $0.id == mark.id }) else { return nil }
+                return target.y(for: match.row) - source.y(for: mark.row)
+            }
+            let offset: CGFloat
+            if let before, let after, let a = delta(before), let b = delta(after) {
+                let weight = (pivot - source.y(for: before.row)) / max(1, source.y(for: after.row) - source.y(for: before.row))
+                offset = a + (b - a) * weight
+            } else {
+                offset = delta(before) ?? delta(after) ?? 0
+            }
+            target.scrollVertically(to: source.scrollY + offset)
+        }
+    }
+
+    @objc private func review(_ sender: NSButton) {
+        if let activeID { accept(sender === both ? .both : .manual, id: activeID) }
+    }
+
+    private var current: MergeDraft? {
+        guard !detached, enabled, !applying else { return nil }
+        let value = binding.wrappedValue
+        return value.documentID == documentID && value.revision == revision ? value : nil
+    }
+
+    func accept(_ choice: MergeDraft.Resolution, id: Int, overwrite: Bool = false) {
+        guard var draft = current, let anchor = draft.anchors.first(where: { $0.id == id }) else { return }
+        if choice != .manual && anchor.edited && !overwrite && !anchor.crossedBoundary {
+            guard let window else { return }
+            let check = NSAlert()
+            check.messageText = lang.t("替换第 \(id) 段的手动编辑？", "Replace manual edits in conflict \(id)?")
+            check.informativeText = lang.t("只会替换这一段。你也可以取消，然后确认手动结果。", "Only this block will be replaced. Cancel to keep and confirm your edits.")
+            check.addButton(withTitle: lang.t("取消", "Cancel"))
+            check.addButton(withTitle: lang.t("替换此段", "Replace Block"))
+            let expected = draft.revision
+            check.beginSheetModal(for: window) { [weak self] result in
+                guard result == .alertSecondButtonReturn, self?.revision == expected else { return }
+                self?.accept(choice, id: id, overwrite: true)
+            }
+            return
+        }
+        guard let inverse = draft.choose(choice, for: id, replacingEdits: overwrite) else { return }
+        publish(draft, inverse: inverse, typed: false)
+    }
+
+    private func restore(_ edit: MergeDraft.UndoEdit) {
+        guard var draft = current, let inverse = draft.restore(edit) else { return }
+        publish(draft, inverse: inverse, typed: false)
+    }
+
+    private func publish(_ draft: MergeDraft, inverse: MergeDraft.UndoEdit, typed: Bool) {
+        applying = true
+        defer { applying = false }
+        let replaced = NSRange(location: inverse.range.location, length: inverse.replacement.utf16.count)
+        if replaced.length > 0 || inverse.range.length > 0 {
+            let value = (draft.text as NSString).substring(with: inverse.range)
+            center.apply(replaced, replacement: value, alreadyInStorage: typed)
+        }
+        history.registerUndo(withTarget: self) { owner in owner.restore(inverse) }
+        history.setActionName(typed ? lang.t("编辑结果", "Edit Result") : lang.t("处理冲突", "Resolve Conflict"))
+        binding.wrappedValue = draft
+        present(draft)
+        if !typed {
+            window?.makeFirstResponder(center.textView)
+            center.textView.setSelectedRange(NSRange(location: inverse.range.location, length: 0))
+            center.layoutSubtreeIfNeeded()
+            if history.isUndoing || history.isRedoing {
+                center.textView.scrollRangeToVisible(center.textView.selectedRange())
+            } else {
+                locateActiveBlock()
+            }
+        }
+    }
+
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions,
+                     range: NSRange, changeInLength delta: Int) {
+        guard mask.contains(.editedCharacters), var draft = current else { return }
+        // The storage reports the actual post-edit range, including IME updates.
+        // Do not rewrite the text view, which would discard marked text.
+        let oldRange = NSRange(location: range.location, length: range.length - delta)
+        let inserted = (textStorage.string as NSString).substring(with: range)
+        guard let inverse = draft.edit(oldRange, replacingWith: inserted) else { return }
+        publish(draft, inverse: inverse, typed: true)
+    }
+
+    func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange,
+                  replacementString: String?) -> Bool {
+        guard current != nil else { return false }
+        if let value = replacementString, value.utf8.contains(13) {
+            let normalized = value.replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            textView.insertText(normalized, replacementRange: affectedCharRange)
+            return false
+        }
+        return true
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard let text = notification.object as? NSTextView, window?.firstResponder === text,
+              !text.hasMarkedText(), var draft = current,
+              let column = columns.first(where: { $0.textView === text }),
+              let id = column.id(at: text.selectedRange().location), id != activeID else { return }
+        draft.activate(id)
+        binding.wrappedValue = draft
+        present(draft)
+    }
+}

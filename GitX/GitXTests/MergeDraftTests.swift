@@ -1,0 +1,213 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import GitX
+
+struct MergeDraftTests {
+    private let example = """
+    // start 🪐
+    <<<<<<< HEAD
+    left
+    left 2
+    ||||||| base
+    ancestor
+    =======
+    right
+    >>>>>>> feature
+    common
+    <<<<<<< HEAD
+    alpha
+    =======
+    beta
+    >>>>>>> feature
+    end
+
+    """
+
+    private func parsed(_ text: String) -> ParsedConflictFile {
+        ConflictParser.parse(text: text, path: "Fiction.swift")
+    }
+
+    private func contents(_ draft: MergeDraft, _ index: Int) -> String {
+        (draft.text as NSString).substring(with: draft.anchors[index].range)
+    }
+
+    private func requireEdit(_ edit: MergeDraft.UndoEdit?) throws -> MergeDraft.UndoEdit {
+        try #require(edit)
+    }
+
+    @Test func previewUsesBaseAndKeepsAutomaticContextWithoutAcceptingEither() {
+        var draft = MergeDraft(parsed: parsed(example.replacingOccurrences(of: "\n", with: "\r\n")))
+        #expect(draft.text == "// start 🪐\nancestor\ncommon\nalpha\nend\n")
+        #expect(!draft.isDirty)
+        #expect(draft.remainingCount == 2)
+        #expect(draft.activeBlockID == 1)
+        draft.navigate(by: -1)
+        #expect(draft.activeBlockID == 2)
+        draft.navigate(by: 1)
+        #expect(draft.activeBlockID == 1)
+        let before = draft.text
+        draft.choose(.ours, for: 2)
+        #expect(draft.text == before)
+        #expect(draft.isDirty && draft.remainingCount == 1)
+        draft.choose(.manual, for: 1)
+        #expect(draft.text == before)
+        #expect(draft.remainingCount == 0)
+    }
+
+    @Test func replacementsFollowEditsBeforeAndBetweenBlocks() {
+        var draft = MergeDraft(parsed: parsed(example))
+        draft.edit(NSRange(location: 0, length: 0), replacingWith: "中文 👩🏽‍🚀\nextra\n")
+        draft.choose(.ours, for: 1)
+        let common = (draft.text as NSString).range(of: "common")
+        draft.edit(common, replacingWith: "🚀")
+        draft.choose(.theirs, for: 2)
+        draft.choose(.theirs, for: 1)
+        #expect(draft.text == "中文 👩🏽‍🚀\nextra\n// start 🪐\nright\n🚀\nbeta\nend\n")
+        #expect(contents(draft, 1) == "beta\n")
+        draft.choose(.both, for: 1)
+        #expect(contents(draft, 0) == "left\nleft 2\nright\n")
+        #expect(contents(draft, 1) == "beta\n")
+        #expect(draft.remainingCount == 0)
+    }
+
+    @Test func manualChoiceUndoRedoAndIdentityAreIndependent() throws {
+        var a = MergeDraft(parsed: parsed(example))
+        var b = MergeDraft(parsed: parsed(example))
+        let original = a.text
+        let edit = try requireEdit(a.edit((a.text as NSString).range(of: "ancestor"), replacingWith: "手工\n🪶"))
+        #expect(a.remainingCount == 2)
+        #expect(a.choose(.ours, for: 1) == nil)
+        #expect(contents(a, 0) == "手工\n🪶\n")
+        let decision = try requireEdit(a.choose(.manual, for: 1))
+        #expect(a.remainingCount == 1)
+        #expect(b.restore(decision) == nil)
+        #expect(!b.isDirty && b.text == original)
+        let redo = try requireEdit(a.restore(decision))
+        #expect(a.remainingCount == 2)
+        let revert = try requireEdit(a.restore(redo))
+        #expect(a.remainingCount == 1)
+        a.restore(revert)
+        a.restore(edit)
+        #expect(!a.isDirty && a.text == original)
+        #expect(contents(a, 0) == "ancestor\n")
+        a.edit(a.anchors[0].range, replacingWith: "")
+        #expect(a.anchors[0].range.length == 0)
+        a.choose(.theirs, for: 1, replacingEdits: true)
+        #expect(contents(a, 0) == "right\n")
+        #expect(contents(a, 1) == "alpha\n")
+    }
+
+    @Test func crossBlockPasteCannotBeSilentlyOverwritten() throws {
+        var draft = MergeDraft(parsed: parsed(example))
+        let range = (draft.text as NSString).range(of: "cestor\ncommon\nal")
+        let undo = try requireEdit(draft.edit(range, replacingWith: "💠\n手工"))
+        let result = draft.text
+        #expect(draft.anchors.map(\.crossedBoundary) == [true, true])
+        #expect(draft.choose(.theirs, for: 1, replacingEdits: true) == nil)
+        #expect(draft.choose(.ours, for: 2) == nil)
+        #expect(result == draft.text && result.contains("an💠\n手工pha"))
+        draft.restore(undo)
+        #expect(draft.anchors.map(\.crossedBoundary) == [false, false])
+        draft.edit(NSRange(location: 0, length: draft.text.utf16.count), replacingWith: "all new")
+        for id in [1, 2] { draft.choose(.manual, for: id) }
+        #expect(draft.remainingCount == 0 && draft.text == "all new")
+    }
+
+    @Test(arguments: [true, false])
+    func emptyAnchorsAndEOFStayOrdered(terminalLF: Bool) {
+        let ending = terminalLF ? "\n" : ""
+        let conflict = "<<<<<<< HEAD\n=======\ninsert\n>>>>>>> side"
+        var draft = MergeDraft(parsed: parsed("head\n" + conflict + ending))
+        #expect(draft.text == "head" + ending)
+        draft.choose(.theirs, for: 1)
+        #expect(draft.text == "head\ninsert" + ending)
+        draft.choose(.ours, for: 1)
+        #expect(draft.text == "head" + ending)
+        let two = conflict + "\n" + conflict + "\ntail" + ending
+        draft = MergeDraft(parsed: parsed(two))
+        #expect(draft.anchors.map(\.range.location) == [0, 0])
+        draft.choose(.theirs, for: 2)
+        draft.choose(.theirs, for: 1)
+        #expect(draft.text == "insert\ninsert\ntail" + ending)
+        draft.choose(.ours, for: 1)
+        #expect(draft.text == "insert\ntail" + ending)
+        #expect(contents(draft, 1) == "insert\n")
+    }
+
+    @Test func inlineChoicesAreImportedAtomicallyAndCannotReplaceNewerEdits() throws {
+        var inline = parsed(example)
+        for i in inline.segments.indices {
+            guard case .conflict(var block) = inline.segments[i] else { continue }
+            block.choice = block.id == 1 ? .custom("手写\n🚀") : .bothTheirsFirst
+            inline.segments[i] = .conflict(block)
+        }
+        var changed = MergeDraft(parsed: parsed(example.replacingOccurrences(of: "common", with: "different")))
+        let before = changed.text
+        let mismatch = changed.importChoices(from: inline)
+        #expect(!mismatch)
+        #expect(!changed.isDirty && changed.text == before)
+        var draft = MergeDraft(parsed: parsed(example))
+        let imported = draft.importChoices(from: inline)
+        #expect(imported)
+        #expect(draft.text == ConflictParser.render(file: inline))
+        #expect(draft.isDirty && draft.remainingCount == 0)
+        #expect(draft.anchors[0].edited)
+        draft.edit(NSRange(location: 0, length: 0), replacingWith: "// safe\n")
+        let repeated = draft.importChoices(from: inline)
+        #expect(!repeated)
+        #expect(draft.text.hasPrefix("// safe\n"))
+    }
+
+    @Test func incrementalLineMapMatchesFullDocumentAfterReplacement() {
+        var text = "😀\n\nabc\n尾"
+        var lines = MergeLineMap(text)
+        for (needle, insertion) in [("abc", "a\nb\n🍃"), ("😀\n", ""), ("\na\nb", "🥑"), ("尾", "\n\n")] {
+            let range = (text as NSString).range(of: needle)
+            text = (text as NSString).replacingCharacters(in: range, with: insertion)
+            lines.replace(range, with: insertion)
+            #expect(lines.starts == MergeLineMap(text).starts)
+            for (row, offset) in lines.starts.enumerated() {
+                #expect(lines.row(at: offset) == row)
+            }
+        }
+    }
+
+    @Test @MainActor func nativeEditsComposeWithArrowsAndUndoWithoutCrossingFiles() throws {
+        let left = "// start 🪐\nleft\nleft 2\ncommon\nalpha\nend\n"
+        let right = "// start 🪐\nright\ncommon\nbeta\nend\n"
+        let snapshot = MergeReviewSnapshot(
+            parsed: parsed(example), ours: left, theirs: right,
+            oursRanges: [1: (left as NSString).range(of: "left\nleft 2"), 2: (left as NSString).range(of: "alpha")],
+            theirsRanges: [1: (right as NSString).range(of: "right"), 2: (right as NSString).range(of: "beta")]
+        )
+        var draft = MergeDraft(snapshot: snapshot)
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: Binding(get: { draft }, set: { draft = $0 }),
+                                      lang: .en, enabled: true)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 900, height: 320)
+        view.layoutSubtreeIfNeeded()
+        let editor = view.center.textView
+        #expect(!view.left.textView.isEditable && !view.right.textView.isEditable && editor.isEditable)
+        let history = try #require(editor.undoManager)
+        history.groupsByEvent = false
+        history.beginUndoGrouping()
+        editor.insertText("🧪\r\n", replacementRange: NSRange(location: 0, length: 0))
+        history.endUndoGrouping()
+        let before = draft.text
+        #expect(before.hasPrefix("🧪\n"))
+        history.beginUndoGrouping()
+        let arrow = try #require(view.right.subviews.compactMap { $0 as? NSButton }.first { $0.tag == 1 })
+        arrow.performClick(nil)
+        history.endUndoGrouping()
+        #expect(draft.text == editor.string && draft.text.contains("right\ncommon\n"))
+        #expect(draft.remainingCount == 1)
+        history.undo()
+        #expect(draft.text == before && editor.string == before && draft.remainingCount == 2)
+        history.redo()
+        #expect(draft.text == editor.string && draft.remainingCount == 1)
+        draft = MergeDraft(snapshot: snapshot)
+        history.undo()
+        #expect(!draft.isDirty && draft.remainingCount == 2)
+    }
+}
