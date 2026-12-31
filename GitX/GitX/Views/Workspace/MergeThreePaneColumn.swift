@@ -169,7 +169,9 @@ final class MergeThreePaneColumn: NSView {
     static let inset: CGFloat = 9
     let role: Role
     let scroll = NSScrollView()
-    let textView = MergePaneTextView(frame: .zero)
+    // Start in TextKit 1. Switching engines on first layoutManager access
+    // can clear text marked during the first turn of the event loop.
+    let textView = MergePaneTextView(usingTextLayoutManager: false)
     private(set) var marks: [Mark] = []
     private(set) var lines = MergeLineMap("")
     private var buttons: [Int: MergeActionButton] = [:]
