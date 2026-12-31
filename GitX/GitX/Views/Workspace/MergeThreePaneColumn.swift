@@ -329,7 +329,17 @@ final class MergeThreePaneColumn: NSView {
         }
     }
 
-    func apply(_ range: NSRange, replacement: String, alreadyInStorage: Bool) {
+    func apply(_ original: NSRange, replacement text: String, alreadyInStorage: Bool) {
+        var range = original
+        var replacement = text
+        // Draft anchors own the trailing LF. Replacing it with the very same
+        // LF makes TextKit invalidate the next paragraph and lose a wrapped
+        // suffix. Keep that separator in storage for programmatic edits.
+        if wrapsLines, !alreadyInStorage, range.length > 0, text.utf8.last == 10,
+           textView.textStorage?.mutableString.character(at: NSMaxRange(range) - 1) == 10 {
+            range.length -= 1
+            replacement = String(decoding: text.utf8.dropLast(), as: UTF8.self)
+        }
         let oldWidth = numberWidth
         let oldCount = lines.starts.count
         let row = lines.row(at: range.location)
