@@ -10,6 +10,11 @@ struct MergeDraft: Sendable {
         let block: ConflictBlock
         var id: Int { block.id }
         var range: NSRange
+        // A final blank line and a deletion can both occupy zero UTF-16
+        // units. Remember which side of the omitted LF each anchor was on.
+        enum Ending: Sendable { case ordinary, finalLine, afterFinalLine }
+        var ending: Ending = .ordinary
+        var hasLines: Bool { range.length > 0 || ending == .finalLine }
         var resolution: Resolution
         var edited = false
         var crossedBoundary = false
@@ -110,13 +115,34 @@ struct MergeDraft: Sendable {
         }
         if !source.hasTrailingNewline, text.hasSuffix("\n") {
             text.removeLast()
-            let end = offset - 1
-            for index in anchors.indices where NSMaxRange(anchors[index].range) > end {
-                let start = min(anchors[index].range.location, end)
-                anchors[index].range = NSRange(location: start, length: end - start)
-            }
+            omitSeparator(at: offset - 1, before: anchors.count)
         }
         activeBlockID = (anchors.first { $0.resolution == .pending } ?? anchors.first)?.id
+    }
+
+    private mutating func omitSeparator(at end: Int, before limit: Int) {
+        for index in (0..<limit).reversed() {
+            let range = anchors[index].range
+            guard NSMaxRange(range) > end else { break }
+            let start = min(range.location, end)
+            anchors[index].ending = range.location > end ? .afterFinalLine : .finalLine
+            anchors[index].range = NSRange(location: start, length: end - start)
+        }
+    }
+
+    private mutating func restoreSeparator(at end: Int, before limit: Int) {
+        // The previous line owns the restored LF. Any intervening deletions
+        // now sit just after it, even if all three started at the same offset.
+        for index in (0..<limit).reversed() {
+            let anchor = anchors[index]
+            guard NSMaxRange(anchor.range) == end, anchor.ending != .ordinary else { break }
+            anchors[index].ending = .ordinary
+            if anchor.ending == .finalLine {
+                anchors[index].range.length += 1
+                break
+            }
+            anchors[index].range.location += 1
+        }
     }
 
     mutating func navigate(by step: Int) {
@@ -166,6 +192,9 @@ struct MergeDraft: Sendable {
                                                length: left + right)
                 anchors[index].crossedBoundary = true
             }
+            if anchors[index].ending != .ordinary {
+                anchors[index].ending = anchors[index].range.length > 0 ? .finalLine : .ordinary
+            }
             anchors[index].edited = true
             if anchors[index].resolution != .pending { anchors[index].resolution = .manual }
             if firstTouched == nil { firstTouched = anchors[index].id }
@@ -194,34 +223,42 @@ struct MergeDraft: Sendable {
         guard !anchor.crossedBoundary, !anchor.edited || replacingEdits else { return nil }
 
         var target = anchor.range
-        let tail = NSMaxRange(target) == text.utf16.count && !source.hasTrailingNewline
+        let tail = !source.hasTrailingNewline && NSMaxRange(target) == text.utf16.count &&
+            (anchor.ending != .ordinary || !anchors[(index + 1)...].contains { $0.ending != .ordinary })
         let beforeNewline = NSMaxRange(target) < text.utf16.count && target.length > 0
             && (text as NSString).character(at: NSMaxRange(target) - 1) != 10
             && (text as NSString).character(at: NSMaxRange(target)) == 10
         var replacement = tail || beforeNewline ? lines.joined(separator: "\n") : Self.lines(lines)
         var separator = 0
-        if tail && target.location > 0 {
-            let previousLF = (text as NSString).character(at: target.location - 1) == 10
-            if target.length == 0 && !lines.isEmpty && !previousLF {
+        if tail {
+            if anchor.ending == .afterFinalLine && !lines.isEmpty {
                 replacement = "\n" + replacement
                 separator = 1
-            } else if lines.isEmpty && target.length > 0 && previousLF {
+            } else if lines.isEmpty && anchor.hasLines && target.location > 0 &&
+                        (text as NSString).character(at: target.location - 1) == 10 {
                 target.location -= 1
                 target.length += 1
             }
         }
         guard let inverse = replaceText(target, with: replacement) else { return nil }
-        if target.location < anchor.range.location {
-            for prior in 0..<index where NSMaxRange(anchors[prior].range) > target.location {
-                let start = min(anchors[prior].range.location, target.location)
-                anchors[prior].range = NSRange(location: start, length: target.location - start)
-            }
+        if separator > 0 {
+            restoreSeparator(at: target.location, before: index)
+        } else if target.location < anchor.range.location {
+            omitSeparator(at: target.location, before: index)
         }
         anchors[index].range = NSRange(location: target.location + separator, length: inverse.range.length - separator)
+        if tail && !lines.isEmpty {
+            anchors[index].ending = .finalLine
+        } else if tail && (target.location < anchor.range.location || anchor.ending == .afterFinalLine) {
+            anchors[index].ending = .afterFinalLine
+        } else {
+            anchors[index].ending = .ordinary
+        }
         anchors[index].resolution = choice
         anchors[index].edited = false
         for next in anchors.indices.dropFirst(index + 1) {
             anchors[next].range.location += inverse.range.length - target.length
+            if tail { anchors[next].ending = anchors[index].ending == .ordinary ? .ordinary : .afterFinalLine }
         }
         activeBlockID = id
         return inverse

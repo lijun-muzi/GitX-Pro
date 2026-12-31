@@ -80,6 +80,16 @@ final class MergePaneTextView: NSTextView {
     var localUndo: UndoManager?
     override var undoManager: UndoManager? { localUndo ?? super.undoManager }
 
+    override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        // NSTextView registers an independent text-only undo here when a
+        // manager is exposed, even with allowsUndo off. Only the storage
+        // delegate knows how to undo both the text and the review state.
+        let history = localUndo
+        localUndo = nil
+        defer { localUndo = history }
+        return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+    }
+
     override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
         var caret = rect
         if caret.height > MergeThreePaneColumn.lineHeight {
@@ -240,7 +250,7 @@ final class MergeThreePaneColumn: NSView {
             switch role {
             case .ours: empty = anchor.block.oursLines.isEmpty
             case .theirs: empty = anchor.block.theirsLines.isEmpty
-            case .result: empty = range.length == 0
+            case .result: empty = !anchor.hasLines
             }
             return Mark(id: anchor.id, row: first, lastRow: last, empty: empty,
                         resolution: anchor.resolution, crossedBoundary: anchor.crossedBoundary, displayRow: first)
