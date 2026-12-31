@@ -505,6 +505,64 @@ struct MergeDraftTests {
         #expect(draft.text == "note云\nleft\n" && editor.string == draft.text)
     }
 
+    @Test(arguments: [true, false])
+    @MainActor func markedInputBlocksEveryConflictActionUntilConfirmedOrCancelled(confirmInput: Bool) throws {
+        let left = "// start 🪐\nleft\nleft 2\ncommon\nalpha\nend\n"
+        let right = "// start 🪐\nright\ncommon\nbeta\nend\n"
+        let snapshot = MergeReviewSnapshot(
+            parsed: parsed(example), ours: left, theirs: right,
+            oursRanges: [1: (left as NSString).range(of: "left\nleft 2"), 2: (left as NSString).range(of: "alpha")],
+            theirsRanges: [1: (right as NSString).range(of: "right"), 2: (right as NSString).range(of: "beta")]
+        )
+        var draft = MergeDraft(snapshot: snapshot)
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: binding, lang: .zhHans, enabled: true)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 940, height: 370)
+        view.layoutSubtreeIfNeeded()
+        view.accept(.ours, id: 1)
+        draft.navigate(by: 1)
+        view.update(draft: binding, lang: .zhHans, enabled: true)
+        let before = draft
+        let editor = view.center.textView
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        let implicit = NSRange(location: NSNotFound, length: 0)
+        for spelling in ["y", "yu", "yun"] {
+            editor.setMarkedText(spelling, selectedRange: NSRange(location: spelling.utf16.count, length: 0),
+                                 replacementRange: implicit)
+            view.layoutSubtreeIfNeeded()
+        }
+        let marked = editor.markedRange()
+        let controls = try [view.left, view.center, view.right].map { column in
+            try #require(column.subviews.compactMap { $0 as? MergeActionButton }.first { $0.tag == 2 })
+        }
+        let buttons = view.subviews.compactMap { $0 as? NSButton }
+        let status = try #require(view.subviews.compactMap { $0 as? NSTextField }.first)
+        #expect(status.stringValue.contains("组字") && buttons.count == 2)
+        for button in controls + buttons {
+            #expect(!button.isEnabled)
+            button.performClick(nil)
+        }
+        for choice in [MergeDraft.Resolution.ours, .theirs, .both, .manual] {
+            view.accept(choice, id: 2)
+        }
+        #expect(editor.hasMarkedText() && editor.markedRange() == marked && editor.string.hasPrefix("yun"))
+        #expect(draft.text == before.text && draft.revision == before.revision && draft.remainingCount == 1)
+        #expect(view.center.feedback.blockID == nil)
+        if confirmInput {
+            editor.insertText("云", replacementRange: implicit)
+        } else {
+            editor.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: implicit)
+        }
+        view.layoutSubtreeIfNeeded()
+        #expect(!editor.hasMarkedText() && !status.stringValue.contains("组字"))
+        #expect(controls.allSatisfy(\.isEnabled) && buttons.allSatisfy(\.isEnabled))
+        controls[2].performClick(nil)
+        #expect(draft.remainingCount == 0 && draft.anchors[1].resolution == .theirs)
+        #expect(draft.text == (confirmInput ? "云" : "") + left.replacingOccurrences(of: "alpha", with: "beta"))
+        #expect(editor.string == draft.text)
+    }
+
     @Test @MainActor func unwrapFollowsVisibleCaretWithoutOverridingScrolledReader() throws {
         let code = String(repeating: "Code", count: 100) + "END"
         let snapshot = MergeReviewSnapshot(

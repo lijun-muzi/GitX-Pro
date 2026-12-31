@@ -171,6 +171,11 @@ final class MergeThreePaneColumn: NSView {
     private var activeID: Int?
     private var lang: AppLanguage = .zhHans
     private var canReview = true
+    var inputPending = false {
+        didSet {
+            if inputPending != oldValue { updateButtons() }
+        }
+    }
     private var attributes: [NSAttributedString.Key: Any] = [:]
     private let spacing = MergeParagraphSpacing()
     private var padding = MergePanePadding()
@@ -668,7 +673,8 @@ final class MergeThreePaneColumn: NSView {
                     : lang.t("第 \(mark.id) 段已解决", "Conflict \(mark.id) resolved")
                 symbol = mark.resolution == .pending ? "circle.dashed" : "checkmark.circle.fill"
             }
-            let enabled = canReview && (role == .result ? mark.resolution == .pending : !mark.crossedBoundary)
+            let enabled = canReview && !inputPending &&
+                (role == .result ? mark.resolution == .pending : !mark.crossedBoundary)
             button.configure(symbol: symbol, tint: tint(mark), label: title, enabled: enabled)
         }
     }

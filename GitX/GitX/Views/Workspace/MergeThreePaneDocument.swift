@@ -30,6 +30,9 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         }
     }
     private var composition: Composition?
+    private var composing: Bool {
+        composition != nil || center.textView.composing || center.textView.hasMarkedText()
+    }
     private var applying = false
     private var syncing = false
     private var detached = false
@@ -164,6 +167,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         left.present(draft, ranges: snapshot.oursRanges, lang: lang, enabled: enabled)
         center.present(draft, ranges: nil, lang: lang, enabled: enabled)
         right.present(draft, ranges: snapshot.theirsRanges, lang: lang, enabled: enabled)
+        columns.forEach { $0.inputPending = composition != nil }
         // An NSTextStorage callback can run before TextKit has invalidated
         // its old glyphs. Measure the new fragments in layout, never here.
         needsLayout = true
@@ -194,6 +198,14 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         both.isEnabled = enabled && !anchor.crossedBoundary
         confirm.title = lang.t("确认此段", "Confirm Block")
         confirm.isEnabled = enabled && anchor.resolution == .pending
+        if composition != nil { showInputPending() }
+    }
+
+    private func showInputPending() {
+        status.stringValue = lang.t("正在组字，请先选词或取消输入", "Finish or cancel text input before resolving conflicts.")
+        status.toolTip = status.stringValue
+        both.isEnabled = false
+        confirm.isEnabled = false
     }
 
     override func layout() {
@@ -358,7 +370,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
             if effect.preview && effect.blockID == id && effect.source == source { effect.clear() }
             return
         }
-        guard let value = current, let anchor = value.anchors.first(where: { $0.id == id }),
+        guard !composing, let value = current, let anchor = value.anchors.first(where: { $0.id == id }),
               anchor.resolution != source else { return }
         center.showTarget(id: id, source: source, preview: true)
     }
@@ -374,8 +386,9 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
     }
 
     func accept(_ choice: MergeDraft.Resolution, id: Int, overwrite: Bool = false) {
-        if composition != nil { center.textView.unmarkText() }
-        guard var draft = current, let anchor = draft.anchors.first(where: { $0.id == id }) else { return }
+        // Only the input method may finish marked text. Forcing unmarkText
+        // here can commit an unconfirmed phonetic spelling to the draft.
+        guard !composing, var draft = current, let anchor = draft.anchors.first(where: { $0.id == id }) else { return }
         clearFeedback()
         if choice == .manual && anchor.resolution != .pending { return }
         if choice == anchor.resolution && !anchor.edited &&
@@ -469,6 +482,10 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
             // Keep marked text local to AppKit. In particular a save shortcut
             // must never see the intermediate spelling or a partial undo.
             clearFeedback()
+            if composition == nil {
+                columns.forEach { $0.inputPending = true }
+                showInputPending()
+            }
             var edit = composition ?? Composition(original: oldRange)
             edit.include(oldRange, change: delta)
             composition = edit
