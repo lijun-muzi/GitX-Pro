@@ -13,10 +13,12 @@ struct MergeReviewSessionTests {
                       isConflicted: conflict != nil, conflictCode: conflict)
     }
 
-    private func snapshot(_ path: String, context: String = "Garden") -> MergeReviewSnapshot {
-        let text = "\(context)\n<<<<<<< HEAD\nBlue\n=======\nGold\n>>>>>>> feature/flowers\n"
+    private func snapshot(_ path: String, context: String = "Garden", blocks: Int = 1) -> MergeReviewSnapshot {
+        let block = "\(context)\n<<<<<<< HEAD\nBlue\n=======\nGold\n>>>>>>> feature/flowers\n"
+        let text = String(repeating: block, count: blocks)
         return MergeReviewSnapshot(parsed: ConflictParser.parse(text: text, path: path),
-                                   ours: "\(context)\nBlue\n", theirs: "\(context)\nGold\n",
+                                   ours: String(repeating: "\(context)\nBlue\n", count: blocks),
+                                   theirs: String(repeating: "\(context)\nGold\n", count: blocks),
                                    oursRanges: [:], theirsRanges: [:])
     }
 
@@ -25,9 +27,10 @@ struct MergeReviewSessionTests {
                            selected: selected)
     }
 
-    private func open(_ session: MergeReviewSession, inline: ParsedConflictFile? = nil) async throws -> MergeReviewDocument {
+    private func open(_ session: MergeReviewSession, inline: ParsedConflictFile? = nil,
+                      blocks: Int = 1) async throws -> MergeReviewDocument {
         let request = try #require(session.request)
-        await session.load(request, inline: inline) { _, path in snapshot(path) }
+        await session.load(request, inline: inline) { _, path in snapshot(path, blocks: blocks) }
         return try #require(session.current)
     }
 
@@ -84,6 +87,27 @@ struct MergeReviewSessionTests {
         #expect(b.draft.remainingCount == 0)
     }
 
+    @Test func retainedNavigationActionsOnlyMoveTheCurrentFile() async throws {
+        let review = session()
+        let a = try await open(review, blocks: 3)
+        let next = { review.navigate(by: 1) }
+        review.select(second)
+        next()
+        #expect(review.current == nil && a.draft.navigationRevision == 0)
+
+        let b = try await open(review, blocks: 3)
+        let previous = { review.navigate(by: -1) }
+        next()
+        #expect(a.draft.activeBlockID == 1 && b.draft.activeBlockID == 2)
+        review.select(first)
+        previous()
+        #expect(a.draft.activeBlockID == 3 && b.draft.activeBlockID == 2)
+        next()
+        #expect(a.draft.activeBlockID == 1 && b.draft.activeBlockID == 2)
+        #expect(a.draft.navigationRevision == 2 && b.draft.navigationRevision == 1)
+        #expect(!review.hasDrafts)
+    }
+
     @Test func inlineCustomResolutionSurvivesOpeningAndClosingWithoutSaving() async throws {
         var inline = snapshot(first).parsed
         guard case var .conflict(block) = inline.segments[1] else { Issue.record("Missing conflict"); return }
@@ -122,6 +146,9 @@ struct MergeReviewSessionTests {
         review.select(first)
         await review.save(a) { snapshot, text in
             #expect(review.isSaving)
+            let navigation = a.draft.navigationRevision
+            review.navigate(by: 1)
+            #expect(a.draft.navigationRevision == navigation)
             saves += 1
             review.select(second)
             review.sync([])

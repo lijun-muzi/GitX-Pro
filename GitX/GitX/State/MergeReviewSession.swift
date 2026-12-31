@@ -79,6 +79,12 @@ final class MergeReviewSession: Identifiable {
         request = Request(file: file)
     }
 
+    // SwiftUI can retain a shortcut action across file switches.
+    func navigate(by step: Int) {
+        guard !isSaving, let current else { return }
+        current.draft.navigate(by: step)
+    }
+
     func reload() {
         guard !isSaving, let file = files.first(where: { $0.path == selectedPath }),
               !detachedPaths.contains(file.path) else { return }

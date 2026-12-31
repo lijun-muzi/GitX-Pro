@@ -106,7 +106,7 @@ struct MergeReviewSheet: View {
             ForEach([-1, 1], id: \.self) { step in
                 let title = step < 0 ? lang.t("上一处冲突", "Previous Conflict") : lang.t("下一处冲突", "Next Conflict")
                 Button {
-                    document.draft.navigate(by: step)
+                    session.navigate(by: step)
                 } label: {
                     Label(title, systemImage: step < 0 ? "chevron.up" : "chevron.down")
                         .labelStyle(.iconOnly)
