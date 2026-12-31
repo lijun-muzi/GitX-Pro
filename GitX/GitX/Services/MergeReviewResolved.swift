@@ -94,18 +94,20 @@ struct MergeReviewResolved: Sendable {
     }
 
     private typealias Candidate = (path: String, resolution: Self)
-    private static let metadataLimit = 8 * 1024 * 1024
+    static let metadataLimit = 8 * 1024 * 1024
 
     private static func candidates(_ git: MergeReviewGit, paths: [String], merge: Merge) async throws -> [Candidate] {
         guard !paths.isEmpty else { return [] }
         let index = try await git.run(["ls-files", "--stage", "--resolve-undo", "-z", "--"] + paths,
                                       limit: metadataLimit)
+        let requested = Set(paths.map { Data($0.utf8) })
         var entries = [Data: [Int: Stage]]()
         for row in index.split(separator: 0) {
             guard let tab = row.firstIndex(of: 9) else { continue }
+            let key = row[(tab + 1)...]
+            guard requested.contains(key) else { continue }
             let fields = String(decoding: row[..<tab], as: UTF8.self).split(separator: " ")
             guard fields.count == 3, let stage = Int(fields[2]) else { continue }
-            let key = row[(tab + 1)...]
             entries[key, default: [:]][stage] = Stage(mode: String(fields[0]), oid: String(fields[1]))
         }
         let eligible = paths.filter { path in

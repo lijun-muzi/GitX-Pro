@@ -149,13 +149,23 @@ struct MergeReviewGit: Sendable {
 
     func stages(resolved: Bool = false, index: String? = nil) async throws -> [Int: MergeReviewSource.Stage] {
         let flags = resolved ? ["--stage", "--resolve-undo"] : ["--unmerged"]
-        let data = try await run(["ls-files"] + flags + ["-z", "--", path], index: index)
+        let data = try await run(["ls-files"] + flags + ["-z", "--", path], index: index,
+                                 limit: resolved ? MergeReviewResolved.metadataLimit : 64 * 1024)
+        return try Self.parseStages(data, path: path, resolved: resolved)
+    }
+
+    static func parseStages(_ data: Data, path: String, resolved: Bool) throws -> [Int: MergeReviewSource.Stage] {
+        guard data.last == 0 else { throw MergeReviewError.unsupported }
         var stages = [Int: MergeReviewSource.Stage]()
         for row in data.split(separator: 0) {
-            guard let tab = row.firstIndex(of: 9),
-                  row.suffix(from: tab + 1).elementsEqual(path.utf8) else { throw MergeReviewError.unsupported }
+            guard let tab = row.firstIndex(of: 9) else { throw MergeReviewError.unsupported }
+            // Even with --literal-pathspecs, --resolve-undo can return records
+            // for the same basename in other directories. Never mix their stages.
+            guard row[(tab + 1)...].elementsEqual(path.utf8) else { continue }
             let fields = String(decoding: row[..<tab], as: UTF8.self).split(separator: " ")
             guard fields.count == 3, ["100644", "100755"].contains(fields[0]),
+                  [40, 64].contains(fields[1].utf8.count),
+                  fields[1].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
                   let stage = Int(fields[2]), (0...3).contains(stage), stages[stage] == nil else {
                 throw MergeReviewError.unsupported
             }
