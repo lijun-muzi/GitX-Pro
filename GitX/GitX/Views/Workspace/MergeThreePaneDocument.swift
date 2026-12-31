@@ -112,6 +112,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         left.present(draft, ranges: snapshot.oursRanges, lang: lang, enabled: enabled)
         center.present(draft, ranges: nil, lang: lang, enabled: enabled)
         right.present(draft, ranges: snapshot.theirsRanges, lang: lang, enabled: enabled)
+        alignConflicts()
         guard let anchor = draft.activeAnchor else {
             both.isHidden = true
             confirm.isHidden = true
@@ -169,16 +170,56 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         }
     }
 
-    private func locateActiveBlock(resetHorizontal: Bool = false) {
+    private func alignConflicts() {
+        let panes = columns
+        // A manual edit can merge two logical blocks onto a single text line.
+        // Never insert spacing inside a line or invent a missing side range.
+        guard panes.allSatisfy({ pane in
+            pane.marks.count == center.marks.count && zip(pane.marks, pane.marks.dropFirst()).allSatisfy {
+                $0.row + $0.height <= $1.row
+            }
+        }) else {
+            for pane in panes { pane.align(MergePanePadding(), starts: []) }
+            return
+        }
+        var plans = Array(repeating: MergePanePadding(), count: panes.count)
+        var starts = [Int]()
+        for i in center.marks.indices {
+            var first = 0, height = 1
+            for j in panes.indices {
+                let mark = panes[j].marks[i]
+                first = max(first, mark.row + plans[j].total)
+                height = max(height, mark.height)
+            }
+            starts.append(first)
+            for j in panes.indices {
+                let mark = panes[j].marks[i]
+                plans[j].pad(before: mark.row, to: first)
+                plans[j].pad(before: mark.row + mark.height, to: first + height)
+            }
+        }
+        for j in panes.indices { panes[j].align(plans[j], starts: starts) }
+    }
+
+    private func locateActiveBlock(resetHorizontal: Bool = false, preferredY: CGFloat? = nil) {
         let previous = syncing
         syncing = true
         defer { syncing = previous }
-        for column in columns {
-            guard let mark = column.marks.first(where: { $0.id == activeID }) else { continue }
+        let positions = columns.compactMap { column -> (MergeThreePaneColumn, CGFloat)? in
+            guard let mark = column.marks.first(where: { $0.id == activeID }) else { return nil }
+            return (column, column.y(for: mark.displayRow))
+        }
+        // Pick a common on-screen Y inside all three scrollable ranges. Where
+        // these don't intersect, clamp to the closest possible positions.
+        let low = max(0, positions.map { $1 - $0.maximumScrollY }.max() ?? 0)
+        let high = min(center.bounds.height - MergeThreePaneColumn.lineHeight, positions.map { $1 }.min() ?? 0)
+        let desired = preferredY ?? center.bounds.height * 0.32
+        let point = max(min(low, high), min(desired, max(low, high)))
+        for (column, y) in positions {
             if resetHorizontal {
                 column.scroll.contentView.scroll(to: NSPoint(x: 0, y: column.scrollY))
             }
-            column.scrollVertically(to: column.y(for: mark.row) - column.bounds.height * 0.32)
+            column.scrollVertically(to: y - point)
         }
     }
 
@@ -188,18 +229,19 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         defer { syncing = false }
         let focus = source.bounds.height * 0.32
         let pivot = source.scrollY + focus
-        let next = source.marks.firstIndex { source.y(for: $0.row) > pivot } ?? source.marks.endIndex
+        let next = source.marks.firstIndex { source.y(for: $0.displayRow) > pivot } ?? source.marks.endIndex
         let before = next > 0 ? source.marks[next - 1] : nil
         let after = next < source.marks.count ? source.marks[next] : nil
         for target in columns where target !== source {
             // Interpolate between corresponding conflicts, not between file lengths.
             func delta(_ mark: MergeThreePaneColumn.Mark?) -> CGFloat? {
                 guard let mark, let match = target.marks.first(where: { $0.id == mark.id }) else { return nil }
-                return target.y(for: match.row) - source.y(for: mark.row)
+                return target.y(for: match.displayRow) - source.y(for: mark.displayRow)
             }
             let offset: CGFloat
             if let before, let after, let a = delta(before), let b = delta(after) {
-                let weight = (pivot - source.y(for: before.row)) / max(1, source.y(for: after.row) - source.y(for: before.row))
+                let start = source.y(for: before.displayRow)
+                let weight = (pivot - start) / max(1, source.y(for: after.displayRow) - start)
                 offset = a + (b - a) * weight
             } else {
                 offset = delta(before) ?? delta(after) ?? 0
@@ -235,7 +277,9 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
             return
         }
         guard let inverse = draft.choose(choice, for: id, replacingEdits: overwrite) else { return }
-        publish(draft, inverse: inverse, typed: false)
+        let origin = choice == .ours ? left : choice == .theirs ? right : center
+        let y = origin.marks.first { $0.id == id }.map { origin.y(for: $0.displayRow) - origin.scrollY }
+        publish(draft, inverse: inverse, typed: false, preferredY: y)
     }
 
     private func restore(_ edit: MergeDraft.UndoEdit) {
@@ -243,7 +287,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         publish(draft, inverse: inverse, typed: false)
     }
 
-    private func publish(_ draft: MergeDraft, inverse: MergeDraft.UndoEdit, typed: Bool) {
+    private func publish(_ draft: MergeDraft, inverse: MergeDraft.UndoEdit, typed: Bool, preferredY: CGFloat? = nil) {
         applying = true
         defer { applying = false }
         let replaced = NSRange(location: inverse.range.location, length: inverse.replacement.utf16.count)
@@ -258,11 +302,11 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         if !typed {
             window?.makeFirstResponder(center.textView)
             center.textView.setSelectedRange(NSRange(location: inverse.range.location, length: 0))
-            center.layoutSubtreeIfNeeded()
+            columns.forEach { $0.layoutSubtreeIfNeeded() }
             if history.isUndoing || history.isRedoing {
                 center.textView.scrollRangeToVisible(center.textView.selectedRange())
             } else {
-                locateActiveBlock()
+                locateActiveBlock(preferredY: preferredY)
             }
         }
     }
