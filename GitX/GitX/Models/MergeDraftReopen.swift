@@ -264,27 +264,39 @@ enum MergeDraftReopen {
             }
         }
 
+        let available = Set(staged[gap])
         var found = [Rows?]()
         var end = gap.lowerBound
-        for (i, block) in blocks.enumerated() {
-            var matches = [Rows]()
-            for option in block.options {
+        blockLoop: for (i, block) in blocks.enumerated() {
+            // A nested match is also ambiguous: a neighbouring edit can
+            // look like the second half of "keep both". Only the same
+            // range (e.g. a side equal to the base) can be counted twice.
+            var matches = Set<Rows>()
+            for option in block.options where !option.lines.isEmpty && option.lines.count <= gap.count {
                 guard let index = option.lines.firstIndex(where: { owners[$0] == i && (unique[$0] ?? -1) >= 0 }),
-                      let position = unique[option.lines[index]] else { continue }
+                      let position = unique[option.lines[index]] else {
+                    // A repeated side may still compete with a longer one.
+                    // If we cannot rule it out, protect the block without
+                    // rescanning the entire gap for each possible start.
+                    if option.lines.allSatisfy(available.contains) {
+                        found.append(nil)
+                        continue blockLoop
+                    }
+                    continue
+                }
                 let start = position - index, limit = start + option.lines.count
                 if start >= gap.lowerBound, limit <= gap.upperBound,
                    staged[start..<limit].elementsEqual(option.lines) {
-                    matches.append(start..<limit)
+                    matches.insert(start..<limit)
                 }
             }
-            guard let best = matches.max(by: { $0.count < $1.count }),
-                  matches.allSatisfy({ best.lowerBound <= $0.lowerBound && best.upperBound >= $0.upperBound }) else {
+            guard matches.count == 1, let match = matches.first else {
                 found.append(nil)
                 continue
             }
-            guard best.lowerBound >= end else { return Array(repeating: nil, count: blocks.count) }
-            found.append(best)
-            end = best.upperBound
+            guard match.lowerBound >= end else { return Array(repeating: nil, count: blocks.count) }
+            found.append(match)
+            end = match.upperBound
         }
         return found
     }
