@@ -244,13 +244,19 @@ struct MergeDraft: Sendable {
                 target.length += 1
             }
         }
-        guard let inverse = replaceText(target, with: replacement) else { return nil }
+        // An explicit choice can accept the preview byte-for-byte. Record the
+        // decision for undo without touching NSTextStorage or its layout.
+        let replacementLength = replacement.utf16.count
+        let unchanged = target.length == replacementLength &&
+            (text as NSString).substring(with: target).utf8.elementsEqual(replacement.utf8)
+        let editRange = unchanged ? NSRange(location: target.location, length: 0) : target
+        guard let inverse = replaceText(editRange, with: unchanged ? "" : replacement) else { return nil }
         if separator > 0 {
             restoreSeparator(at: target.location, before: index)
         } else if target.location < anchor.range.location {
             omitSeparator(at: target.location, before: index)
         }
-        anchors[index].range = NSRange(location: target.location + separator, length: inverse.range.length - separator)
+        anchors[index].range = NSRange(location: target.location + separator, length: replacementLength - separator)
         if tail && !lines.isEmpty {
             anchors[index].ending = .finalLine
         } else if tail && (target.location < anchor.range.location || anchor.ending == .afterFinalLine) {
@@ -262,7 +268,7 @@ struct MergeDraft: Sendable {
         anchors[index].adopted = choice
         anchors[index].edited = false
         for next in anchors.indices.dropFirst(index + 1) {
-            anchors[next].range.location += inverse.range.length - target.length
+            anchors[next].range.location += replacementLength - target.length
             if tail { anchors[next].ending = anchors[index].ending == .ordinary ? .ordinary : .afterFinalLine }
         }
         activeBlockID = id
