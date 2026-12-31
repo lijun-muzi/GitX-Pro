@@ -143,9 +143,13 @@ struct MergeReviewFileList: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(lang.t("冲突文件", "Conflicted Files")).font(.headline)
+                Text(lang.t("冲突文件", "Conflicted Files")).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer()
-                Text("\(session.files.count - session.detachedPaths.count)").monospacedDigit().foregroundStyle(.secondary)
+                if !session.invalidated {
+                    Text(lang.t("待解 \(session.unresolvedCount)", "\(session.unresolvedCount) left"))
+                        .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                        .fixedSize()
+                }
             }
             .padding(.horizontal, 14)
             .frame(height: 48)
@@ -180,9 +184,11 @@ private struct MergeReviewFileRow: View {
     @State private var hovered = false
 
     var body: some View {
-        let draft = session.documents[file.path]?.draft
-        let dirty = draft?.isDirty == true
-        let remaining = draft?.remainingCount
+        let document = session.documents[file.path]
+        let dirty = document?.hasChanges == true
+        let remaining = document?.draft.remainingCount
+        let detached = session.detachedPaths.contains(file.path)
+        let staged = !file.isConflicted && !detached
         let selected = session.selectedPath == file.path
         let directory = file.directoryPath.isEmpty ? lang.t("根目录", "Root") : file.directoryPath
         return HStack(spacing: 7) {
@@ -201,9 +207,13 @@ private struct MergeReviewFileRow: View {
             .truncationMode(.middle)
             .frame(maxWidth: .infinity, alignment: .leading)
             Group {
-                if session.detachedPaths.contains(file.path) {
+                if detached {
                     Image(systemName: "exclamationmark.triangle")
                         .accessibilityLabel(lang.t("冲突已变化，仅保留草稿", "Conflict changed, draft only"))
+                } else if staged {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .accessibilityLabel(lang.t("已暂存", "Staged"))
                 } else if let remaining {
                     if remaining == 0 {
                         Image(systemName: "checkmark.circle")
@@ -230,7 +240,16 @@ private struct MergeReviewFileRow: View {
         .actionPointer()
         .onHover { hovered = $0 }
         .onDisappear { hovered = false }
-        .help(Text(verbatim: file.path + (dirty ? lang.t(" · 未保存", " · Unsaved") : "")))
+        .contextMenu {
+            if staged {
+                Button(lang.t("重新解决冲突…", "Re-resolve Conflict…"), systemImage: "arrow.triangle.merge") {
+                    session.reopen(file.path)
+                }
+                .disabled(session.isSaving)
+            }
+        }
+        .help(Text(verbatim: file.path + (staged ? lang.t(" · 已暂存", " · Staged") : "")
+                   + (dirty ? lang.t(" · 未保存", " · Unsaved") : "")))
         .accessibilityElement(children: .combine)
     }
 }
@@ -241,6 +260,7 @@ struct MergeReviewHeadings: View {
     let operation: GitOperationInProgress?
     let lang: AppLanguage
     var split = MergePaneSplit()
+    var readOnly = false
 
     var body: some View {
         let block = document.draft.activeAnchor?.block
@@ -254,8 +274,8 @@ struct MergeReviewHeadings: View {
                 heading(operation?.oursTitle(in: lang) ?? lang.t("当前 (HEAD)", "Current (HEAD)"),
                         detail: current, color: .blue)
                     .frame(width: widths.left)
-                heading(lang.t("合并结果", "Merge Result"), detail: lang.t("可直接编辑", "Editable"),
-                        color: .primary, editable: true)
+                heading(lang.t("合并结果", "Merge Result"), detail: resultDetail,
+                        color: .primary, editable: !readOnly)
                     .frame(width: widths.center)
                     .overlay(alignment: .leading) { rule }
                 heading(operation?.theirsTitle(in: lang) ?? lang.t("传入分支", "Incoming"),
@@ -267,6 +287,14 @@ struct MergeReviewHeadings: View {
         }
         .frame(height: 48)
         .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var resultDetail: String {
+        if readOnly { return lang.t("只读草稿", "Read-only draft") }
+        guard document.isReopening else { return lang.t("可直接编辑", "Editable") }
+        return document.hasChanges
+            ? lang.t("本次修改未保存", "Unsaved edits")
+            : lang.t("已载入上次结果", "Last result loaded")
     }
 
     private var rule: some View {

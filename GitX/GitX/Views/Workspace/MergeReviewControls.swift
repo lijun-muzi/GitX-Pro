@@ -70,6 +70,8 @@ struct MergeReviewProgress: View {
     let remaining: Int
     let compact: Bool
     let lang: AppLanguage
+    var staged = false
+    var edited = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var completed: Int { total - remaining }
@@ -107,6 +109,12 @@ struct MergeReviewProgress: View {
     }
 
     private var detail: String {
+        if staged && !edited {
+            return lang.t("本文件已暂存，已载入上次合并结果。", "This file is staged. The last merge result is loaded.")
+        }
+        if staged && remaining == 0 {
+            return lang.t("本文件已暂存，本次修改尚未保存。", "This file is staged. The new edits are unsaved.")
+        }
         if remaining == 0 {
             return lang.t("本文件全部 \(total) 处冲突已处理，尚未暂存。", "All \(total) conflicts in this file were reviewed. The file is not staged yet.")
         }

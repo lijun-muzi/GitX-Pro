@@ -5,6 +5,7 @@ struct HistoryView: View {
         GlassPalette(scheme: scheme).accent
     }
     @Bindable var model: RepositoryWorkspaceModel
+    let reopenConflict: (GitFileChange) -> GlassMenuAction?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
     @State private var resetTarget: (hash: String, mode: String, label: String)?
@@ -23,8 +24,9 @@ struct HistoryView: View {
     @State private var detailListWidth: CGFloat?
     @AppStorage private var paneLayout: HistoryPaneLayout
 
-    init(model: RepositoryWorkspaceModel) {
+    init(model: RepositoryWorkspaceModel, reopenConflict: @escaping (GitFileChange) -> GlassMenuAction?) {
         self.model = model
+        self.reopenConflict = reopenConflict
         _paneLayout = HistoryPaneLayout.preference(for: model.repository.id)
     }
 
@@ -1280,7 +1282,12 @@ struct HistoryView: View {
     }
 
     @ViewBuilder
-    private func workingFileMenu(_ file: GitFileChange) -> some View {
+    private func workingFileMenu(_ file: GitFileChange, staged: Bool = true) -> some View {
+        if staged, let reopen = reopenConflict(file) {
+            Button(reopen.title, systemImage: reopen.icon, action: reopen.action)
+                .disabled(reopen.isDisabled)
+            Divider()
+        }
         FileCopyMenu(origin: .init(file: file), model: model, lang: lang, trace: $fileTrace)
         Divider()
         SourceFileMenu(file: file, model: model, lang: lang)
@@ -1754,7 +1761,7 @@ struct HistoryView: View {
             model.selectFile(file, staged: staged)
         }
         .contextMenu {
-            workingFileMenu(file)
+            workingFileMenu(file, staged: staged)
         }
     }
 }

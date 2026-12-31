@@ -187,6 +187,31 @@ final class RepositoryWorkspaceModel {
     var hasConflicts: Bool { !conflictedFiles.isEmpty }
     var hasActiveOperationOrConflicts: Bool { operationInProgress != nil || hasConflicts }
 
+    // Resolve-undo entries are scoped to a particular worktree and MERGE_HEAD.
+    // Never inject them into changes, stagedFiles, or the Continue guard.
+    private struct ResolvedMerge: Equatable {
+        let scope: MergeReviewState.Scope
+        let paths: Set<String>
+        let refreshFailed: Bool
+    }
+    private var resolvedMerge: ResolvedMerge?
+
+    var mergeReviewState: MergeReviewState {
+        let merge = operationInProgress?.kind == .merge && !statusSummary.isMissing &&
+            resolvedMerge?.scope.repositoryID == repository.id &&
+            resolvedMerge?.scope.head == statusSummary.lastCommitHash &&
+            resolvedMerge?.scope.repoPath.utf8.elementsEqual(repository.path.utf8) == true ? resolvedMerge : nil
+        let scope = MergeReviewState.Scope(repositoryID: repository.id, repoPath: repository.path,
+                                           head: statusSummary.lastCommitHash, operation: operationInProgress?.kind,
+                                           mergeHead: merge?.scope.mergeHead)
+        return MergeReviewState(scope: scope, conflicts: statusSummary.isMissing ? [] : conflictedFiles,
+                                resolvedPaths: merge?.paths ?? [], refreshFailed: merge?.refreshFailed == true)
+    }
+
+    var hasReviewableConflicts: Bool {
+        hasConflicts || !mergeReviewState.resolvedPaths.isEmpty || mergeReviewState.refreshFailed
+    }
+
     // Commit Composer
     var commitSummary: String = ""
     var commitBody: String = ""
@@ -681,13 +706,30 @@ final class RepositoryWorkspaceModel {
         if !Task.isCancelled { lastAutoSyncAt = Date() }
     }
 
-    func refreshStatusAndChanges() async {
+    nonisolated private static func reviewOperation(
+        at path: String, discover: @Sendable (String) async throws -> [String]
+    ) async -> (GitOperationInProgress?, MergeReviewFile?, Set<String>?) {
+        let operation = GitService.operationInProgress(at: path)
+        guard operation?.kind == .merge, let dir = GitService.resolveGitDirectory(at: path),
+              let marker = try? MergeReviewFile(repo: dir, path: "MERGE_HEAD") else { return (operation, nil, nil) }
+        let paths = try? await discover(path)
+        guard (try? MergeReviewFile(repo: dir, path: "MERGE_HEAD")) == marker else {
+            return (GitService.operationInProgress(at: path), nil, nil)
+        }
+        return (operation, marker, paths.map { Set($0) })
+    }
+
+    func refreshStatusAndChanges(
+        discoverResolved: @escaping @Sendable (String) async throws -> [String] = {
+            try await MergeReviewSnapshot.resolvedPaths(repoPath: $0)
+        }
+    ) async {
         let readAt = ContinuousClock.now
         let path = repository.path
-        async let operation = GitService.operationInProgress(at: path)
+        async let operation = Self.reviewOperation(at: path, discover: discoverResolved)
         let snapshot = await GitService.workspaceSnapshot(at: path)
-        let currentOperation = await operation
-        guard !Task.isCancelled, path == repository.path, lastStatusRead.map({ $0 < readAt }) ?? true else { return }
+        let (currentOperation, marker, paths) = await operation
+        guard !Task.isCancelled, path.utf8.elementsEqual(repository.path.utf8), lastStatusRead.map({ $0 < readAt }) ?? true else { return }
 
         // Compute the entire unfiltered tree off the main actor. A search or a
         // selection made while this runs is applied to the finished snapshot.
@@ -700,7 +742,7 @@ final class RepositoryWorkspaceModel {
                     let next = ChangeListReconciler.reconcile(state: state, currentChanges: files)
                     return (next, WorkspaceFileLists(changes: files, state: next, collapsed: collapsed))
                 }.value
-                guard !Task.isCancelled, path == repository.path, lastStatusRead.map({ $0 < readAt }) ?? true else { return }
+                guard !Task.isCancelled, path.utf8.elementsEqual(repository.path.utf8), lastStatusRead.map({ $0 < readAt }) ?? true else { return }
                 // A folder toggle or changelist edit must never be rolled back by an older read.
                 guard state == changeListState, collapsed == treeConfiguration else { continue }
                 applyChanges(files, state: next, lists: lists)
@@ -709,6 +751,17 @@ final class RepositoryWorkspaceModel {
         }
 
         lastStatusRead = readAt
+        let merge = marker.flatMap { marker -> ResolvedMerge? in
+            guard !snapshot.summary.isMissing else { return nil }
+            let scope = MergeReviewState.Scope(repositoryID: repository.id, repoPath: path,
+                                                head: snapshot.summary.lastCommitHash, operation: .merge, mergeHead: marker)
+            // A busy index or failed Git read does not revoke unrelated drafts.
+            // Only reuse candidates from this exact merge, never after abort/restart.
+            let previous = resolvedMerge?.scope == scope ? resolvedMerge?.paths : nil
+            let candidates = (paths ?? previous ?? []).subtracting(conflictedFiles.map(\.path))
+            return ResolvedMerge(scope: scope, paths: candidates, refreshFailed: paths == nil)
+        }
+        if resolvedMerge != merge { resolvedMerge = merge }
         if statusSummary != snapshot.summary { statusSummary = snapshot.summary }
         appStore?.applyStatus(snapshot.summary, for: repository, readAt: readAt)
         guard !snapshot.summary.isMissing else {
@@ -943,8 +996,14 @@ final class RepositoryWorkspaceModel {
     /// choices, so don't change the workspace selection to advance the sheet.
     func saveMergeReview(_ snapshot: MergeReviewSnapshot, result: String, repoPath: String) async throws -> [GitFileChange] {
         let path = snapshot.parsed.path
-        guard !isBusy, repository.path.utf8.elementsEqual(repoPath.utf8),
-              conflictedFiles.contains(where: { $0.path.utf8.elementsEqual(path.utf8) }) else {
+        guard !isBusy, !statusSummary.isMissing, repository.path.utf8.elementsEqual(repoPath.utf8) else {
+            throw MergeReviewIssue.fileChanged
+        }
+        if let staged = snapshot.stagedResult {
+            guard mergeReviewState.canReopen(path), !result.utf8.elementsEqual(staged.utf8) else {
+                throw MergeReviewIssue.fileChanged
+            }
+        } else if !conflictedFiles.contains(where: { $0.path.utf8.elementsEqual(path.utf8) }) {
             throw MergeReviewIssue.fileChanged
         }
         isBusy = true
@@ -963,14 +1022,16 @@ final class RepositoryWorkspaceModel {
             }
             throw error
         }
-        if activeConflictFile?.path == path {
+        guard repository.path.utf8.elementsEqual(repoPath.utf8) else { return [] }
+        if snapshot.stagedResult == nil, activeConflictFile?.path == path {
             conflictLoadTask?.cancel()
             activeConflictFile = nil
             isLoadingConflict = false
         }
         await refreshStatusAndChanges()
+        guard repository.path.utf8.elementsEqual(repoPath.utf8) else { return [] }
         lastAutoSyncAt = Date()
-        if !hasConflicts {
+        if snapshot.stagedResult == nil, !hasConflicts {
             prefillOperationCommitMessageIfEmpty()
             appStore?.showToast(L10n.t("全部冲突已解决并暂存，请检查后继续。", "All conflicts are staged. Review before continuing."))
         }

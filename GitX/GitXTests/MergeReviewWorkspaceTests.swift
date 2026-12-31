@@ -141,6 +141,160 @@ struct MergeReviewWorkspaceTests {
         }
     }
 
+    private func load(_ session: MergeReviewSession, inline: ParsedConflictFile? = nil) async throws -> MergeReviewDocument {
+        let request = try #require(session.request)
+        await session.load(request, inline: inline)
+        try #require(session.loadError == nil, "\(session.loadError ?? "")")
+        return try #require(session.current)
+    }
+
+    @Test func reopenTargetsOnlyTheSelectedPathAndKeepsOtherDrafts() async throws {
+        let second = "冬天/look [1] 🌱.txt"
+        let third = "果园/树.txt"
+        try await withConflict(also: [second, third]) { demo, model in
+            let inline = try #require(model.activeConflictFile)
+            let review = MergeReviewSession(model: model)
+            let first = try await load(review, inline: inline)
+            try #require(await review.save(first, in: model))
+            #expect(review.unresolvedCount == 2 && review.files.count == 3)
+            #expect(model.hasConflicts && model.mergeReviewState.canReopen(demo.path))
+            review.select(second)
+            let other = try await load(review)
+            other.draft.choose(.theirs, for: try #require(other.draft.activeBlockID))
+            try #require(await review.save(other, in: model))
+            #expect(review.selectedPath == third && review.unresolvedCount == 1)
+            #expect(model.conflictedFiles.map(\.path) == [third])
+
+            let ordinary = demo.root.appendingPathComponent("ordinary.txt")
+            try Data("staged only\n".utf8).write(to: ordinary)
+            try await demo.git("add", "--", ordinary.lastPathComponent)
+            try Data("extra work\n".utf8).write(to: ordinary)
+            model.fileFilterText = "unrelated filter"
+            await model.refreshStatusAndChanges()
+            #expect(!model.mergeReviewState.canReopen(ordinary.lastPathComponent))
+            let reopened = MergeReviewSession(model: model, reopening: demo.path)
+            #expect(reopened.files.count == 3 && reopened.selectedPath == demo.path)
+            let index = demo.root.appendingPathComponent(".git/index")
+            let before = try Data(contentsOf: index)
+            let disk = try Data(contentsOf: demo.file)
+            let remaining = try await demo.git("ls-files", "-u")
+            let chosen = try await load(reopened, inline: inline)
+            #expect(chosen.isReopening && !chosen.readyToSave && !reopened.hasDrafts)
+            #expect(chosen.draft.text == "orchard\nviolet\n")
+            #expect(await reopened.save(chosen, in: model) == false)
+            reopened.select(second)
+            let otherStaged = try await load(reopened)
+            #expect(otherStaged.draft.text == "orchard\ngold\n")
+            otherStaged.draft.edit(NSRange(location: 0, length: 0), replacingWith: "draft\n")
+            let position = otherStaged.draft.navigationRevision
+            reopened.reopen(second)
+            #expect(reopened.current === otherStaged && otherStaged.draft.navigationRevision == position + 1)
+            #expect(otherStaged.draft.text == "draft\norchard\ngold\n" && otherStaged.hasChanges)
+            reopened.select(third)
+            let unfinished = try await load(reopened)
+            unfinished.draft.choose(.both, for: try #require(unfinished.draft.activeBlockID))
+            reopened.reopen(demo.path)
+            let current = try await load(reopened)
+            #expect(try Data(contentsOf: index) == before)
+            #expect(try Data(contentsOf: demo.file) == disk)
+            current.draft.edit(NSRange(location: 0, length: 0), replacingWith: "蓝色\n")
+            try #require(await reopened.save(current, in: model))
+            #expect(model.fileFilterText == "unrelated filter")
+            #expect(try await demo.git("show", ":\(demo.path)") == "蓝色\norchard\nviolet\n")
+            #expect(try await demo.git("show", ":\(second)") == "orchard\ngold\n")
+            #expect(try await demo.git("show", ":\(ordinary.lastPathComponent)") == "staged only\n")
+            #expect(try Data(contentsOf: ordinary) == Data("extra work\n".utf8))
+            #expect(try await demo.git("ls-files", "-u") == remaining)
+            #expect(reopened.documents[third] === unfinished && reopened.documents[second] === otherStaged)
+            #expect(reopened.hasDrafts && reopened.unresolvedCount == 1 && reopened.files.count == 3)
+            let again = try await load(reopened)
+            #expect(again.draft.text == "蓝色\norchard\nviolet\n" && !again.readyToSave)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func noDiffResolutionSurvivesWorkspaceRecreationUntilAbortOrCommit(commit: Bool) async throws {
+        try await withConflict { demo, model in
+            model.resolveAllConflictBlocks(with: .ours)
+            let review = MergeReviewSession(model: model)
+            let first = try await load(review, inline: model.activeConflictFile)
+            try #require(await review.save(first, in: model))
+            #expect(!model.hasConflicts && model.changes.isEmpty && model.hasReviewableConflicts)
+            #expect(review.unresolvedCount == 0 && review.files.map(\.path) == [demo.path])
+            let store = AppStore(persistence: RepoStorePersistence(baseDirectory: demo.root.deletingLastPathComponent().appendingPathComponent("Reopened")))
+            store.settings.autoRefreshEnabled = false
+            let fresh = RepositoryWorkspaceModel(repository: model.repository, appStore: store)
+            defer { fresh.stopWatching(); withExtendedLifetime(store) {} }
+            await fresh.refreshStatusAndChanges()
+            try #require(fresh.mergeReviewState.canReopen(demo.path))
+            let reopened = MergeReviewSession(model: fresh)
+            let document = try await load(reopened)
+            #expect(document.draft.text == "orchard\ngreen\n")
+            document.draft.choose(.theirs, for: try #require(document.draft.activeBlockID), replacingEdits: true)
+            try #require(await reopened.save(document, in: fresh))
+            #expect(fresh.operationInProgress?.kind == .merge && !fresh.hasConflicts)
+            let next = try await load(reopened)
+            #expect(next.draft.text == "orchard\ngold\n")
+            next.draft.edit(NSRange(location: 0, length: 0), replacingWith: "draft\n")
+            if commit {
+                try await demo.git("commit", "-m", "finish orchard")
+            } else {
+                try await demo.git("merge", "--abort")
+            }
+            await fresh.refreshStatusAndChanges()
+            reopened.sync(with: fresh.mergeReviewState)
+            #expect(fresh.operationInProgress == nil && !fresh.hasReviewableConflicts)
+            #expect(reopened.detachedPaths == [demo.path] && reopened.current === next)
+            #expect(await reopened.save(next, in: fresh) == false)
+            #expect(try await demo.git("show", ":\(demo.path)") == (commit ? "orchard\ngold\n" : "orchard\ngreen\n"))
+        }
+    }
+
+    @Test func transientDiscoveryFailureRetainsStagedDraftOnlyInTheSameMerge() async throws {
+        try await withConflict { demo, model in
+            await model.saveAndStageResolvedConflict()
+            let review = MergeReviewSession(model: model)
+            let opened = try await load(review)
+            opened.draft.edit(NSRange(location: 0, length: 0), replacingWith: "pink\n")
+            await model.refreshStatusAndChanges { _ in throw MergeReviewError.locked }
+            review.sync(with: model.mergeReviewState)
+            #expect(model.mergeReviewState.refreshFailed && model.mergeReviewState.canReopen(demo.path))
+            #expect(review.current === opened && review.hasDrafts && review.detachedPaths.isEmpty)
+            await model.refreshStatusAndChanges()
+            review.sync(with: model.mergeReviewState)
+            #expect(!model.mergeReviewState.refreshFailed && review.canWrite(in: model.mergeReviewState))
+            try #require(await review.save(opened, in: model))
+            #expect(try await demo.git("show", ":\(demo.path)") == "pink\norchard\nviolet\n")
+            try await demo.git("merge", "--abort")
+            await model.refreshStatusAndChanges { _ in throw MergeReviewError.locked }
+            #expect(!model.mergeReviewState.canReopen(demo.path) && !model.mergeReviewState.refreshFailed)
+            #expect(!review.matches(model.mergeReviewState))
+            review.sync(with: model.mergeReviewState)
+            #expect(review.invalidated && review.files.isEmpty && review.current == nil)
+        }
+    }
+
+    @Test func outsideEditsBlockReopenedSaveAndAllowExplicitReload() async throws {
+        try await withConflict { demo, model in
+            await model.saveAndStageResolvedConflict()
+            let review = MergeReviewSession(model: model)
+            let opened = try await load(review)
+            opened.draft.edit(NSRange(location: 0, length: 0), replacingWith: "draft\n")
+            let external = Data("orchard\nchanged outside\n".utf8)
+            try external.write(to: demo.file)
+            try await demo.git("add", "--", demo.path)
+            let index = demo.root.appendingPathComponent(".git/index")
+            let expected = try Data(contentsOf: index)
+            #expect(await review.save(opened, in: model) == false)
+            #expect(review.hasDrafts && opened.saveError != nil && review.current === opened)
+            #expect(try Data(contentsOf: index) == expected)
+            #expect(try Data(contentsOf: demo.file) == external)
+            review.reload()
+            let reloaded = try await load(review)
+            #expect(Data(reloaded.draft.text.utf8) == external && !review.hasDrafts)
+        }
+    }
+
     private struct Demo {
         let root: URL
         let runner: GitRunner
@@ -164,7 +318,8 @@ struct MergeReviewWorkspaceTests {
         try #require(!model.isLoadingConflict)
     }
 
-    private func withConflict(_ body: (Demo, RepositoryWorkspaceModel) async throws -> Void) async throws {
+    private func withConflict(also otherPaths: [String] = [],
+                              _ body: (Demo, RepositoryWorkspaceModel) async throws -> Void) async throws {
         let fm = FileManager.default
         let home = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("ReviewDemo-\(UUID())")
         try fm.createDirectory(at: home, withIntermediateDirectories: false)
@@ -184,11 +339,16 @@ struct MergeReviewWorkspaceTests {
         let top = try await demo.git("rev-parse", "--show-toplevel").trimmingCharacters(in: .newlines)
         try #require(URL(fileURLWithPath: top).resolvingSymlinksInPath().path == root.path)
         try #require(try await demo.git("remote").isEmpty)
+        let paths = [demo.path] + otherPaths
         for color in ["blue", "gold", "green"] {
             if color == "gold" { try await demo.git("switch", "-c", "autumn") }
             if color == "green" { try await demo.git("switch", "main") }
-            try Data("orchard\n\(color)\n".utf8).write(to: demo.file)
-            try await demo.git("add", "--", demo.path)
+            for path in paths {
+                let file = root.appendingPathComponent(path)
+                try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("orchard\n\(color)\n".utf8).write(to: file)
+                try await demo.git("add", "--", path)
+            }
             try await demo.git("commit", "-m", color)
         }
         let merge = try await runner.run(args: ["merge", "--no-edit", "autumn"], in: root.path, allowFailure: true)
@@ -198,7 +358,10 @@ struct MergeReviewWorkspaceTests {
         let model = RepositoryWorkspaceModel(repository: SavedRepository(name: "Orchard", path: root.path), appStore: store)
         defer { model.stopWatching(); withExtendedLifetime(store) {} }
         await model.refreshStatusAndChanges()
-        try #require(model.conflictedFiles.map(\.path) == [demo.path])
+        try #require(Set(model.conflictedFiles.map(\.path)) == Set(paths))
+        if model.selectedFile?.path != demo.path {
+            model.selectFile(try #require(model.conflictedFiles.first { $0.path == demo.path }), staged: false)
+        }
         try await waitForInlineLoad(model)
         try #require(model.activeConflictFile?.totalConflictCount == 1)
         model.resolveAllConflictBlocks(with: .custom("violet"))

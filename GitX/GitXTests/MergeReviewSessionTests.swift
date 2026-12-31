@@ -194,6 +194,59 @@ struct MergeReviewSessionTests {
         #expect(review.current == nil && review.loadError != nil && !review.hasDrafts)
     }
 
+    @Test func switchingWorktreesInvalidatesRequestsAndPreservesOnlyUnsavedText() async throws {
+        let scope = MergeReviewState.Scope(repositoryID: UUID(), repoPath: "DemoA", head: "green",
+                                           operation: .merge, mergeHead: nil)
+        let other = MergeReviewState.Scope(repositoryID: scope.repositoryID, repoPath: "DemoB", head: "green",
+                                           operation: .merge, mergeHead: nil)
+        let current = MergeReviewState(scope: scope, conflicts: [file(first)], resolvedPaths: [second])
+        let next = MergeReviewState(scope: other, conflicts: [file(first)], resolvedPaths: [second])
+        let review = MergeReviewSession(repoPath: scope.repoPath, files: current.files, selected: first, scope: scope)
+        let unfinished = try await open(review)
+        unfinished.draft.choose(.theirs, for: try #require(unfinished.draft.activeBlockID))
+        review.select(second)
+        let target = try #require(review.request)
+        #expect(!target.file.isConflicted && review.canWrite(in: current))
+        await review.load(target, inline: nil) { _, path in
+            review.sync(with: next)
+            return snapshot(path)
+        }
+        #expect(review.invalidated && !review.matches(next) && !review.canWrite(in: next))
+        #expect(review.current === unfinished && review.loadError == nil)
+        #expect(review.detachedPaths == [first] && review.unresolvedCount == 0)
+        #expect(review.documents[second] == nil && review.hasDrafts)
+        review.sync(with: current)
+        #expect(!review.matches(current) && !review.canWrite(in: current) && review.current === unfinished)
+    }
+
+    @Test func externalResolutionCannotRebindAnOpenConflictOrItsInlineDraft() async throws {
+        let scope = MergeReviewState.Scope(repositoryID: UUID(), repoPath: "Demo", head: "green",
+                                           operation: .merge, mergeHead: nil)
+        let state = MergeReviewState(scope: scope, conflicts: [], resolvedPaths: [first, second])
+        let review = MergeReviewSession(repoPath: scope.repoPath, files: [file(first), file(second)],
+                                        selected: first, scope: scope)
+        let dirty = try await open(review)
+        dirty.draft.choose(.ours, for: try #require(dirty.draft.activeBlockID))
+        review.select(second)
+        _ = try await open(review)
+        let previous = review.request?.id
+        review.sync(with: state)
+        #expect(review.request?.id != previous && review.current == nil)
+        #expect(review.unresolvedCount == 0 && review.files.count == 2)
+        let next = try #require(review.request)
+        await review.load(next, inline: nil) { _, path in snapshot(path) }
+        #expect(review.loadError != nil && review.current == nil)
+        review.reopen(second)
+        #expect(review.request?.id != next.id && review.selectedPath == second && review.loadError == nil)
+        review.select(first)
+        #expect(review.current === dirty && review.detachedPaths == [first] && !review.canWrite(in: state))
+        #expect(review.files.filter { $0.path == first }.count == 1)
+        #expect(review.canReload(in: state))
+        review.reload(from: state)
+        #expect(review.current == nil && review.request?.file.isConflicted == false)
+        #expect(!review.hasDrafts && review.detachedPaths.isEmpty && review.selectedPath == first)
+    }
+
     @Test func bothInlineEditorsProtectUnappliedInput() {
         var tabs = InlineConflictEdits.defaultValue
         InlineConflictEdits.reduce(value: &tabs) { [.changes] }

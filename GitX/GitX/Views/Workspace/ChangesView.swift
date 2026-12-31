@@ -5,6 +5,7 @@ struct ChangesView: View {
         GlassPalette(scheme: scheme).accent
     }
     @Bindable var model: RepositoryWorkspaceModel
+    let reopenConflict: (GitFileChange) -> GlassMenuAction?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
     @State private var confirmDialog: GlassConfirmDialogData?
@@ -755,7 +756,8 @@ struct ChangesView: View {
             },
             onMoveToUnversioned: file.isUntracked ? {
                 model.moveFilesToUnversioned([file.path])
-            } : nil
+            } : nil,
+            reopenConflict: reopenConflict(file)
         )
         .actionPointer(.grabIdle)
         .draggable(file.path)
@@ -1325,6 +1327,7 @@ struct ChangesView: View {
             onSelect: {
                 model.selectFile(file, staged: staged)
             },
+            reopenConflict: staged ? reopenConflict(file) : nil,
             copyMenu: FileCopyMenu(origin: .init(file: file), model: model, lang: lang, trace: $fileTrace),
             sourceMenu: SourceFileMenu(file: file, model: model, lang: lang)
         )
@@ -1517,6 +1520,7 @@ private struct ChangeFileRowView: View {
     let onToggleStage: () -> Void
     let onDiscard: () -> Void
     let onSelect: () -> Void
+    let reopenConflict: GlassMenuAction?
     let copyMenu: FileCopyMenu
     let sourceMenu: SourceFileMenu
 
@@ -1595,6 +1599,7 @@ private struct ChangeFileRowView: View {
                     action: onToggleStage
                 ))
             ]
+            if let reopenConflict { entries.insert(.action(reopenConflict), at: 0) }
             if !staged {
                 entries.append(.action(GlassMenuAction(
                     title: file.isUntracked ? lang.t("移到废纸篓...", "Move to Trash...") : lang.t("丢弃改动...", "Discard Changes..."),
@@ -1646,6 +1651,7 @@ private struct ChangeListFileRowView: View {
     let onMoveToNewList: () -> Void
     var onMoveToUnversioned: (() -> Void)? = nil
     var onStageIntoChanges: (() -> Void)? = nil
+    var reopenConflict: GlassMenuAction?
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appLanguage) private var lang
@@ -1726,6 +1732,7 @@ private struct ChangeListFileRowView: View {
 
     private var fileContextMenuContent: GlassContextMenuContent {
         var entries: [GlassMenuEntry] = []
+        if let reopenConflict { entries.append(.action(reopenConflict)) }
 
         if !isProtected {
             entries.append(.action(GlassMenuAction(

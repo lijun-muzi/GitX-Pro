@@ -8,6 +8,7 @@ struct MergeReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmation: Action?
     @State private var wrapsLines = false
+    @State private var retrying = false
     @State private var input = MergeReviewInput()
     @State private var staged: (path: String, nextRequest: UUID)?
 
@@ -19,8 +20,12 @@ struct MergeReviewSheet: View {
 
     private var canWrite: Bool {
         !model.isBusy && !session.isSaving && !model.statusSummary.isMissing &&
-        model.repository.path == session.repoPath &&
-        model.conflictedFiles.contains { $0.path == session.selectedPath }
+        session.canWrite(in: model.mergeReviewState)
+    }
+
+    private var invalidatedNotice: String {
+        lang.t("合并状态已变化，未保存的草稿仅供复制。",
+               "The merge state has changed. Unsaved drafts are available only for copying.")
     }
 
     var body: some View {
@@ -29,8 +34,29 @@ struct MergeReviewSheet: View {
             GlassSheetContainer {
                 header(width: bounds.size.width)
             } content: {
-                MergeReviewColumns(session: session, lang: lang) { split in
-                    detail(split: split)
+                VStack(spacing: 0) {
+                    if model.mergeReviewState.refreshFailed && session.matches(model.mergeReviewState) {
+                        HStack {
+                            Label(lang.t("已暂存的冲突列表刷新失败。", "Couldn’t refresh the list of staged conflicts."),
+                                  systemImage: "exclamationmark.triangle")
+                            Spacer()
+                            Button(lang.t("重试", "Retry")) {
+                                guard !retrying, !session.isSaving else { return }
+                                retrying = true
+                                Task {
+                                    await model.refreshStatusAndChanges()
+                                    retrying = false
+                                }
+                            }
+                            .buttonStyle(GlassSecondaryButtonStyle(size: .compact))
+                            .disabled(retrying || model.isBusy)
+                        }
+                        .font(.callout)
+                        .padding(8)
+                    }
+                    MergeReviewColumns(session: session, lang: lang) { split in
+                        detail(split: split)
+                    }
                 }
                 .workspacePanel()
                 .disabled(session.isSaving)
@@ -41,11 +67,11 @@ struct MergeReviewSheet: View {
         .mergeReviewWindow(initial: size, input: input)
         .interactiveDismissDisabled(session.isSaving || session.hasDrafts)
         .task(id: request?.id) {
-            guard let request else { return }
+            guard let request, session.matches(model.mergeReviewState) else { return }
             await session.load(request, inline: model.activeConflictFile)
         }
-        .onChange(of: model.conflictedFiles) { _, conflicts in
-            if model.repository.path == session.repoPath { session.sync(conflicts) }
+        .onChange(of: model.mergeReviewState, initial: true) { _, state in
+            session.sync(with: state)
         }
         .alert(discardTitle, isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
@@ -89,7 +115,7 @@ struct MergeReviewSheet: View {
 
             MergeReviewWrapButton(wrapsLines: $wrapsLines, compact: compact, lang: lang)
                 .disabled(session.isSaving || session.current == nil)
-            if let document = session.current {
+            if let document = session.current, !session.detachedPaths.contains(document.snapshot.parsed.path) {
                 navigation(document, compact: width < 680)
                     .fixedSize()
                     .disabled(session.isSaving)
@@ -100,7 +126,8 @@ struct MergeReviewSheet: View {
     private func navigation(_ document: MergeReviewDocument, compact: Bool) -> some View {
         let draft = document.draft
         return HStack(spacing: 8) {
-            MergeReviewProgress(total: draft.anchors.count, remaining: draft.remainingCount, compact: compact, lang: lang)
+            MergeReviewProgress(total: draft.anchors.count, remaining: draft.remainingCount, compact: compact, lang: lang,
+                                staged: document.isReopening, edited: document.hasChanges)
                 .id(draft.documentID)
                 .padding(.trailing, 4)
             ForEach([-1, 1], id: \.self) { step in
@@ -121,28 +148,40 @@ struct MergeReviewSheet: View {
     @ViewBuilder
     private func detail(split: MergePaneSplit) -> some View {
         if let document = session.current {
+            let invalidated = !session.matches(model.mergeReviewState)
+            let readOnly = invalidated || session.detachedPaths.contains(document.snapshot.parsed.path)
             VStack(spacing: 0) {
-                MergeReviewHeadings(document: document, status: model.statusSummary,
-                                    operation: model.operationInProgress, lang: lang, split: split)
+                MergeReviewHeadings(document: document, status: invalidated ? .init() : model.statusSummary,
+                                    operation: invalidated ? nil : model.operationInProgress, lang: lang, split: split, readOnly: readOnly)
                 GlassHairlineDivider()
-                if let error = document.saveError {
-                    saveWarning(error, canReload: canWrite)
+                if invalidated {
+                    saveWarning(invalidatedNotice, canReload: false)
+                } else if let error = document.saveError {
+                    saveWarning(error, canReload: session.canReload(in: model.mergeReviewState))
                 } else if !canWrite && !session.isSaving && !model.isBusy {
                     saveWarning(lang.t("此文件的冲突已变化，请先复制需要保留的草稿。", "This conflict changed. Copy any draft text you want to keep."),
-                                canReload: false)
+                                canReload: session.canReload(in: model.mergeReviewState))
+                } else if document.isReopening && document.draft.activeAnchor?.crossedBoundary == true {
+                    saveWarning(lang.t("无法唯一定位此段，请直接编辑合并结果。",
+                                       "This block cannot be located uniquely. Edit the merge result directly."), canReload: false)
                 }
                 MergeThreePaneEditor(snapshot: document.snapshot, draft: Binding(
                     get: { document.draft },
                     set: { if !session.isSaving, session.current === document { document.draft = $0 } }
                 ), lang: lang, split: split, wrapsLines: wrapsLines)
+                .disabled(readOnly || session.isSaving)
                 .onChange(of: document.draft.revision) { if staged != nil { staged = nil } }
                 .id(document.draft.documentID)
             }
+        } else if !session.matches(model.mergeReviewState) {
+            Label(invalidatedNotice, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.secondary)
+                .padding()
         } else if let error = session.loadError, let file = session.request?.file {
             VStack(spacing: 14) {
                 Image(systemName: "doc.badge.ellipsis").font(.largeTitle).foregroundStyle(.secondary)
                 Text(error).multilineTextAlignment(.center).frame(maxWidth: 420).textSelection(.enabled)
-                if session.inlineTarget(keeping: model.activeConflictFile) != file.path {
+                if file.isConflicted, session.inlineTarget(keeping: model.activeConflictFile) != file.path {
                     Text(lang.t("就地编辑器还有另一份文件的未保存选择，请先返回处理。",
                                 "Return to the inline editor to finish your unsaved choices in the other file first."))
                         .font(.callout)
@@ -151,16 +190,18 @@ struct MergeReviewSheet: View {
                         .frame(maxWidth: 420)
                 }
                 HStack(spacing: 10) {
-                    Button(lang.t("重试", "Retry")) { session.reload() }
+                    Button(lang.t("重试", "Retry")) { session.reload(from: model.mergeReviewState) }
                         .buttonStyle(GlassSecondaryButtonStyle())
-                    Button(lang.t("返回就地编辑器", "Open Inline Editor")) { request(.inline) }
-                        .buttonStyle(GlassSecondaryButtonStyle(tint: .accentColor))
+                    if file.isConflicted {
+                        Button(lang.t("返回就地编辑器", "Open Inline Editor")) { request(.inline) }
+                            .buttonStyle(GlassSecondaryButtonStyle(tint: .accentColor))
+                    }
                 }
             }
             .padding()
         } else if session.request != nil {
             ProgressView(lang.t("正在读取冲突…", "Loading conflict…"))
-        } else {
+        } else if !model.mergeReviewState.refreshFailed {
             Label(lang.t("没有待处理的冲突文件", "No conflicted files left"), systemImage: "checkmark.circle")
                 .foregroundStyle(.secondary)
         }
@@ -186,9 +227,9 @@ struct MergeReviewSheet: View {
             if session.isSaving {
                 ProgressView().controlSize(.small)
                 Text(lang.t("正在保存…", "Saving…"))
-            } else if let staged, staged.nextRequest == session.request?.id {
+            } else if let staged, staged.nextRequest == session.request?.id, canWrite {
                 let name = (staged.path as NSString).lastPathComponent
-                let count = session.files.count - session.detachedPaths.count
+                let count = session.unresolvedCount
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     Text(lang.t("已暂存 \(name)", "Staged \(name)"))
@@ -201,8 +242,10 @@ struct MergeReviewSheet: View {
                         .fixedSize()
                 }
                 .font(.callout)
-            } else if session.current != nil {
-                Text(lang.t("只暂存当前文件，不会自动提交。", "Only this file will be staged. No commit will be made."))
+            } else if let document = session.current, canWrite {
+                Text(document.isReopening && !document.hasChanges
+                     ? lang.t("已载入上次暂存的结果，修改后可再次保存。", "Previous staged result loaded. Edit it to save again.")
+                     : lang.t("只暂存当前文件，不会自动提交。", "Only this file will be staged. No commit will be made."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -213,25 +256,22 @@ struct MergeReviewSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .disabled(session.isSaving)
             Button(lang.t("保存并暂存当前文件", "Save & Stage File")) {
-                guard let document = session.current, canWrite else { return }
+                guard let document = session.current, canWrite, document.readyToSave else { return }
                 // The editor owns the live input hint. Cancelling composition need not change the draft.
                 guard !input.hasMarkedText else { return }
                 staged = nil
                 Task {
-                    await session.save(document) { snapshot, result in
-                        try await model.saveMergeReview(snapshot, result: result, repoPath: session.repoPath)
-                    }
-                    if session.files.isEmpty {
+                    guard await session.save(document, in: model) else { return }
+                    if session.files.isEmpty && !model.mergeReviewState.refreshFailed && session.matches(model.mergeReviewState) {
                         dismiss()
-                    } else if document.saveError == nil, let next = session.request,
-                              session.documents[document.snapshot.parsed.path] == nil {
+                    } else if let next = session.request {
                         staged = (document.snapshot.parsed.path, next.id)
                     }
                 }
             }
             .mergeReviewButton(prominent: true)
             .keyboardShortcut("s", modifiers: .command)
-            .disabled(!canWrite || session.current?.draft.remainingCount != 0)
+            .disabled(!canWrite || session.current?.readyToSave != true)
             .help(lang.t("处理完当前文件的所有冲突后保存并暂存，不会提交。", "Review all conflicts in this file to save and stage it without committing."))
         }
     }
@@ -240,7 +280,7 @@ struct MergeReviewSheet: View {
         guard !session.isSaving else { return }
         let needsConfirmation: Bool
         if case .reload = action {
-            needsConfirmation = session.current?.draft.isDirty == true
+            needsConfirmation = session.current?.hasChanges == true
         } else {
             needsConfirmation = session.hasDrafts
         }
@@ -253,11 +293,11 @@ struct MergeReviewSheet: View {
         case .close:
             dismiss()
         case .reload:
-            session.reload()
+            session.reload(from: model.mergeReviewState)
         case .inline:
             // Returning to an existing inline edit must not reload it, or
             // replace unsaved choices for another file just to show a fallback.
-            if model.repository.path == session.repoPath {
+            if session.matches(model.mergeReviewState) {
                 if let target = session.inlineTarget(keeping: model.activeConflictFile),
                    model.selectedFile?.path != target,
                    let live = model.conflictedFiles.first(where: { $0.path == target }) {

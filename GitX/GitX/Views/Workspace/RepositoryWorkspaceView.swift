@@ -273,11 +273,11 @@ struct RepositoryWorkspaceView: View, Equatable {
                     }
                     ZStack {
                         if mounted.contains(.changes) {
-                            ChangesView(model: model)
+                            ChangesView(model: model, reopenConflict: reopenAction)
                                 .workspacePane(visible: selected == .changes)
                         }
                         if mounted.contains(.history) {
-                            HistoryView(model: model)
+                            HistoryView(model: model, reopenConflict: reopenAction)
                                 .workspacePane(visible: selected == .history)
                         }
                     }
@@ -679,7 +679,7 @@ struct RepositoryWorkspaceView: View, Equatable {
         let op = model.operationInProgress
         let hasConflicts = model.hasConflicts
         let tint: Color = hasConflicts ? Color(hex: 0xEF4444) : Color(hex: 0x10B981)
-        let stacked = hasConflicts && width < (lang.isEnglish ? 910 : 760)
+        let stacked = model.hasReviewableConflicts && width < (lang.isEnglish ? 910 : 760)
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                              : AnyLayout(HStackLayout(spacing: 10))
 
@@ -738,7 +738,9 @@ struct RepositoryWorkspaceView: View, Equatable {
                 Text(
                     hasConflicts
                         ? lang.t("可就地解决冲突，或打开冲突详情逐处合并。", "Resolve conflicts inline or open Conflict Details for a three-way merge.")
-                        : lang.t("所有冲突文件已解决并暂存，可点击右侧按钮完成操作。", "All conflicts are staged. Click the button on the right to finish.")
+                        : op?.kind == .merge && model.hasReviewableConflicts
+                            ? lang.t("合并尚未完成，可在「冲突详情」中重新编辑。", "Merge in progress. Revisit staged results in Conflict Details.")
+                            : lang.t("所有冲突文件已解决并暂存，可点击右侧按钮完成操作。", "All conflicts are staged. Click the button on the right to finish.")
                 )
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
@@ -749,28 +751,46 @@ struct RepositoryWorkspaceView: View, Equatable {
         }
     }
 
+    private func reopenAction(for file: GitFileChange) -> GlassMenuAction? {
+        guard file.isStaged, !file.isConflicted else { return nil }
+        let state = model.mergeReviewState
+        guard state.canReopen(file.path) else { return nil }
+        let scope = state.scope
+        return GlassMenuAction(title: lang.t("重新解决冲突…", "Re-resolve Conflict…"),
+                               icon: "arrow.triangle.merge", tint: .accentColor, isDisabled: model.isBusy) {
+            guard scope == model.mergeReviewState.scope else { return }
+            openReview(reopening: file.path)
+        }
+    }
+
+    private func openReview(reopening path: String? = nil) {
+        guard active, mergeReview == nil, !model.isBusy, !model.statusSummary.isMissing else { return }
+        if let path, !model.mergeReviewState.canReopen(path) {
+            store.showToast(MergeReviewIssue.fileChanged.localizedDescription, isError: true)
+            return
+        }
+        if let editingTab = inlineEdits.first {
+            if !inlineEdits.contains(model.selectedTab) { model.selectedTab = editingTab }
+            store.showToast(lang.t("请先在微调中点击「应用修改」或「取消」，再打开冲突详情。",
+                                   "Choose Apply Edit or Cancel in the inline editor before opening Conflict Details."))
+            return
+        }
+        mergeReview = MergeReviewSession(model: model, reopening: path)
+    }
+
     @ViewBuilder
     private func operationActions(_ op: GitOperationInProgress?, hasConflicts: Bool) -> some View {
-        if hasConflicts {
-            if model.selectedTab != .changes {
-                Button(lang.t("前往解决", "Resolve")) {
-                    model.selectedTab = .changes
-                    model.selectFirstConflictedFile()
-                }
-                .buttonStyle(GlassSecondaryButtonStyle(tint: Color(hex: 0xEF4444), size: .compact))
+        if hasConflicts && model.selectedTab != .changes {
+            Button(lang.t("前往解决", "Resolve")) {
+                model.selectedTab = .changes
+                model.selectFirstConflictedFile()
             }
-
-            Button(lang.t("冲突详情", "Conflict Details")) {
-                if let editingTab = inlineEdits.first {
-                    if !inlineEdits.contains(model.selectedTab) { model.selectedTab = editingTab }
-                    store.showToast(lang.t("请先在微调中点击「应用修改」或「取消」，再打开冲突详情。",
-                                           "Choose Apply Edit or Cancel in the inline editor before opening Conflict Details."))
-                    return
-                }
-                mergeReview = MergeReviewSession(model: model)
-            }
-            .buttonStyle(GlassSecondaryButtonStyle(tint: .accentColor, size: .compact))
-            .disabled(model.isBusy || model.statusSummary.isMissing)
+            .buttonStyle(GlassSecondaryButtonStyle(tint: Color(hex: 0xEF4444), size: .compact))
+        }
+        if model.hasReviewableConflicts {
+            Button(lang.t("冲突详情", "Conflict Details")) { openReview() }
+                .buttonStyle(GlassSecondaryButtonStyle(tint: .accentColor, size: .compact))
+                .disabled(model.isBusy || model.statusSummary.isMissing)
         }
 
         if let op {
