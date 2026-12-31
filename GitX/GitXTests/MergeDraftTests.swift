@@ -245,6 +245,68 @@ struct MergeDraftTests {
         }
     }
 
+    @Test @MainActor func softWrappingUsesNativeFragmentsAndPreservesDraftAndHistory() throws {
+        let a = String(repeating: "Code123", count: 22)
+        let b = String(repeating: "月亮👩🏽‍🚀", count: 15) + "\n\n尾"
+        let second = "\ncommon\n<<<<<<< HEAD\nalpha\n=======\nbeta\n>>>>>>> side\n"
+        let source = "<<<<<<< HEAD\n\(a)\n=======\n\(b)\n>>>>>>> side" + second
+        let left = a + "\ncommon\nalpha\n", right = b + "\ncommon\nbeta\n"
+        let combined = b + "\ncommon\nalpha\n"
+        let snapshot = MergeReviewSnapshot(
+            parsed: parsed(source), ours: left, theirs: right,
+            oursRanges: [1: (left as NSString).range(of: a), 2: (left as NSString).range(of: "alpha")],
+            theirsRanges: [1: (right as NSString).range(of: b), 2: (right as NSString).range(of: "beta")]
+        )
+        var draft = MergeDraft(snapshot: snapshot)
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: binding, lang: .en, enabled: true)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 990, height: 460)
+        view.layoutSubtreeIfNeeded()
+        let columns = [view.left, view.center, view.right]
+        let editor = view.center.textView
+        let history = try #require(editor.undoManager)
+        history.groupsByEvent = false
+        history.beginUndoGrouping()
+        view.accept(.theirs, id: 1)
+        history.endUndoGrouping()
+        let revision = draft.revision
+        let selection = NSRange(location: 0, length: 2)
+        editor.setSelectedRange(selection)
+        let split = MergePaneSplit().moving(.left, by: -80, in: 990).moving(.right, by: -36, in: 990)
+        for width: CGFloat in [990, 810, 1200] {
+            view.frame.size.width = width
+            view.update(draft: binding, lang: .en, enabled: true, split: split, wrapsLines: true)
+            view.layoutSubtreeIfNeeded()
+            let sizes = split.widths(for: width)
+            #expect(columns.map { $0.frame.width } == [sizes.left, sizes.center, sizes.right])
+            for column in columns {
+                let container = try #require(column.textView.textContainer)
+                #expect(container.containerSize.width == column.scroll.contentSize.width - 14)
+                #expect(!column.scroll.hasHorizontalScroller && column.scroll.contentView.bounds.minX == 0)
+                #expect(column.marks[0].height > 1)
+                #expect(column.lines.starts == MergeLineMap(column.textView.string).starts)
+                let mark = column.marks[1]
+                let manager = try #require(column.textView.layoutManager)
+                let glyph = manager.glyphIndexForCharacter(at: column.lines.starts[mark.row])
+                let rect = manager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+                #expect(rect.minY == CGFloat(view.center.marks[1].displayRow) * MergeThreePaneColumn.lineHeight)
+                let button = try #require(column.subviews.compactMap { $0 as? NSButton }.first { $0.tag == 1 })
+                #expect(button.frame.minX >= 4 && button.frame.maxX <= column.bounds.width - 4)
+            }
+            #expect(editor.selectedRange() == selection && draft.revision == revision)
+            #expect(editor.string == combined && editor.string == draft.text)
+        }
+        view.update(draft: binding, lang: .en, enabled: true, split: split, wrapsLines: false)
+        view.layoutSubtreeIfNeeded()
+        #expect(columns.allSatisfy { $0.scroll.hasHorizontalScroller })
+        #expect(view.left.marks[0].height == 1 && view.right.marks[0].height == 3)
+        history.undo()
+        #expect(editor.string == left && !view.right.marks[0].adopted)
+        history.redo()
+        #expect(editor.string == combined && view.right.marks[0].adopted)
+    }
+
     @Test(arguments: ["8", "8123", "光🪐"])
     @MainActor func undoRestoresDecisionAndPermitsImmediateReselection(replacement: String) throws {
         let source = "<<<<<<< HEAD\n4\n||||||| base\n2\n=======\n5\n>>>>>>> side\n"
