@@ -69,6 +69,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
             addSubview(button)
         }
         present(value)
+        placeInsertionPoint(in: value)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -102,7 +103,15 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
             center.load(value.text)
         }
         present(value)
+        if changed || locate { placeInsertionPoint(in: value) }
         if locate { locateActiveBlock(resetHorizontal: true) }
+    }
+
+    private func placeInsertionPoint(in draft: MergeDraft) {
+        // Loading text leaves AppKit's selection at EOF. Only move it when a
+        // file opens or the user explicitly navigates, never on a keystroke.
+        guard let anchor = draft.activeAnchor, !center.textView.hasMarkedText() else { return }
+        center.textView.setSelectedRange(NSRange(location: anchor.range.location, length: 0))
     }
 
     private func present(_ draft: MergeDraft) {
