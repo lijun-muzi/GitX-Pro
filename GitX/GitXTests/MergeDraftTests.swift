@@ -434,15 +434,15 @@ struct MergeDraftTests {
         Issue.record("The requested line wrapping did not finish.")
     }
 
-    private func longSnapshot() -> MergeReviewSnapshot {
+    private func longSnapshot(suffix: String = "") -> MergeReviewSnapshot {
         let start = String(repeating: "k", count: 35) + "\n"
         let middle = String(repeating: "夜空🪐 " + String(repeating: "z", count: 28) + "\n", count: 1_600)
         let first = "<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> side\n"
         let last = "<<<<<<< HEAD\nalpha\n=======\nbeta\n>>>>>>> side\n"
-        let left = start + "left\n" + middle + "alpha\n"
-        let right = start + "right\n" + middle + "beta\n"
+        let left = start + "left\n" + middle + "alpha\n" + suffix
+        let right = start + "right\n" + middle + "beta\n" + suffix
         return MergeReviewSnapshot(
-            parsed: parsed(start + first + middle + last), ours: left, theirs: right,
+            parsed: parsed(start + first + middle + last + suffix), ours: left, theirs: right,
             oursRanges: [1: (left as NSString).range(of: "left"), 2: (left as NSString).range(of: "alpha")],
             theirsRanges: [1: (right as NSString).range(of: "right"), 2: (right as NSString).range(of: "beta")]
         )
@@ -537,6 +537,72 @@ struct MergeDraftTests {
         #expect(editor.textStorage?.layoutManagers.count == 1 && editor.string == oldText)
         #expect(next.center.textView.string == draft.text && !draft.text.hasPrefix("云"))
         #expect(draft.remainingCount == 1 && draft.anchors[0].resolution == .theirs)
+    }
+
+    @Test @MainActor func stagedUnwrapAtEndPreservesLongLineAndInsertionPoint() async throws {
+        let snapshot = longSnapshot(suffix: String(repeating: "蓝星👩🏽‍🚀", count: 80) + " END\n")
+        var draft = MergeDraft(snapshot: snapshot)
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: binding, lang: .en, enabled: true, wrapsLines: true)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 960, height: 400)
+        try await awaitWrapping(view)
+        let editor = view.center.textView
+        let selection = NSRange(location: draft.text.utf16.count - 2, length: 0)
+        editor.setSelectedRange(selection)
+        view.center.scrollVertically(to: view.center.maximumScrollY)
+        let before = editor.layoutManager
+        for mode in [false, true, false] {
+            view.update(draft: binding, lang: .en, enabled: true, wrapsLines: mode)
+            view.layoutSubtreeIfNeeded()
+            #expect(editor.layoutManager === before && view.center.wrapsLines)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        for _ in 0..<500 where view.center.wrapsLines { try await Task.sleep(for: .milliseconds(10)) }
+        let manager = try #require(editor.layoutManager)
+        let glyph = manager.glyphIndexForCharacter(at: selection.location)
+        let x = manager.location(forGlyphAt: glyph).x + editor.textContainerOrigin.x
+        let clip = view.center.scroll.contentView.bounds
+        #expect(clip.minX < x && x < clip.maxX)
+        #expect(editor.selectedRange() == selection && editor.string == snapshot.ours && !draft.isDirty)
+        for column in [view.left, view.center, view.right] {
+            #expect(!column.wrapsLines && column.scroll.hasHorizontalScroller)
+            #expect(column.textView.textStorage?.layoutManagers.count == 1)
+            #expect(column.rowCount == column.lines.starts.count)
+        }
+    }
+
+    @Test @MainActor func returnAndUndoDoNotMeasureTheWrappedTail() async throws {
+        let snapshot = longSnapshot()
+        var draft = MergeDraft(snapshot: snapshot)
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: binding, lang: .en, enabled: true, wrapsLines: true)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 1080, height: 400)
+        try await awaitWrapping(view)
+        let editor = view.center.textView
+        let manager = try #require(editor.layoutManager)
+        let history = try #require(editor.undoManager)
+        history.groupsByEvent = false
+        let prior = manager.delegate
+        let counter = FragmentCounter()
+        manager.delegate = counter
+        defer { manager.delegate = prior }
+        let rows = view.center.rowCount
+        let last = view.center.marks[1].rawRow
+        for inserted in ["\n", "\n云🪐\n"] {
+            counter.count = 0
+            history.beginUndoGrouping()
+            editor.insertText(inserted, replacementRange: NSRange(location: 5, length: 0))
+            history.endUndoGrouping()
+            view.layoutSubtreeIfNeeded()
+            #expect(counter.count < 128)
+            #expect(view.center.marks[1].rawRow == last + view.center.rowCount - rows)
+            #expect(editor.string == draft.text && editor.string.contains(inserted))
+            history.undo()
+            #expect(counter.count < 256 && view.center.marks[1].rawRow == last)
+            #expect(editor.string == snapshot.ours && view.center.rowCount == rows)
+        }
     }
 
     @Test(arguments: [false, true])

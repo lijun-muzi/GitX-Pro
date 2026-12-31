@@ -13,17 +13,20 @@ final class MergeThreePaneReflow {
     private var installed = false
     private var offset = 0
     private let column: MergeThreePaneColumn
-    var geometry: MergeThreePaneColumn.Geometry { column.measure(using: manager) }
+    private let wrap: Bool
+    var geometry: MergeThreePaneColumn.Geometry { column.measure(using: wrap ? manager : nil) }
 
-    init?(_ column: MergeThreePaneColumn) {
+    init?(_ column: MergeThreePaneColumn, wrapping: Bool) {
         let view = column.textView
         guard let storage = view.textStorage, let current = view.layoutManager,
               let old = view.textContainer else { return nil }
         self.storage = storage
         self.column = column
+        self.wrap = wrapping
         padding = column.padding
         spacing.before = column.spacing.before
-        container = NSTextContainer(containerSize: NSSize(width: column.wrapWidth, height: old.containerSize.height))
+        let width = wrapping ? column.wrapWidth : view.maxSize.width
+        container = NSTextContainer(containerSize: NSSize(width: width, height: old.containerSize.height))
         container.lineFragmentPadding = old.lineFragmentPadding
         manager.backgroundLayoutEnabled = false
         manager.usesFontLeading = current.usesFontLeading
@@ -82,14 +85,13 @@ final class MergeThreePaneReflow {
         guard view.textStorage === storage, let previous = view.layoutManager else { return }
         let selection = view.selectedRanges
         let delegate = view.delegate
-        let background = previous.backgroundLayoutEnabled
         view.textContainer?.textView = nil
         container.textView = view
         storage.removeLayoutManager(previous)
         installed = true
-        manager.backgroundLayoutEnabled = background
+        manager.backgroundLayoutEnabled = true
         if view.delegate !== delegate { view.delegate = delegate }
         if view.selectedRanges != selection { view.selectedRanges = selection }
-        column.didReflow(spacing: spacing, padding: padding)
+        column.didReflow(spacing: spacing, padding: padding, wrapping: wrap)
     }
 }
