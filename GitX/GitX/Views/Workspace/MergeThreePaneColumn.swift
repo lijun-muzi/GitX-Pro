@@ -121,6 +121,7 @@ final class MergeThreePaneColumn: NSView {
         let lastRow: Int
         let empty: Bool
         let resolution: MergeDraft.Resolution
+        let adopted: Bool
         let crossedBoundary: Bool
         var displayRow: Int
         var height: Int { empty ? 0 : lastRow - row + 1 }
@@ -252,8 +253,11 @@ final class MergeThreePaneColumn: NSView {
             case .theirs: empty = anchor.block.theirsLines.isEmpty
             case .result: empty = !anchor.hasLines
             }
+            let adopted = role != .result && (anchor.adopted == .both ||
+                anchor.adopted == (role == .ours ? .ours : .theirs))
             return Mark(id: anchor.id, row: first, lastRow: last, empty: empty,
-                        resolution: anchor.resolution, crossedBoundary: anchor.crossedBoundary, displayRow: first)
+                        resolution: anchor.resolution, adopted: adopted,
+                        crossedBoundary: anchor.crossedBoundary, displayRow: first)
         }
     }
 
@@ -378,6 +382,7 @@ final class MergeThreePaneColumn: NSView {
     @objc private func choose(_ sender: NSButton) { onChoice?(sender.tag) }
 
     private func tint(_ mark: Mark) -> NSColor {
+        if mark.adopted { return .secondaryLabelColor }
         switch role {
         case .ours: return .systemBlue
         case .theirs: return .systemPurple
@@ -398,14 +403,15 @@ final class MergeThreePaneColumn: NSView {
             guard top + height >= dirtyRect.minY, top <= dirtyRect.maxY else { continue }
             let color = tint(mark)
             let active = mark.id == activeID
-            let selected = (role == .ours && mark.resolution == .ours)
-                || (role == .theirs && mark.resolution == .theirs) || mark.resolution == .both
-            color.withAlphaComponent(active ? 0.15 : 0.09).setFill()
+            let neutralAlpha: CGFloat = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.14 : 0.08
+            let fill = mark.adopted ? NSColor.labelColor.withAlphaComponent(neutralAlpha)
+                : color.withAlphaComponent(active ? 0.15 : 0.09)
+            fill.setFill()
             NSRect(x: 0, y: top, width: bounds.width, height: mark.empty ? 2 : height).fill()
-            color.withAlphaComponent(selected ? 0.24 : 0.11).setFill()
+            color.withAlphaComponent(mark.adopted ? 0.08 : 0.11).setFill()
             NSRect(x: actionOrigin, y: top, width: actionWidth, height: Self.lineHeight).fill()
-            if active || selected {
-                color.withAlphaComponent(0.85).setFill()
+            if active || mark.adopted {
+                color.withAlphaComponent(mark.adopted ? 0.32 : 0.85).setFill()
                 NSRect(x: role == .ours ? bounds.maxX - 2 : 0, y: top, width: 2, height: height).fill()
             }
         }

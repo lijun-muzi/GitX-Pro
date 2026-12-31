@@ -13,6 +13,8 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
     private var binding: Binding<MergeDraft>
     private var lang: AppLanguage
     private var enabled: Bool
+    private var split: MergePaneSplit
+    private var wrapsLines: Bool
     private var applying = false
     private var syncing = false
     private var detached = false
@@ -29,11 +31,14 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
 
     override var isFlipped: Bool { true }
 
-    init(snapshot: MergeReviewSnapshot, draft: Binding<MergeDraft>, lang: AppLanguage, enabled: Bool) {
+    init(snapshot: MergeReviewSnapshot, draft: Binding<MergeDraft>, lang: AppLanguage, enabled: Bool,
+         split: MergePaneSplit = .init(), wrapsLines: Bool = false) {
         self.snapshot = snapshot
         self.binding = draft
         self.lang = lang
         self.enabled = enabled
+        self.split = split
+        self.wrapsLines = wrapsLines
         let value = draft.wrappedValue
         documentID = value.documentID
         revision = value.revision
@@ -86,10 +91,16 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         history.removeAllActions()
     }
 
-    func update(draft: Binding<MergeDraft>, lang: AppLanguage, enabled: Bool) {
+    func update(draft: Binding<MergeDraft>, lang: AppLanguage, enabled: Bool,
+                split: MergePaneSplit = .init(), wrapsLines: Bool = false) {
         let value = draft.wrappedValue
         guard value.documentID == documentID, !detached else { return }
         binding = draft
+        if self.split != split || self.wrapsLines != wrapsLines {
+            self.split = split
+            self.wrapsLines = wrapsLines
+            needsLayout = true
+        }
         let changed = value.revision != revision
         let locate = value.navigationRevision != navigation
         guard changed || locate || value.activeBlockID != activeID || self.lang != lang || self.enabled != enabled else { return }
@@ -156,12 +167,13 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         super.layout()
         syncing = true
         defer { syncing = false }
-        let width = (bounds.width / 3).rounded(.down)
+        let widths = split.widths(for: bounds.width)
         let height = max(0, bounds.height - barHeight)
-        for (index, column) in columns.enumerated() {
-            let x = CGFloat(index) * width
-            column.frame = NSRect(x: x, y: 0, width: index == 2 ? bounds.width - x : width, height: height)
+        var x: CGFloat = 0
+        for (column, width) in zip(columns, [widths.left, widths.center, widths.right]) {
+            column.frame = NSRect(x: x, y: 0, width: width, height: height)
             column.layoutSubtreeIfNeeded()
+            x += width
         }
         rule.frame = NSRect(x: 0, y: height, width: bounds.width, height: 1)
         var trailing = bounds.width - 10

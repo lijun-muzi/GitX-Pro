@@ -51,6 +51,7 @@ struct MergeDraftTests {
         #expect(draft.text == before)
         #expect(draft.isDirty && draft.remainingCount == 1)
         draft.choose(.manual, for: 1)
+        #expect(draft.anchors[0].adopted == nil && draft.anchors[1].adopted == .ours)
         #expect(draft.text == before)
         #expect(draft.remainingCount == 0)
     }
@@ -177,6 +178,7 @@ struct MergeDraftTests {
         #expect(draft.text == ConflictParser.render(file: inline))
         #expect(draft.isDirty && draft.remainingCount == 0)
         #expect(draft.anchors[0].edited)
+        #expect(draft.anchors[0].adopted == nil && draft.anchors[1].adopted == .both)
         draft.edit(NSRange(location: 0, length: 0), replacingWith: "// safe\n")
         let repeated = draft.importChoices(from: inline)
         #expect(!repeated)
@@ -265,6 +267,7 @@ struct MergeDraftTests {
         history.endUndoGrouping()
         let revision = draft.revision
         #expect(draft.activeAnchor?.resolution == .manual)
+        #expect(draft.activeAnchor?.adopted == .ours)
         history.undo()
         #expect(draft.revision == revision + 1)
         #expect(editor.string == "4\n" && draft.text == editor.string)
@@ -281,6 +284,7 @@ struct MergeDraftTests {
         view.accept(.theirs, id: 1)
         history.endUndoGrouping()
         #expect(draft.activeAnchor?.resolution == .theirs && editor.string == "5\n")
+        #expect(!view.left.marks[0].adopted && view.right.marks[0].adopted)
     }
 
     @Test @MainActor func nativeEditsComposeWithArrowsAndUndoWithoutCrossingFiles() throws {
