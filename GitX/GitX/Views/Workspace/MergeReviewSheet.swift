@@ -1,14 +1,5 @@
 import SwiftUI
 
-enum MergeReviewLayout {
-    static func sheetSize(for visible: CGSize?) -> CGSize {
-        let target = CGSize(width: 1380, height: 820)
-        guard let visible else { return target }
-        return CGSize(width: min(target.width, max(1, floor(visible.width * 0.92))),
-                      height: min(target.height, max(1, min(floor(visible.height * 0.92), visible.height - 80))))
-    }
-}
-
 struct MergeReviewSheet: View {
     let model: RepositoryWorkspaceModel
     let session: MergeReviewSession
@@ -16,6 +7,14 @@ struct MergeReviewSheet: View {
     @Environment(\.appLanguage) private var lang
     @Environment(\.dismiss) private var dismiss
     @State private var confirmation: Action?
+    @State private var wrapsLines = false
+    @State private var input = MergeReviewInput()
+    @State private var feedback: Feedback?
+
+    private enum Feedback {
+        case composing(document: UUID)
+        case staged(path: String, nextRequest: UUID)
+    }
 
     private enum Action {
         case close
@@ -23,7 +22,6 @@ struct MergeReviewSheet: View {
         case reload
     }
 
-    private var compact: Bool { size.width < 1020 }
     private var canWrite: Bool {
         !model.isBusy && !session.isSaving && !model.statusSummary.isMissing &&
         model.repository.path == session.repoPath &&
@@ -32,26 +30,20 @@ struct MergeReviewSheet: View {
 
     var body: some View {
         let request = session.request
-        GlassSheetContainer {
-            header
-        } content: {
-            HStack(spacing: 0) {
-                if !compact {
-                    MergeReviewFileList(session: session, lang: lang)
-                        .frame(width: 208)
-                    Divider()
+        GeometryReader { bounds in
+            GlassSheetContainer {
+                header(width: bounds.size.width)
+            } content: {
+                MergeReviewColumns(session: session, lang: lang) { split in
+                    detail(split: split)
                 }
-                detail
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: .textBackgroundColor))
+                .workspacePanel()
+                .disabled(session.isSaving)
+            } footer: {
+                footer
             }
-            .workspacePanel()
-            .disabled(session.isSaving)
-        } footer: {
-            footer
         }
-        .frame(width: size.width, height: size.height)
-        .presentationSizing(.fitted)
+        .mergeReviewWindow(initial: size, input: input)
         .interactiveDismissDisabled(session.isSaving || session.hasDrafts)
         .task(id: request?.id) {
             guard let request else { return }
@@ -80,15 +72,14 @@ struct MergeReviewSheet: View {
         return lang.t("放弃未保存的草稿？", "Discard unsaved drafts?")
     }
 
-    private var header: some View {
-        HStack(spacing: 12) {
-            GlassSheetBadgeIcon(symbol: "rectangle.split.3x1")
+    private func header(width: CGFloat) -> some View {
+        let compact = width < 830
+        return HStack(spacing: compact ? 9 : 14) {
+            if width >= 680 { GlassSheetBadgeIcon(symbol: "rectangle.split.3x1") }
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
-                    Text(lang.t("冲突详情", "Conflict Details"))
-                        .font(.system(size: 15.5, weight: .bold, design: .rounded))
-                    if compact { fileMenu }
-                }
+                Text(lang.t("冲突详情", "Conflict Details"))
+                    .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                    .lineLimit(1)
                 if let path = session.selectedPath {
                     Text(verbatim: path)
                         .font(.system(size: 11.5, design: .monospaced))
@@ -101,45 +92,21 @@ struct MergeReviewSheet: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            MergeReviewWrapButton(wrapsLines: $wrapsLines, compact: compact, lang: lang)
+                .disabled(session.isSaving || session.current == nil)
             if let document = session.current {
-                navigation(document)
+                navigation(document, compact: width < 680)
                     .fixedSize()
                     .disabled(session.isSaving)
             }
         }
     }
 
-    private var fileMenu: some View {
-        Menu {
-            ForEach(session.files, id: \.path) { file in
-                Button {
-                    session.select(file.path)
-                } label: {
-                    let name = (session.documents[file.path]?.draft.isDirty == true ? "● " : "") + file.path
-                    if file.path == session.selectedPath {
-                        Label(name, systemImage: "checkmark")
-                    } else {
-                        Text(verbatim: name)
-                    }
-                }
-            }
-        } label: {
-            Label(lang.t("\(session.files.count) 个文件", "Files (\(session.files.count))"), systemImage: "list.bullet")
-        }
-        .fixedSize()
-        .disabled(session.isSaving)
-    }
-
-    private func navigation(_ document: MergeReviewDocument) -> some View {
+    private func navigation(_ document: MergeReviewDocument, compact: Bool) -> some View {
         let draft = document.draft
-        let count = draft.remainingCount
-        let remaining = count == 0 ? lang.t("本文件已处理", "File reviewed")
-                                   : lang.t("剩余 \(count) 处", "\(count) remaining")
         return HStack(spacing: 8) {
-            Label(remaining, systemImage: count == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(count == 0 ? Color.green : Color.secondary)
-                .monospacedDigit()
+            MergeReviewProgress(total: draft.anchors.count, remaining: draft.remainingCount, compact: compact, lang: lang)
+                .id(draft.documentID)
                 .padding(.trailing, 4)
             ForEach([-1, 1], id: \.self) { step in
                 let title = step < 0 ? lang.t("上一处冲突", "Previous Conflict") : lang.t("下一处冲突", "Next Conflict")
@@ -149,7 +116,7 @@ struct MergeReviewSheet: View {
                     Label(title, systemImage: step < 0 ? "chevron.up" : "chevron.down")
                         .labelStyle(.iconOnly)
                 }
-                .buttonStyle(GlassSecondaryButtonStyle())
+                .mergeReviewButton(round: true)
                 .help(title)
                 .keyboardShortcut(step < 0 ? .upArrow : .downArrow, modifiers: [.option, .command])
             }
@@ -157,11 +124,11 @@ struct MergeReviewSheet: View {
     }
 
     @ViewBuilder
-    private var detail: some View {
+    private func detail(split: MergePaneSplit) -> some View {
         if let document = session.current {
             VStack(spacing: 0) {
                 MergeReviewHeadings(document: document, status: model.statusSummary,
-                                    operation: model.operationInProgress, lang: lang)
+                                    operation: model.operationInProgress, lang: lang, split: split)
                 GlassHairlineDivider()
                 if let error = document.saveError {
                     saveWarning(error, canReload: canWrite)
@@ -172,7 +139,8 @@ struct MergeReviewSheet: View {
                 MergeThreePaneEditor(snapshot: document.snapshot, draft: Binding(
                     get: { document.draft },
                     set: { if !session.isSaving, session.current === document { document.draft = $0 } }
-                ), lang: lang)
+                ), lang: lang, split: split, wrapsLines: wrapsLines)
+                .onChange(of: document.draft.revision) { if feedback != nil { feedback = nil } }
                 .id(document.draft.documentID)
             }
         } else if let error = session.loadError, let file = session.request?.file {
@@ -223,6 +191,25 @@ struct MergeReviewSheet: View {
             if session.isSaving {
                 ProgressView().controlSize(.small)
                 Text(lang.t("正在保存…", "Saving…"))
+            } else if case .composing(let id) = feedback, session.current?.draft.documentID == id {
+                Label(lang.t("请先完成或取消输入法组字，再保存。", "Finish or cancel text composition before saving."),
+                      systemImage: "keyboard")
+                    .font(.callout)
+            } else if case .staged(let path, let id) = feedback, id == session.request?.id {
+                let name = (path as NSString).lastPathComponent
+                let count = session.files.count - session.detachedPaths.count
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text(lang.t("已暂存 \(name)", "Staged \(name)"))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(path)
+                    Text(lang.t("· 剩余 \(count) 个冲突文件", count == 1 ? "· 1 file remaining" : "· \(count) files remaining"))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .fixedSize()
+                }
+                .font(.callout)
             } else if session.current != nil {
                 Text(lang.t("只暂存当前文件，不会自动提交。", "Only this file will be staged. No commit will be made."))
                     .font(.callout)
@@ -231,23 +218,32 @@ struct MergeReviewSheet: View {
             }
             Spacer(minLength: 0)
             Button(lang.t("关闭", "Close")) { request(.close) }
-                .buttonStyle(GlassSecondaryButtonStyle())
+                .mergeReviewButton()
                 .keyboardShortcut(.cancelAction)
                 .disabled(session.isSaving)
-                .fixedSize()
             Button(lang.t("保存并暂存当前文件", "Save & Stage File")) {
                 guard let document = session.current, canWrite else { return }
+                // NSTextStorage includes provisional input before the user picks a candidate.
+                guard !input.hasMarkedText else {
+                    feedback = .composing(document: document.draft.documentID)
+                    return
+                }
+                feedback = nil
                 Task {
                     await session.save(document) { snapshot, result in
                         try await model.saveMergeReview(snapshot, result: result, repoPath: session.repoPath)
                     }
-                    if session.files.isEmpty { dismiss() }
+                    if session.files.isEmpty {
+                        dismiss()
+                    } else if document.saveError == nil, let next = session.request,
+                              session.documents[document.snapshot.parsed.path] == nil {
+                        feedback = .staged(path: document.snapshot.parsed.path, nextRequest: next.id)
+                    }
                 }
             }
-            .buttonStyle(GlassPrimaryButtonStyle())
+            .mergeReviewButton(prominent: true)
             .keyboardShortcut("s", modifiers: .command)
             .disabled(!canWrite || session.current?.draft.remainingCount != 0)
-            .fixedSize()
             .help(lang.t("处理完当前文件的所有冲突后保存并暂存，不会提交。", "Review all conflicts in this file to save and stage it without committing."))
         }
     }
