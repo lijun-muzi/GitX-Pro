@@ -47,7 +47,9 @@ struct MergeDraftTests {
         draft.navigate(by: 1)
         #expect(draft.activeBlockID == 1)
         let before = draft.text
-        draft.choose(.ours, for: 2)
+        let decision = draft.choose(.ours, for: 2)
+        #expect(decision?.range.length == 0 && decision?.replacement.isEmpty == true)
+        #expect(contents(draft, 1) == "alpha\n")
         #expect(draft.text == before)
         #expect(draft.isDirty && draft.remainingCount == 1)
         draft.choose(.manual, for: 1)
@@ -407,6 +409,55 @@ struct MergeDraftTests {
         #expect(draft.text == before.text)
         history.undo()
         #expect(draft.anchors[1].resolution == .pending)
+    }
+
+    private final class FragmentCounter: NSObject, NSLayoutManagerDelegate {
+        var count = 0
+
+        func layoutManager(_ manager: NSLayoutManager, shouldSetLineFragmentRect rect: UnsafeMutablePointer<NSRect>,
+                           lineFragmentUsedRect usedRect: UnsafeMutablePointer<NSRect>,
+                           baselineOffset: UnsafeMutablePointer<CGFloat>, in container: NSTextContainer,
+                           forGlyphRange range: NSRange) -> Bool {
+            count += 1
+            return false
+        }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func localReplacementKeepsTheLaidOutSuffix(wrap: Bool) throws {
+        let tail = String(repeating: "星云 🪐 0123456789\n", count: 2_000)
+        let snapshot = MergeReviewSnapshot(
+            parsed: parsed("<<<<<<< HEAD\nsame\n=======\nother\n>>>>>>> side\n" + tail),
+            ours: "same\n" + tail, theirs: "other\n" + tail,
+            oursRanges: [1: NSRange(location: 0, length: 4)], theirsRanges: [1: NSRange(location: 0, length: 5)]
+        )
+        var draft = MergeDraft(snapshot: snapshot)
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: Binding(get: { draft }, set: { draft = $0 }),
+                                      lang: .en, enabled: true, wrapsLines: wrap)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 1080, height: 400)
+        view.layoutSubtreeIfNeeded()
+        let editor = view.center.textView
+        let manager = try #require(editor.layoutManager)
+        let container = try #require(editor.textContainer)
+        let counter = FragmentCounter()
+        let oldDelegate = manager.delegate
+        manager.delegate = counter
+        defer { manager.delegate = oldDelegate }
+        manager.invalidateLayout(forCharacterRange: NSRange(location: 0, length: editor.string.utf16.count),
+                                 actualCharacterRange: nil)
+        manager.ensureLayout(for: container)
+        #expect(counter.count >= 2_000)
+        counter.count = 0
+        view.accept(.ours, id: 1)
+        #expect(counter.count == 0 && draft.remainingCount == 0)
+        view.accept(.theirs, id: 1)
+        let duringAction = counter.count
+        // Also account for work deferred to the next draw or scroll.
+        manager.ensureLayout(forBoundingRect: view.center.scroll.contentView.bounds, in: container)
+        manager.ensureLayout(for: container)
+        #expect(duringAction < 16 && counter.count < 16)
+        #expect(draft.text == "other\n" + tail && editor.string == draft.text)
     }
 
     @Test @MainActor func compositionCommitsOneUndoAcrossEventsAndDoesNotPublishPhoneticInput() throws {

@@ -315,7 +315,16 @@ final class MergeThreePaneColumn: NSView {
         }
         if !alreadyInStorage {
             let value = NSAttributedString(string: replacement, attributes: attributes)
+            let manager = textView.layoutManager
+            let reuseTail = !wrapsLines && oldCount == lines.starts.count && invalidSpacing == nil
+                && manager?.firstUnlaidCharacterIndex() == textView.textStorage?.length
             textView.textStorage?.replaceCharacters(in: range, with: value)
+            // A partial glyph query immediately after replacement discards
+            // TextKit's cached suffix. When the old layout is fully warm, let
+            // it rejoin that suffix at the first unchanged paragraph instead.
+            if reuseTail, let container = textView.textContainer {
+                manager?.ensureLayout(for: container)
+            }
         }
         if wrapsLines || oldWidth != numberWidth || textView.minSize.height != documentHeight { needsLayout = true }
     }
@@ -589,6 +598,11 @@ final class MergeThreePaneColumn: NSView {
         var fragments: [NSRect] = []
         if !rect.isEmpty, let change, NSMaxRange(change) <= (textView.textStorage?.length ?? 0),
            let manager = textView.layoutManager, let container = textView.textContainer {
+            guard manager.firstUnlaidCharacterIndex() >= NSMaxRange(change) ||
+                  (!largeDocument && lines.starts.count <= 128) else {
+                feedback.show(id: id, source: source, in: rect, preview: preview, fragments: [])
+                return
+            }
             let glyphs = manager.glyphRange(forCharacterRange: change, actualCharacterRange: nil)
             let origin = textView.textContainerOrigin
             manager.enumerateEnclosingRects(forGlyphRange: glyphs,
