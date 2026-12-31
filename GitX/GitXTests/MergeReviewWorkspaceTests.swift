@@ -104,6 +104,27 @@ struct MergeReviewWorkspaceTests {
         }
     }
 
+    @Test func largeUTF8StaysEditableInlineWithoutExpandingTheThreePaneLimit() async throws {
+        try await withConflict { demo, model in
+            let line = String(repeating: "a", count: 1023) + "\n"
+            let context = String(repeating: line, count: 2049)
+            let original = context + "<<<<<<< HEAD\ngreen\n=======\ngold\n>>>>>>> autumn\n"
+            try await reload(Data(original.utf8), in: demo, model: model)
+            try #require(model.activeConflictFile?.totalConflictCount == 1)
+            await #expect(throws: MergeReviewError.tooLarge) {
+                try await MergeReviewSnapshot.load(repoPath: demo.root.path, filePath: demo.path, runner: demo.runner)
+            }
+            model.resolveAllConflictBlocks(with: .custom("violet"))
+            await model.saveAndStageResolvedConflict()
+            #expect(model.errorMessage == nil && !model.hasConflicts && !model.inlineConflictChanged)
+            let saved = try Data(contentsOf: demo.file)
+            #expect(saved.count > MergeReviewSource.byteLimit)
+            #expect(saved.elementsEqual((context + "violet\n").utf8))
+            let expected = try await demo.git("hash-object", "--", demo.path)
+            #expect(try await demo.git("rev-parse", ":\(demo.path)") == expected)
+        }
+    }
+
     @Test func abortReportsGitFailureWithoutLosingExistingChoices() async throws {
         try await withConflict { demo, model in
             let before = try #require(model.activeConflictFile)

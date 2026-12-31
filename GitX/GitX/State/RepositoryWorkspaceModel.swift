@@ -830,8 +830,9 @@ final class RepositoryWorkspaceModel {
         if file.conflictKind?.isDeleteModify == true {
             return (placeholder(exists: FileManager.default.fileExists(atPath: url.path)), nil, false)
         }
-        let source = try? await MergeReviewSource(repoPath: repo, path: file.path, runner: .shared)
-        guard let data = source?.original.bytes ?? (try? Data(contentsOf: url)) else {
+        let source = try? await MergeReviewSource(repoPath: repo, path: file.path, runner: .shared, forInlineEditor: true)
+        guard !Task.isCancelled,
+              let data = source?.original.bytes ?? (try? MergeReviewFile(repo: repo, path: file.path, read: .inline).bytes) else {
             return (placeholder(exists: false), nil, false)
         }
         if data.prefix(4096).contains(0) { return (placeholder(binary: true), nil, false) }
