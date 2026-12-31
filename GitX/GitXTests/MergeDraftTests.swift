@@ -307,6 +307,71 @@ struct MergeDraftTests {
         #expect(editor.string == combined && view.right.marks[0].adopted)
     }
 
+    @Test @MainActor func feedbackTracksOnlyTheCurrentChoiceAndDismissesOnUndoAndResize() throws {
+        let left = "03:25\n", right = "06:35\n"
+        let source = "<<<<<<< HEAD\n\(left)=======\n\(right)>>>>>>> side\n"
+        let range = NSRange(location: 0, length: 5)
+        let snapshot = MergeReviewSnapshot(parsed: parsed(source), ours: left, theirs: right,
+                                           oursRanges: [1: range], theirsRanges: [1: range])
+        var draft = MergeDraft(snapshot: snapshot)
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: binding, lang: .en, enabled: true)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 900, height: 320)
+        view.layoutSubtreeIfNeeded()
+        let history = try #require(view.center.textView.undoManager)
+        history.groupsByEvent = false
+        let arrow = try #require(view.right.subviews.compactMap { $0 as? MergeActionButton }.first)
+        let confirm = try #require(view.center.subviews.compactMap { $0 as? MergeActionButton }.first)
+        let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: .zero, modifierFlags: [],
+                                                     timestamp: 0, windowNumber: 0, context: nil,
+                                                     eventNumber: 0, clickCount: 0, pressure: 0))
+        let effect = view.center.feedback
+        confirm.mouseEntered(with: event)
+        #expect(effect.preview && effect.source == .manual && effect.blockID == 1)
+        confirm.mouseExited(with: event)
+        #expect(effect.blockID == nil)
+        arrow.mouseEntered(with: event)
+        #expect(effect.preview && effect.source == .theirs && !draft.isDirty)
+        history.beginUndoGrouping()
+        arrow.performClick(nil)
+        history.endUndoGrouping()
+        #expect(!effect.preview && effect.source == .theirs && !arrow.hovered)
+        #expect(draft.text == right && !confirm.isEnabled && view.right.marks[0].adopted)
+        let revision = draft.revision
+        arrow.performClick(nil)
+        #expect(effect.blockID == nil && revision == draft.revision)
+        history.beginUndoGrouping()
+        view.accept(.both, id: 1)
+        history.endUndoGrouping()
+        #expect(effect.source == .both && view.left.marks[0].adopted && view.right.marks[0].adopted)
+        history.undo()
+        #expect(effect.blockID == nil && !view.left.marks[0].adopted && view.right.marks[0].adopted)
+        history.undo()
+        #expect(confirm.isEnabled && !view.left.marks[0].adopted && !view.right.marks[0].adopted)
+        arrow.mouseEntered(with: event)
+        view.update(draft: binding, lang: .en, enabled: true, wrapsLines: true)
+        view.layoutSubtreeIfNeeded()
+        #expect(effect.blockID == nil && !arrow.hovered)
+        history.beginUndoGrouping()
+        confirm.performClick(nil)
+        history.endUndoGrouping()
+        #expect(effect.source == .manual && !view.left.marks[0].adopted && !view.right.marks[0].adopted)
+        view.update(draft: binding, lang: .en, enabled: false, wrapsLines: true)
+        view.layoutSubtreeIfNeeded()
+        arrow.mouseEntered(with: event)
+        #expect(effect.blockID == nil && !arrow.isEnabled && !arrow.hovered)
+    }
+
+    @Test @MainActor func boundedChangeEmphasisPreservesUnicodeAndIgnoresUnchangedText() {
+        let plain = MergeBlockFeedback.changedRange(old: "at 03:25\n", new: "at 06:35\n", at: 10)
+        #expect(plain == NSRange(location: 14, length: 3))
+        let emoji = MergeBlockFeedback.changedRange(old: "x👩🏽‍🚀!", new: "x👩🏻‍🚀!", at: 0)
+        #expect(emoji == NSRange(location: 1, length: "👩🏻‍🚀".utf16.count))
+        #expect(MergeBlockFeedback.changedRange(old: "ok", new: "ok", at: 0) == nil)
+        #expect(MergeBlockFeedback.changedRange(old: "ok", new: String(repeating: "x", count: 5000), at: 0) == nil)
+    }
+
     @Test(arguments: ["8", "8123", "光🪐"])
     @MainActor func undoRestoresDecisionAndPermitsImmediateReselection(replacement: String) throws {
         let source = "<<<<<<< HEAD\n4\n||||||| base\n2\n=======\n5\n>>>>>>> side\n"

@@ -138,7 +138,8 @@ final class MergeThreePaneColumn: NSView {
     let textView = MergePaneTextView(frame: .zero)
     private(set) var marks: [Mark] = []
     private(set) var lines = MergeLineMap("")
-    private var buttons: [Int: NSButton] = [:]
+    private var buttons: [Int: MergeActionButton] = [:]
+    lazy var feedback = MergeBlockFeedback(frame: .zero)
     private var activeID: Int?
     private var lang: AppLanguage = .zhHans
     private var canReview = true
@@ -153,8 +154,10 @@ final class MergeThreePaneColumn: NSView {
     private var containerWidth: CGFloat = 0
     var rowCount: Int { visualCount }
     var largeDocument: Bool { lines.starts.count > 1_500 || (textView.textStorage?.length ?? 0) > 64 * 1024 }
-    private var lastY: CGFloat = 0
+    private var lastOrigin: NSPoint = .zero
     var onChoice: ((Int) -> Void)?
+    var onHover: ((Int, Bool) -> Void)?
+    var onScroll: (() -> Void)?
     var onVerticalScroll: (() -> Void)?
     override var isFlipped: Bool { true }
 
@@ -219,6 +222,7 @@ final class MergeThreePaneColumn: NSView {
         textView.layoutManager?.usesFontLeading = false
         textView.layoutManager?.delegate = spacing
         scroll.documentView = textView
+        if role == .result { addSubview(feedback) }
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
     }
@@ -451,8 +455,12 @@ final class MergeThreePaneColumn: NSView {
     }
 
     @objc private func scrolled() {
-        guard lastY != scrollY else { return }
-        lastY = scrollY
+        let origin = scroll.contentView.bounds.origin
+        guard origin != lastOrigin else { return }
+        let vertical = lastOrigin.y != origin.y
+        lastOrigin = origin
+        onScroll?()
+        guard vertical else { return }
         needsDisplay = true
         updateButtons()
         onVerticalScroll?()
@@ -463,6 +471,32 @@ final class MergeThreePaneColumn: NSView {
     func id(at offset: Int) -> Int? {
         let row = lines.row(at: offset)
         return marks.first { $0.row <= row && $0.lastRow >= row }?.id
+    }
+
+    func resetButtons() {
+        buttons.values.forEach { $0.resetInteraction() }
+    }
+
+    func showTarget(id: Int, source: MergeDraft.Resolution, preview: Bool, change: NSRange? = nil) {
+        guard role == .result, let mark = marks.first(where: { $0.id == id }) else { return }
+        let top = y(for: mark.displayRow) - scrollY
+        let rect = NSRect(x: actionWidth, y: top, width: max(0, bounds.width - actionWidth),
+                          height: CGFloat(max(1, mark.height)) * Self.lineHeight).intersection(bounds)
+        var fragments: [NSRect] = []
+        if !rect.isEmpty, let change, NSMaxRange(change) <= (textView.textStorage?.length ?? 0),
+           let manager = textView.layoutManager, let container = textView.textContainer {
+            let glyphs = manager.glyphRange(forCharacterRange: change, actualCharacterRange: nil)
+            let origin = textView.textContainerOrigin
+            manager.enumerateEnclosingRects(forGlyphRange: glyphs,
+                                            withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                            in: container) { [self] box, stop in
+                let local = textView.convert(box.offsetBy(dx: origin.x, dy: origin.y), to: self)
+                let visible = local.insetBy(dx: -1, dy: 0).intersection(scroll.frame).intersection(rect)
+                if !visible.isEmpty { fragments.append(visible) }
+                if fragments.count == 6 { stop.pointee = true }
+            }
+        }
+        feedback.show(id: id, source: source, in: rect, preview: preview, fragments: fragments)
     }
 
     private func updateButtons() {
@@ -476,20 +510,21 @@ final class MergeThreePaneColumn: NSView {
             if visible[mark.displayRow] == nil || activeID == mark.id { visible[mark.displayRow] = mark }
         }
         let ids = Set(visible.values.map(\.id))
-        for id in buttons.keys where !ids.contains(id) { buttons.removeValue(forKey: id)?.removeFromSuperview() }
+        for id in buttons.keys where !ids.contains(id) {
+            let button = buttons.removeValue(forKey: id)
+            button?.resetInteraction()
+            button?.removeFromSuperview()
+        }
         for mark in visible.values {
-            let button: NSButton
+            let button: MergeActionButton
             if let reused = buttons[mark.id] {
                 button = reused
             } else {
-                button = NSButton(title: "", target: self, action: #selector(choose(_:)))
+                button = MergeActionButton(direction: role == .ours ? 1 : role == .theirs ? -1 : 0)
+                button.target = self
+                button.action = #selector(choose(_:))
                 button.tag = mark.id
-                button.isBordered = false
-                button.bezelStyle = .inline
-                button.imagePosition = .imageOnly
-                button.imageScaling = .scaleProportionallyDown
-                button.setButtonType(.momentaryPushIn)
-                button.focusRingType = .exterior
+                button.onHover = { [weak self, id = mark.id] entered in self?.onHover?(id, entered) }
                 addSubview(button)
                 buttons[mark.id] = button
             }
@@ -511,12 +546,8 @@ final class MergeThreePaneColumn: NSView {
                     : lang.t("第 \(mark.id) 段已解决", "Conflict \(mark.id) resolved")
                 symbol = mark.resolution == .pending ? "circle.dashed" : "checkmark.circle.fill"
             }
-            button.isEnabled = canReview && (role == .result ? mark.resolution == .pending : !mark.crossedBoundary)
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
-            button.contentTintColor = tint(mark)
-            button.toolTip = title
-            button.setAccessibilityLabel(title)
+            let enabled = canReview && (role == .result ? mark.resolution == .pending : !mark.crossedBoundary)
+            button.configure(symbol: symbol, tint: tint(mark), label: title, enabled: enabled)
         }
     }
 
