@@ -52,6 +52,11 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
             column.onVerticalScroll = { [weak self, weak column] in
                 if let column { self?.synchronize(from: column) }
             }
+            column.onScroll = { [weak self] in self?.clearFeedback() }
+            let source: MergeDraft.Resolution = column === left ? .ours : column === right ? .theirs : .manual
+            column.onHover = { [weak self] id, entered in
+                self?.hover(id: id, source: source, entered: entered)
+            }
         }
         left.onChoice = { [weak self] id in self?.accept(.ours, id: id) }
         right.onChoice = { [weak self] id in self?.accept(.theirs, id: id) }
@@ -90,6 +95,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
     func detach() {
         detached = true
         cancelResize()
+        clearFeedback()
         center.textView.textStorage?.delegate = nil
         columns.forEach { $0.textView.delegate = nil }
         history.removeAllActions()
@@ -101,6 +107,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         guard value.documentID == documentID, !detached else { return }
         binding = draft
         if self.split != split || self.wrapsLines != wrapsLines {
+            clearFeedback()
             self.split = split
             self.wrapsLines = wrapsLines
             needsLayout = true
@@ -109,6 +116,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         let locate = value.navigationRevision != navigation
         if changed || locate { cancelResize() }
         guard changed || locate || value.activeBlockID != activeID || self.lang != lang || self.enabled != enabled else { return }
+        clearFeedback()
         self.lang = lang
         self.enabled = enabled
         applying = true
@@ -181,6 +189,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         let height = max(0, bounds.height - barHeight)
         let resizing = !lastWidths.isEmpty && lastWidths != widths
         let toggling = wrapsLines != center.wrapsLines
+        if resizing || toggling || height != center.bounds.height { clearFeedback() }
         if toggling || !wrapsLines {
             cancelResize()
         } else if resizing && columns.contains(where: \.largeDocument) {
@@ -322,6 +331,22 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         }
     }
 
+    private func clearFeedback() {
+        center.feedback.clear()
+        columns.forEach { $0.resetButtons() }
+    }
+
+    private func hover(id: Int, source: MergeDraft.Resolution, entered: Bool) {
+        if !entered {
+            let effect = center.feedback
+            if effect.preview && effect.blockID == id && effect.source == source { effect.clear() }
+            return
+        }
+        guard let value = current, let anchor = value.anchors.first(where: { $0.id == id }),
+              anchor.resolution != source else { return }
+        center.showTarget(id: id, source: source, preview: true)
+    }
+
     @objc private func review(_ sender: NSButton) {
         if let activeID { accept(sender === both ? .both : .manual, id: activeID) }
     }
@@ -334,6 +359,10 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
 
     func accept(_ choice: MergeDraft.Resolution, id: Int, overwrite: Bool = false) {
         guard var draft = current, let anchor = draft.anchors.first(where: { $0.id == id }) else { return }
+        clearFeedback()
+        if choice == .manual && anchor.resolution != .pending { return }
+        if choice == anchor.resolution && !anchor.edited &&
+            (choice != .both || anchor.block.choice != .bothTheirsFirst) { return }
         if choice != .manual && anchor.edited && !overwrite && !anchor.crossedBoundary {
             guard let window else { return }
             let check = NSAlert()
@@ -349,9 +378,13 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
             return
         }
         guard let inverse = draft.choose(choice, for: id, replacingEdits: overwrite) else { return }
+        if anchor.resolution == .both && choice == .both {
+            let replacement = (draft.text as NSString).substring(with: inverse.range)
+            if replacement.utf8.elementsEqual(inverse.replacement.utf8) { return }
+        }
         let origin = choice == .ours ? left : choice == .theirs ? right : center
         let y = origin.marks.first { $0.id == id }.map { origin.y(for: $0.displayRow) - origin.scrollY }
-        publish(draft, inverse: inverse, typed: false, preferredY: y)
+        publish(draft, inverse: inverse, typed: false, preferredY: y, accepted: choice)
     }
 
     private func restore(_ edit: MergeDraft.UndoEdit) {
@@ -359,13 +392,19 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         publish(draft, inverse: inverse, typed: false)
     }
 
-    private func publish(_ draft: MergeDraft, inverse: MergeDraft.UndoEdit, typed: Bool, preferredY: CGFloat? = nil) {
+    private func publish(_ draft: MergeDraft, inverse: MergeDraft.UndoEdit, typed: Bool,
+                         preferredY: CGFloat? = nil, accepted: MergeDraft.Resolution? = nil) {
         cancelResize()
+        clearFeedback()
         applying = true
         defer { applying = false }
+        var change: NSRange?
         let replaced = NSRange(location: inverse.range.location, length: inverse.replacement.utf16.count)
         if replaced.length > 0 || inverse.range.length > 0 {
             let value = (draft.text as NSString).substring(with: inverse.range)
+            if accepted != nil {
+                change = MergeBlockFeedback.changedRange(old: inverse.replacement, new: value, at: inverse.range.location)
+            }
             center.apply(replaced, replacement: value, alreadyInStorage: typed)
         }
         history.registerUndo(withTarget: self) { owner in owner.restore(inverse) }
@@ -380,6 +419,9 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
                 center.textView.scrollRangeToVisible(center.textView.selectedRange())
             } else {
                 locateActiveBlock(preferredY: preferredY)
+                if let accepted, let id = draft.activeBlockID {
+                    center.showTarget(id: id, source: accepted, preview: false, change: change)
+                }
             }
         }
     }
@@ -413,6 +455,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
               let column = columns.first(where: { $0.textView === text }),
               let id = column.id(at: text.selectedRange().location), id != activeID else { return }
         draft.activate(id)
+        clearFeedback()
         binding.wrappedValue = draft
         present(draft)
     }
