@@ -151,7 +151,7 @@ struct MergeReviewSheet: View {
             let invalidated = !session.matches(model.mergeReviewState)
             let readOnly = invalidated || session.detachedPaths.contains(document.snapshot.parsed.path)
             VStack(spacing: 0) {
-                MergeReviewHeadings(document: document, status: invalidated ? .init() : model.statusSummary,
+                MergeReviewHeadings(document: document, status: invalidated ? .init(currentBranch: "") : model.statusSummary,
                                     operation: invalidated ? nil : model.operationInProgress, lang: lang, split: split, readOnly: readOnly)
                 GlassHairlineDivider()
                 if invalidated {

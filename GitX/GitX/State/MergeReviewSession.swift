@@ -220,12 +220,18 @@ final class MergeReviewSession: Identifiable {
 
     @discardableResult
     func save(_ document: MergeReviewDocument, in model: RepositoryWorkspaceModel) async -> Bool {
-        guard canWrite(in: model.mergeReviewState) else { return false }
-        return await save(document) { snapshot, text in
+        let before = model.mergeReviewState
+        guard canWrite(in: before) else { return false }
+        let saved = await save(document) { snapshot, text in
             _ = try await model.saveMergeReview(snapshot, result: text, repoPath: repoPath)
             let state = model.mergeReviewState
             return matches(state) ? state.files : []
         }
+        // Observation can deliver a watcher update during the write, while sync
+        // is intentionally paused. Reconcile it even when the write failed.
+        let latest = model.mergeReviewState
+        if !matches(latest) || (!saved && latest != before) { sync(with: latest) }
+        return saved
     }
 
     @discardableResult
