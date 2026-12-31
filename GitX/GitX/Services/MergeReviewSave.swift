@@ -41,7 +41,6 @@ extension MergeReviewSource {
         }
         try await verifyOriginal()
         let name = "gitx-merge-index-\(UUID())"
-        let alternate = git.dir + "/" + name
         let copy = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard copy >= 0 else { throw MergeReviewError.notSaved }
         defer {
@@ -51,28 +50,7 @@ extension MergeReviewSource {
         guard stillCurrent(), fcopyfile(index, copy, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_STAT)) == 0 else {
             throw MergeReviewError.changed
         }
-        do {
-            let blob = try await git.run(["hash-object", "-w", "--path=\(git.path)", "--stdin"], input: content)
-            let oid = String(decoding: blob, as: UTF8.self).trimmingCharacters(in: .newlines)
-            guard oid.count == stages[2]?.oid.count, oid.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-                throw MergeReviewError.notSaved
-            }
-            let mode = try await stagedMode()
-            guard stillCurrent() else { throw MergeReviewError.changed }
-            // --cacheinfo without --add requires an existing entry, even if the
-            // alternate disappears. The entire literal name follows the second comma.
-            try await git.run(["update-index", "--cacheinfo", "\(mode),\(oid),\(git.path)"], index: alternate)
-            let staged = try await git.run(["ls-files", "-s", "-z", "--", git.path], index: alternate)
-            guard staged.elementsEqual("\(mode) \(oid) 0\t\(git.path)\0".utf8) else { throw MergeReviewError.notSaved }
-        } catch let error as MergeReviewError {
-            throw error
-        } catch {
-            try Task.checkCancellation()
-            throw MergeReviewError.notSaved
-        }
-        // A clean filter or a hook may have run during preparation.
-        try await verifyOriginal()
-        try install(content, indexDir: dir, prepared: name, stillCurrent: stillCurrent)
+        try await install(content, indexDir: dir, prepared: name, stillCurrent: stillCurrent)
     }
 
     private func verifyOriginal() async throws {
@@ -84,19 +62,27 @@ extension MergeReviewSource {
         }
     }
 
-    /// When the executable bit is unreliable, Git add keeps the mode of stage 2.
-    private func stagedMode() async throws -> String {
-        let disk = original.mode & S_IXUSR == 0 ? "100644" : "100755"
-        guard let ours = stages[2]?.mode, ours != disk else { return disk }
-        let value = try await git.run(["config", "--type=bool", "--default=true", "--get", "core.fileMode"])
-        return value.elementsEqual("false\n".utf8) ? ours : disk
+    private func stageWorkingFile(in alternate: String) async throws {
+        // Stage the installed inode, including its stat data, via the literal path.
+        // --cacheinfo leaves zero timestamps, which breaks an immediate merge --abort.
+        // --update requires an existing entry and respects the stage-2 mode if
+        // core.fileMode is off. A missing private index cannot add a new path.
+        // A post-index-change hook must not mutate this private copy behind our back.
+        try await git.run(["-c", "core.hooksPath=/dev/null", "add", "--update", "--", git.path], index: alternate)
+        let staged = try await git.run(["ls-files", "-s", "-z", "--", git.path], index: alternate)
+        guard let tab = staged.firstIndex(of: 9),
+              staged[(tab + 1)...].elementsEqual((git.path + "\0").utf8) else { throw MergeReviewError.notSaved }
+        let fields = String(decoding: staged[..<tab], as: UTF8.self).split(separator: " ")
+        guard fields.count == 3, ["100644", "100755"].contains(fields[0]), fields[2] == "0" else {
+            throw MergeReviewError.notSaved
+        }
     }
 
     private func matchesOriginal() throws -> Bool {
         try git.operation() == operation && MergeReviewFile(repo: git.repo, path: git.path) == original
     }
 
-    private func install(_ content: Data, indexDir: Int32, prepared: String, stillCurrent: () -> Bool) throws {
+    private func install(_ content: Data, indexDir: Int32, prepared: String, stillCurrent: () -> Bool) async throws {
         let root = open(git.repo, O_DIRECTORY | O_RDONLY | O_CLOEXEC)
         guard root >= 0 else { throw MergeReviewError.changed }
         defer { close(root) }
@@ -126,15 +112,27 @@ extension MergeReviewSource {
         // rename. Swap instead, then verify the displaced inode before committing.
         func swap() -> Bool { renameatx_np(parent, temp, parent, name, UInt32(RENAME_SWAP)) == 0 }
         guard swap() else { throw MergeReviewError.notSaved }
-        let unchanged = (try? MergeReviewFile(parent: parent, path: temp)) == original &&
-            (try? MergeReviewFile(repo: git.repo, path: git.path)) == candidate && (try? git.operation()) == operation
-        if unchanged, stillCurrent(), renameat(indexDir, prepared, indexDir, "index") == 0 { return }
-
-        // Never roll back over an editor's newer contents.
-        guard (try? MergeReviewFile(parent: parent, path: name)) == candidate, swap() else {
-            removeTemp = false
-            throw MergeReviewError.interrupted
+        func unchanged() -> Bool {
+            (try? MergeReviewFile(parent: parent, path: temp)) == original &&
+                (try? MergeReviewFile(repo: git.repo, path: git.path)) == candidate &&
+                (try? git.operation()) == operation && stillCurrent()
         }
-        throw unchanged ? MergeReviewError.notSaved : MergeReviewError.changed
+        do {
+            guard unchanged() else { throw MergeReviewError.changed }
+            try await stageWorkingFile(in: git.dir + "/" + prepared)
+            // A clean filter can run arbitrary work. Recheck the original index,
+            // its lock, the displaced file and the new working file afterwards.
+            guard try await git.stages() == stages, unchanged() else { throw MergeReviewError.changed }
+            try Task.checkCancellation()
+            guard renameat(indexDir, prepared, indexDir, "index") == 0 else { throw MergeReviewError.notSaved }
+        } catch {
+            // Never roll back over an editor's newer contents.
+            guard (try? MergeReviewFile(parent: parent, path: name)) == candidate, swap() else {
+                removeTemp = false
+                throw MergeReviewError.interrupted
+            }
+            try Task.checkCancellation()
+            throw (error as? MergeReviewError) ?? MergeReviewError.notSaved
+        }
     }
 }
