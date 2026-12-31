@@ -61,6 +61,49 @@ struct MergeReviewWorkspaceTests {
         }
     }
 
+    @Test func invalidUTF8RequiresExternalResolutionAndStagesOnlyTheOriginalBytes() async throws {
+        try await withConflict { demo, model in
+            let change = try #require(model.selectedFile)
+            let prefix = Data([0x63, 0x61, 0x66, 0xe9, 0x0a])
+            let invalid = prefix + Data("<<<<<<< HEAD\ngreen\n=======\ngold\n>>>>>>> autumn\n".utf8)
+            try await reload(invalid, in: demo, model: model)
+            let file = try #require(model.activeConflictFile)
+            #expect(model.inlineEncodingUnsupported && !file.isBinary && file.segments.isEmpty)
+            let before = try await demo.git("ls-files", "-u")
+            model.resolveAllConflictBlocks(with: .ours)
+            await model.saveAndStageResolvedConflict()
+            #expect(model.errorMessage?.contains("UTF-8") == true && !model.inlineConflictChanged)
+            await model.markConflictedFileResolved(change)
+            try await waitForInlineLoad(model)
+            #expect(try Data(contentsOf: demo.file) == invalid)
+            #expect(try await demo.git("ls-files", "-u") == before)
+
+            let external = prefix + Data("violet\n".utf8)
+            try external.write(to: demo.file)
+            let expected = try await demo.git("hash-object", "--", demo.path)
+            await model.markConflictedFileResolved(change)
+            #expect(!model.hasConflicts && !model.inlineEncodingUnsupported && model.errorMessage == nil)
+            #expect(try Data(contentsOf: demo.file) == external)
+            #expect(try await demo.git("rev-parse", ":\(demo.path)") == expected)
+        }
+    }
+
+    @Test func binaryAndRecheckedUTF8KeepTheirOriginalEditors() async throws {
+        try await withConflict { demo, model in
+            try await reload(Data([0xff, 0xff, 0x00]), in: demo, model: model)
+            #expect(model.activeConflictFile?.isBinary == true && !model.inlineEncodingUnsupported)
+            try await reload(Data([0xff, 0xff]), in: demo, model: model)
+            #expect(model.inlineEncodingUnsupported)
+            let original = "🍑\r\n<<<<<<< HEAD\r\ngreen\r\n=======\r\ngold\r\n>>>>>>> autumn\r\nend"
+            try await reload(Data(original.utf8), in: demo, model: model)
+            #expect(!model.inlineEncodingUnsupported && model.activeConflictFile?.totalConflictCount == 1)
+            model.resolveAllConflictBlocks(with: .custom("紫色"))
+            await model.saveAndStageResolvedConflict()
+            #expect(!model.hasConflicts && model.errorMessage == nil)
+            #expect(try Data(contentsOf: demo.file) == Data("🍑\r\n紫色\r\nend".utf8))
+        }
+    }
+
     @Test func abortReportsGitFailureWithoutLosingExistingChoices() async throws {
         try await withConflict { demo, model in
             let before = try #require(model.activeConflictFile)
@@ -87,6 +130,17 @@ struct MergeReviewWorkspaceTests {
         func git(_ args: String...) async throws -> String {
             try await runner.run(args: ["--literal-pathspecs"] + args, in: root.path).stdout
         }
+    }
+
+    private func reload(_ data: Data, in demo: Demo, model: RepositoryWorkspaceModel) async throws {
+        try data.write(to: demo.file)
+        model.loadConflictFile(for: try #require(model.selectedFile), force: true)
+        try await waitForInlineLoad(model)
+    }
+
+    private func waitForInlineLoad(_ model: RepositoryWorkspaceModel) async throws {
+        for _ in 0..<500 where model.isLoadingConflict { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(!model.isLoadingConflict)
     }
 
     private func withConflict(_ body: (Demo, RepositoryWorkspaceModel) async throws -> Void) async throws {
@@ -124,7 +178,7 @@ struct MergeReviewWorkspaceTests {
         defer { model.stopWatching(); withExtendedLifetime(store) {} }
         await model.refreshStatusAndChanges()
         try #require(model.conflictedFiles.map(\.path) == [demo.path])
-        for _ in 0..<300 where model.isLoadingConflict { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForInlineLoad(model)
         try #require(model.activeConflictFile?.totalConflictCount == 1)
         model.resolveAllConflictBlocks(with: .custom("violet"))
         try await body(demo, model)

@@ -174,11 +174,13 @@ final class RepositoryWorkspaceModel {
             if activeConflictFile == nil {
                 inlineSource = nil
                 inlineConflictChanged = false
+                inlineEncodingUnsupported = false
             }
         }
     }
     @ObservationIgnored private var inlineSource: MergeReviewSource?
     private(set) var inlineConflictChanged = false
+    private(set) var inlineEncodingUnsupported = false
     var isLoadingConflict: Bool = false
 
     private(set) var conflictedFiles: [GitFileChange] = []
@@ -805,12 +807,13 @@ final class RepositoryWorkspaceModel {
         let repoPath = repository.path
         let filePath = file.path
         conflictLoadTask = Task { [weak self] in
-            let (parsed, source) = await Self.readInlineConflict(repo: repoPath, file: file)
+            let result = await Self.readInlineConflict(repo: repoPath, file: file)
             guard !Task.isCancelled, let self, self.repository.path == repoPath,
                   self.selectedFile?.path == filePath else { return }
-            self.inlineSource = source
+            self.inlineSource = result.source
             self.inlineConflictChanged = false
-            self.activeConflictFile = parsed
+            self.inlineEncodingUnsupported = result.unsupportedEncoding
+            self.activeConflictFile = result.parsed
             self.isLoadingConflict = false
         }
     }
@@ -818,16 +821,26 @@ final class RepositoryWorkspaceModel {
     // Read the worktree bytes and the unmerged entries together. Loading the
     // side blobs and aligning blocks is only necessary in Conflict Details.
     private nonisolated static func readInlineConflict(repo: String, file: GitFileChange) async
-        -> (ParsedConflictFile, MergeReviewSource?) {
-        if file.conflictKind?.isDeleteModify != true,
-           let source = try? await MergeReviewSource(repoPath: repo, path: file.path, runner: .shared) {
-            let data = source.original.bytes
-            if !data.prefix(4096).contains(0) {
-                let parsed = ConflictParser.parse(text: String(decoding: data, as: UTF8.self), path: file.path)
-                return (parsed, source)
-            }
+        -> (parsed: ParsedConflictFile, source: MergeReviewSource?, unsupportedEncoding: Bool) {
+        func placeholder(binary: Bool = false, exists: Bool = true) -> ParsedConflictFile {
+            ParsedConflictFile(path: file.path, lineEnding: "\n", hasTrailingNewline: false,
+                               isBinary: binary, existsOnDisk: exists, segments: [])
         }
-        return (ConflictParser.loadFromDisk(repoPath: repo, filePath: file.path), nil)
+        let url = URL(fileURLWithPath: repo).appendingPathComponent(file.path)
+        if file.conflictKind?.isDeleteModify == true {
+            return (placeholder(exists: FileManager.default.fileExists(atPath: url.path)), nil, false)
+        }
+        let source = try? await MergeReviewSource(repoPath: repo, path: file.path, runner: .shared)
+        guard let data = source?.original.bytes ?? (try? Data(contentsOf: url)) else {
+            return (placeholder(exists: false), nil, false)
+        }
+        if data.prefix(4096).contains(0) { return (placeholder(binary: true), nil, false) }
+        // A replacement character in *any* segment would corrupt the file on save.
+        // Keep only the path for external resolution, never a writable snapshot.
+        guard let text = String(data: data, encoding: .utf8) else {
+            return (placeholder(), nil, true)
+        }
+        return (ConflictParser.parse(text: text, path: file.path), source, false)
     }
 
     func reloadInlineConflict(_ file: GitFileChange) {
@@ -868,6 +881,11 @@ final class RepositoryWorkspaceModel {
 
     func saveAndStageResolvedConflict() async {
         guard !isBusy, !isLoadingConflict, let conflictFile = activeConflictFile else { return }
+        guard !inlineEncodingUnsupported else {
+            errorMessage = L10n.t("无法按 UTF-8 无损读取文件。请在外部编辑器中解决冲突后再标记为已解决。",
+                                  "This file is not valid UTF-8. Resolve it in an external editor, then mark it as resolved.")
+            return
+        }
         guard !inlineConflictChanged, let source = inlineSource,
               source.git.repo.utf8.elementsEqual(repository.path.utf8),
               source.git.path.utf8.elementsEqual(conflictFile.path.utf8),
@@ -959,16 +977,8 @@ final class RepositoryWorkspaceModel {
     }
 
     func markConflictedFileResolved(_ file: GitFileChange) async {
-        let onDisk = ConflictParser.loadFromDisk(repoPath: repository.path, filePath: file.path)
-        if onDisk.existsOnDisk && !onDisk.isBinary && onDisk.totalConflictCount > 0 {
-            appStore?.showToast(
-                L10n.t("文件中仍有 \(onDisk.totalConflictCount) 处冲突标记，请先解决后再标记", "\(onDisk.totalConflictCount) conflict marker(s) remain in this file"),
-                isError: true
-            )
-            loadConflictFile(for: file, force: true)
-            return
-        }
-
+        guard !isBusy, !isLoadingConflict else { return }
+        let repo = repository.path
         isBusy = true
         busyMessage = L10n.t("正在标记为已解决...", "Marking as resolved...")
         errorMessage = nil
@@ -977,11 +987,28 @@ final class RepositoryWorkspaceModel {
             busyMessage = ""
         }
 
+        // This is a read-only marker check, including for non-UTF-8 files.
+        // Stage the external editor's file directly; never render the check back to disk.
+        let (exists, count) = await Task.detached(priority: .userInitiated) {
+            let onDisk = ConflictParser.loadFromDisk(repoPath: repo, filePath: file.path)
+            return (onDisk.existsOnDisk, onDisk.totalConflictCount)
+        }.value
+        guard repository.path == repo, selectedFile?.path == file.path else { return }
+        if count > 0 {
+            appStore?.showToast(
+                L10n.t("文件中仍有 \(count) 处冲突标记，请先解决后再标记", "\(count) conflict marker(s) remain in this file"),
+                isError: true
+            )
+            loadConflictFile(for: file, force: true)
+            return
+        }
         do {
-            if onDisk.existsOnDisk {
-                try await GitService.stageFile(at: repository.path, filePath: file.path)
+            if exists {
+                try await GitService.stageFile(at: repo, filePath: file.path)
+            } else if inlineEncodingUnsupported {
+                throw MergeReviewError.changed
             } else {
-                try await GitService.resolveConflictByDeleting(at: repository.path, filePath: file.path)
+                try await GitService.resolveConflictByDeleting(at: repo, filePath: file.path)
             }
             activeConflictFile = nil
             await refreshStatusAndChanges()

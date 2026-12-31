@@ -86,7 +86,7 @@ struct ConflictResolverView: View {
                         subtitle: lang.t("二进制文件无法按文本块合并，请选择保留哪一侧的版本。", "Binary files cannot be merged line-by-line. Choose which version to keep.")
                     )
                 } else if parsed.totalConflictCount == 0 {
-                    alreadyCleanedView
+                    externalResolutionView
                 } else {
                     textBlocksBody(parsed)
                     GlassHairlineDivider()
@@ -225,21 +225,27 @@ struct ConflictResolverView: View {
 
     // MARK: - Externally Resolved Card
 
-    private var alreadyCleanedView: some View {
-        VStack(spacing: 15) {
+    private var externalResolutionView: some View {
+        let external = model.inlineEncodingUnsupported
+        let tint = external ? Color.orange : Color(hex: 0x10B981)
+        return VStack(spacing: 15) {
             ZStack {
                 Circle()
-                    .fill(Color(hex: 0x10B981).opacity(scheme == .dark ? 0.22 : 0.13))
+                    .fill(tint.opacity(scheme == .dark ? 0.22 : 0.13))
                     .frame(width: 54, height: 54)
-                Image(systemName: "checkmark.seal.fill")
+                Image(systemName: external ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
                     .font(.system(size: 26))
-                    .foregroundStyle(Color(hex: 0x10B981))
+                    .foregroundStyle(tint)
             }
 
             VStack(spacing: 5) {
-                Text(lang.t("未检测到残留冲突标记", "No Conflict Markers Found"))
+                Text(external ? lang.t("无法按 UTF-8 无损读取文件", "This File Isn’t Valid UTF-8")
+                              : lang.t("未检测到残留冲突标记", "No Conflict Markers Found"))
                     .font(.system(size: 16, weight: .bold, design: .rounded))
-                Text(lang.t("文件似乎已在外部编辑器中清理完成，点击下方按钮将其暂存并标记为已解决。", "This file looks clean. Stage it to mark the conflict resolved."))
+                Text(external
+                     ? lang.t("请在外部编辑器中按原编码解决冲突并保存，然后在这里标记为已解决。暂存时不会改写文件。",
+                              "Resolve and save the file in its original encoding in an external editor. Then mark it as resolved here to stage it without rewriting it.")
+                     : lang.t("文件似乎已在外部编辑器中清理完成，点击下方按钮将其暂存并标记为已解决。", "This file looks clean. Stage it to mark the conflict resolved."))
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -251,12 +257,13 @@ struct ConflictResolverView: View {
                     model.loadConflictFile(for: file, force: true)
                 }
                 .buttonStyle(GlassSecondaryButtonStyle(size: .regular))
+                .disabled(model.isBusy || model.isLoadingConflict)
 
                 Button(lang.t("标记为已解决并暂存", "Mark Resolved & Stage")) {
                     Task { await model.markConflictedFileResolved(file) }
                 }
                 .buttonStyle(GlassPrimaryButtonStyle(size: .regular))
-                .disabled(model.isBusy)
+                .disabled(model.isBusy || model.isLoadingConflict)
             }
         }
         .padding(28)
