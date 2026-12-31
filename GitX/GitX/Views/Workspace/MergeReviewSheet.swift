@@ -9,12 +9,7 @@ struct MergeReviewSheet: View {
     @State private var confirmation: Action?
     @State private var wrapsLines = false
     @State private var input = MergeReviewInput()
-    @State private var feedback: Feedback?
-
-    private enum Feedback {
-        case composing(document: UUID)
-        case staged(path: String, nextRequest: UUID)
-    }
+    @State private var staged: (path: String, nextRequest: UUID)?
 
     private enum Action {
         case close
@@ -140,7 +135,7 @@ struct MergeReviewSheet: View {
                     get: { document.draft },
                     set: { if !session.isSaving, session.current === document { document.draft = $0 } }
                 ), lang: lang, split: split, wrapsLines: wrapsLines)
-                .onChange(of: document.draft.revision) { if feedback != nil { feedback = nil } }
+                .onChange(of: document.draft.revision) { if staged != nil { staged = nil } }
                 .id(document.draft.documentID)
             }
         } else if let error = session.loadError, let file = session.request?.file {
@@ -191,19 +186,15 @@ struct MergeReviewSheet: View {
             if session.isSaving {
                 ProgressView().controlSize(.small)
                 Text(lang.t("正在保存…", "Saving…"))
-            } else if case .composing(let id) = feedback, session.current?.draft.documentID == id {
-                Label(lang.t("请先完成或取消输入法组字，再保存。", "Finish or cancel text composition before saving."),
-                      systemImage: "keyboard")
-                    .font(.callout)
-            } else if case .staged(let path, let id) = feedback, id == session.request?.id {
-                let name = (path as NSString).lastPathComponent
+            } else if let staged, staged.nextRequest == session.request?.id {
+                let name = (staged.path as NSString).lastPathComponent
                 let count = session.files.count - session.detachedPaths.count
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     Text(lang.t("已暂存 \(name)", "Staged \(name)"))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .help(path)
+                        .help(staged.path)
                     Text(lang.t("· 剩余 \(count) 个冲突文件", count == 1 ? "· 1 file remaining" : "· \(count) files remaining"))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -223,12 +214,9 @@ struct MergeReviewSheet: View {
                 .disabled(session.isSaving)
             Button(lang.t("保存并暂存当前文件", "Save & Stage File")) {
                 guard let document = session.current, canWrite else { return }
-                // NSTextStorage includes provisional input before the user picks a candidate.
-                guard !input.hasMarkedText else {
-                    feedback = .composing(document: document.draft.documentID)
-                    return
-                }
-                feedback = nil
+                // The editor owns the live input hint. Cancelling composition need not change the draft.
+                guard !input.hasMarkedText else { return }
+                staged = nil
                 Task {
                     await session.save(document) { snapshot, result in
                         try await model.saveMergeReview(snapshot, result: result, repoPath: session.repoPath)
@@ -237,7 +225,7 @@ struct MergeReviewSheet: View {
                         dismiss()
                     } else if document.saveError == nil, let next = session.request,
                               session.documents[document.snapshot.parsed.path] == nil {
-                        feedback = .staged(path: document.snapshot.parsed.path, nextRequest: next.id)
+                        staged = (document.snapshot.parsed.path, next.id)
                     }
                 }
             }

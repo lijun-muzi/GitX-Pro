@@ -51,6 +51,13 @@ struct MergeReviewWindowTests {
         #expect(editor.markedRange() == NSRange(location: 0, length: 3))
         editor.insertText("云", replacementRange: editor.markedRange())
         #expect(!input.hasMarkedText && editor.string == "云")
+        // Cancelling restores the same text without publishing a new draft revision.
+        let original = editor.string
+        let implicit = NSRange(location: NSNotFound, length: 0)
+        editor.setMarkedText("yu", selectedRange: NSRange(location: 2, length: 0), replacementRange: implicit)
+        #expect(input.hasMarkedText && !separate.hasMarkedText)
+        editor.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: implicit)
+        #expect(!input.hasMarkedText && editor.string == original)
         input.host = nil
         #expect(!input.hasMarkedText)
     }
