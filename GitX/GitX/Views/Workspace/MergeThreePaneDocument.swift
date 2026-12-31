@@ -210,8 +210,8 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
 
     private func updateStatus() {
         guard composition == nil else { return }
-        let pending = wrapsLines && !center.wrapsLines
-        let value = pending ? lang.t("正在换行，可继续编辑", "Wrapping lines. You can keep editing.") + "  ·  " + blockStatus
+        let pending = wrapsLines != center.wrapsLines
+        let value = pending ? lang.t("正在排版，可继续编辑", "Updating layout. You can keep editing.") + "  ·  " + blockStatus
                             : blockStatus
         guard value != status.stringValue else { return }
         status.stringValue = value
@@ -245,12 +245,13 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         let resizing = !lastWidths.isEmpty && (lastWidths != widths || lastClipWidths != clips)
         let toggling = wrapsLines != center.wrapsLines
         if resizing || heightChanged { clearFeedback() }
-        if resizing || !wrapsLines { cancelResize() }
+        if resizing { cancelResize() }
         lastWidths = widths
         lastClipWidths = clips
-        let staging = wrapsLines && widths.allSatisfy { $0 > 0 } && (toggling
-            ? columns.contains(where: \.largeDocument)
-            : measuredWidths != clips && columns.contains(where: \.shouldStageResize))
+        let staging = widths.allSatisfy { $0 > 0 } && (toggling
+            ? columns.contains(where: \.largeDocument) && (wrapsLines || columns.contains(where: \.needsStagedUnwrap))
+            : wrapsLines && measuredWidths != clips && columns.contains(where: \.shouldStageResize))
+        if !staging { cancelResize() }
         let reflow = !staging && (toggling || (wrapsLines && measuredWidths != clips))
         let position = reflow && !locateOnLayout ? center.viewport() : nil
         for column in columns where column.bounds.width > 0 {
@@ -290,32 +291,36 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
 
     private func scheduleResize(_ widths: [CGFloat]) {
         let expected = revision
+        let wrap = wrapsLines
         resizeTask = Task { @MainActor [weak self] in
             // Coalesce events from the same frame. Each turn then advances
             // the changed columns in rotation for at most a few milliseconds.
             try? await Task.sleep(nanoseconds: 16_000_000)
             guard !Task.isCancelled, let panes = self?.columns else { return }
             var work = panes.map { pane in
-                pane.textView.textContainer?.containerSize.width == pane.wrapWidth ? nil : MergeThreePaneReflow(pane)
+                wrap && pane.textView.textContainer?.containerSize.width == pane.wrapWidth
+                    ? nil : MergeThreePaneReflow(pane, wrapping: wrap)
             }
             defer { work.forEach { $0?.discard() } }
-            await MergeThreePaneReflow.typeset(work)
+            // Unwrapped row counts are known from the logical line map.
+            // Prepare the final spacing immediately and typeset only once.
+            if wrap { await MergeThreePaneReflow.typeset(work) }
             guard !Task.isCancelled else { return }
             // Different wrapping can add or remove virtual spacing even in
             // the third, unchanged column. Prepare that spacing before the
             // swap too, so restoring a scrolled viewport never lays out a tail.
             let metrics = panes.indices.map { work[$0]?.geometry ?? panes[$0].geometry }
-            let plans = Self.alignment(metrics, wrapped: true).plans
+            let plans = Self.alignment(metrics, wrapped: wrap).plans
             for i in panes.indices where panes[i].padding != plans[i] {
                 if work[i] == nil && panes[i].spacing.before != panes[i].spacingOffsets(for: plans[i]) {
-                    work[i] = MergeThreePaneReflow(panes[i])
+                    work[i] = MergeThreePaneReflow(panes[i], wrapping: wrap)
                 }
                 work[i]?.align(to: plans[i])
             }
             await MergeThreePaneReflow.typeset(work)
             guard let self, !Task.isCancelled else { return }
             self.resizeTask = nil
-            guard !self.detached, !self.composing, self.wrapsLines, self.lastClipWidths == widths,
+            guard !self.detached, !self.composing, self.wrapsLines == wrap, self.lastClipWidths == widths,
                   self.revision == expected else { return }
             guard self.columns.map(\.wrapWidth) == widths else {
                 self.needsLayout = true

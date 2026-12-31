@@ -66,6 +66,18 @@ struct MergePanePadding: Equatable {
     }
 
     func extra(at row: Int) -> Int { displayRow(for: row) - row }
+
+    // TextKit moves the unedited suffix with its existing paragraph spacing.
+    // Move its row keys too, instead of invalidating every subsequent gap.
+    mutating func shift(after first: Int, through last: Int, by delta: Int) {
+        guard delta != 0 else { return }
+        var moved = MergePanePadding()
+        for gap in gaps where gap.row <= first || gap.row > last {
+            let row = gap.row <= first ? gap.row : gap.row + delta
+            moved.pad(before: row, from: 0, to: moved.total + gap.height)
+        }
+        self = moved
+    }
 }
 
 final class MergeParagraphSpacing: NSObject, NSLayoutManagerDelegate {
@@ -193,6 +205,7 @@ final class MergeThreePaneColumn: NSView {
     private var metricsChanged = true
     private struct LineEdit {
         let row: Int
+        var last: Int
         let height: Int
     }
     private var editingLine: LineEdit?
@@ -203,6 +216,7 @@ final class MergeThreePaneColumn: NSView {
     var rowCount: Int { visualCount }
     var largeDocument: Bool { lines.starts.count > 1_500 || (textView.textStorage?.length ?? 0) > 64 * 1024 }
     var shouldStageResize: Bool { lines.starts.count > 160 || (textView.textStorage?.length ?? 0) > 12 * 1024 }
+    var needsStagedUnwrap: Bool { scrollY > Self.lineHeight * 80 || unwrappedX > 0 }
     var wrapWidth: CGFloat { max(1, scroll.contentSize.width - textView.textContainerInset.width * 2) }
     private var lastOrigin: NSPoint = .zero
     private var lastClipWidth: CGFloat = 0
@@ -299,16 +313,19 @@ final class MergeThreePaneColumn: NSView {
     }
 
     /// Capture the old height *before* NSTextStorage invalidates its glyphs.
-    /// Repeated input into one paragraph only needs that paragraph measured.
+    /// Pressing Return, pasting a few lines and undoing them only need the
+    /// touched paragraphs measured. Keep a full pass for bulk replacements.
     func willEdit(_ range: NSRange) {
         editingLine = nil
         guard wrapsLines, range.location != NSNotFound, invalidSpacing == nil else { return }
         let row = lines.row(at: range.location)
-        guard row == lines.row(at: NSMaxRange(range)) else { return }
-        if let pendingLine, pendingLine.row == row {
+        let last = lines.row(at: NSMaxRange(range))
+        guard last - row < 64 else { return }
+        if let pendingLine, pendingLine.row <= row, last <= pendingLine.last {
             editingLine = pendingLine
         } else if !metricsChanged {
-            editingLine = LineEdit(row: row, height: fragmentCount(for: row))
+            let height = (row...last).reduce(0) { $0 + fragmentCount(for: $1) }
+            editingLine = LineEdit(row: row, last: last, height: height)
         }
     }
 
@@ -316,19 +333,22 @@ final class MergeThreePaneColumn: NSView {
         let oldWidth = numberWidth
         let oldCount = lines.starts.count
         let row = lines.row(at: range.location)
-        pendingLine = alreadyInStorage && editingLine?.row == row && row == lines.row(at: NSMaxRange(range))
-            && !replacement.utf8.contains(10) ? editingLine : nil
-        editingLine = nil
+        let last = lines.row(at: NSMaxRange(range))
+        if !alreadyInStorage { willEdit(range) }
         lines.replace(range, with: replacement)
+        let delta = lines.starts.count - oldCount
+        pendingLine = nil
+        if var edit = editingLine, edit.row <= row, last <= edit.last, edit.last + delta - edit.row < 64 {
+            edit.last += delta
+            pendingLine = edit
+        }
+        editingLine = nil
         metricsChanged = true
         // Offset-only edits move a paragraph with its existing spacing.
         // Rekey it without invalidating unrelated paragraphs.
         if !padding.gaps.isEmpty {
-            if oldCount != lines.starts.count {
-                setPadding(MergePanePadding())
-            } else {
-                updateSpacingOffsets()
-            }
+            padding.shift(after: row, through: last, by: delta)
+            updateSpacingOffsets()
         }
         if !alreadyInStorage {
             let value = NSAttributedString(string: replacement, attributes: attributes)
@@ -374,7 +394,6 @@ final class MergeThreePaneColumn: NSView {
                 anchor.adopted == (role == .ours ? .ours : .theirs))
             let old = index < prior.count ? prior[index] : nil
             if old?.row != first || old?.lastRow != last || old?.empty != empty {
-                pendingLine = nil
                 metricsChanged = true
             }
             return Mark(id: anchor.id, row: first, lastRow: last, empty: empty,
@@ -508,15 +527,22 @@ final class MergeThreePaneColumn: NSView {
         scroll.reflectScrolledClipView(clip)
     }
 
-    func didReflow(spacing: MergeParagraphSpacing, padding: MergePanePadding) {
+    private func setWrapping(_ wrap: Bool) {
+        guard wrap != wrapsLines else { return }
+        if wrap { unwrappedX = scroll.contentView.bounds.minX }
+        wrapsLines = wrap
+        scroll.hasHorizontalScroller = !wrap
+        textView.isHorizontallyResizable = !wrap
+    }
+
+    func didReflow(spacing: MergeParagraphSpacing, padding: MergePanePadding, wrapping wrap: Bool) {
         self.spacing = spacing
         self.padding = padding
         invalidSpacing = nil
-        if !wrapsLines {
-            unwrappedX = scroll.contentView.bounds.minX
-            wrapsLines = true
-            scroll.hasHorizontalScroller = false
-            textView.isHorizontallyResizable = false
+        setWrapping(wrap)
+        if !wrap, let manager = textView.layoutManager, let container = textView.textContainer {
+            let width = ceil(manager.usedRect(for: container).maxX) + textView.textContainerInset.width * 2
+            textView.setFrameSize(NSSize(width: max(scroll.contentSize.width, width), height: textView.frame.height))
         }
         containerWidth = textView.textContainer?.containerSize.width ?? 0
         metricsChanged = true
@@ -528,11 +554,11 @@ final class MergeThreePaneColumn: NSView {
     func prepare(wrapping wrap: Bool, deferWidth: Bool = false) {
         layoutScrollView()
         let changed = wrap != wrapsLines
-        if changed {
-            if wrap { unwrappedX = scroll.contentView.bounds.minX }
-            wrapsLines = wrap
-            scroll.hasHorizontalScroller = !wrap
-            textView.isHorizontallyResizable = !wrap
+        setWrapping(wrap)
+        // Do not speculatively typeset an entire unwrapped file in parallel
+        // with its replacement. Visible text still lays out on demand.
+        if let manager = textView.layoutManager, manager.backgroundLayoutEnabled == deferWidth {
+            manager.backgroundLayoutEnabled = !deferWidth
         }
         let width = wrap ? (deferWidth ? containerWidth : wrapWidth) : textView.maxSize.width
         if changed || width != containerWidth {
@@ -547,12 +573,26 @@ final class MergeThreePaneColumn: NSView {
         invalidateParagraphs()
         if wrap, let edit = pendingLine {
             pendingLine = nil
-            let delta = fragmentCount(for: edit.row) - edit.height
-            guard delta != 0 else { return }
+            let delta = (edit.row...edit.last).reduce(0) { $0 + fragmentCount(for: $1) } - edit.height
             visualCount += delta
             for i in marks.indices {
-                if marks[i].row > edit.row { marks[i].rawRow += delta }
-                else if marks[i].endRow > edit.row { marks[i].height += delta }
+                let mark = marks[i]
+                if mark.row > edit.last {
+                    marks[i].rawRow += delta
+                } else if mark.lastRow >= edit.row - 1 {
+                    // Deleting the final line of a conflict moves its end
+                    // to the previous paragraph, just outside the edit.
+                    if mark.row >= edit.row {
+                        marks[i].rawRow = displayRow(for: mark.row) - padding.extra(at: mark.row)
+                    }
+                    if mark.empty {
+                        marks[i].height = 0
+                    } else {
+                        let end = mark.lastRow > edit.last ? mark.rawRow + mark.height + delta :
+                            displayRow(for: mark.lastRow) - padding.extra(at: mark.lastRow) + fragmentCount(for: mark.lastRow)
+                        marks[i].height = max(1, end - marks[i].rawRow)
+                    }
+                }
             }
             needsLayout = true
             return
