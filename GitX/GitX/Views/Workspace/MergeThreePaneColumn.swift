@@ -384,7 +384,9 @@ final class MergeThreePaneColumn: NSView {
         let label: String
         switch role {
         case .ours: label = lang.t("左侧版本，只读", "Left version, read only")
-        case .result: label = lang.t("合并结果，可编辑", "Merge result, editable")
+        case .result:
+            label = textView.isEditable ? lang.t("合并结果，可编辑", "Merge result, editable")
+                                        : lang.t("合并结果，只读", "Merge result, read only")
         case .theirs: label = lang.t("右侧版本，只读", "Right version, read only")
         }
         textView.setAccessibilityLabel(label)
