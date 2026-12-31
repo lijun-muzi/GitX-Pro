@@ -35,6 +35,9 @@ struct MergeDraft: Sendable {
 
     let documentID = UUID()
     private let source: ParsedConflictFile
+    // Reconstructed conflict markers need not have the same final LF as
+    // the staged file. A normal, unresolved draft uses the marker file.
+    private let stagedTrailingLF: Bool?
     private(set) var text = ""
     private(set) var anchors: [Anchor] = []
     private(set) var isDirty = false
@@ -51,14 +54,31 @@ struct MergeDraft: Sendable {
 
     init(parsed: ParsedConflictFile) {
         source = parsed
+        stagedTrailingLF = nil
         build(choices: [:])
+    }
+
+    /// Stage 0 already contains a complete resolution. Recover only the
+    /// anchors and decisions, never rebuild the text from the old sides.
+    init(reopening snapshot: MergeReviewSnapshot, result: String) throws {
+        try Task.checkCancellation()
+        let parsed = snapshot.parsed
+        guard parsed.existsOnDisk, !parsed.isBinary, !result.utf8.contains(0) else {
+            throw MergeReviewError.unsupported
+        }
+        let recovered = try MergeDraftReopen.recover(in: parsed, result: result)
+        source = parsed
+        text = result
+        stagedTrailingLF = recovered.trailingLF
+        anchors = recovered.anchors
+        activeBlockID = anchors.first?.id
     }
 
     /// Import the in-place resolver's choices only when the worktree still matches.
     /// The snapshot may have enriched a missing diff3 base from the index.
     @discardableResult
     mutating func importChoices(from file: ParsedConflictFile) -> Bool {
-        guard !isDirty, !file.isBinary, file.existsOnDisk,
+        guard stagedTrailingLF == nil, !isDirty, !file.isBinary, file.existsOnDisk,
               file.path.utf8.elementsEqual(source.path.utf8),
               file.hasTrailingNewline == source.hasTrailingNewline,
               file.lineEnding == source.lineEnding,
@@ -227,7 +247,7 @@ struct MergeDraft: Sendable {
         guard !anchor.crossedBoundary, !anchor.edited || replacingEdits else { return nil }
 
         var target = anchor.range
-        let tail = !source.hasTrailingNewline && NSMaxRange(target) == text.utf16.count &&
+        let tail = !(stagedTrailingLF ?? source.hasTrailingNewline) && NSMaxRange(target) == text.utf16.count &&
             (anchor.ending != .ordinary || !anchors[(index + 1)...].contains { $0.ending != .ordinary })
         let beforeNewline = NSMaxRange(target) < text.utf16.count && target.length > 0
             && (text as NSString).character(at: NSMaxRange(target) - 1) != 10
