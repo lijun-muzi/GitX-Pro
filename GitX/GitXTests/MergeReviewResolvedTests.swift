@@ -3,6 +3,63 @@ import Testing
 @testable import GitX
 
 struct MergeReviewResolvedTests {
+    @Test(arguments: ["说明.txt", "说明\t[1]\n🌙.txt"])
+    func sameBasenameAcrossDirectoriesDoesNotMixUndoStages(_ name: String) async throws {
+        try await withDemo { demo in
+            let peer = "甲 线/" + name
+            let target = "乙 线/" + name
+            let pending = "丙 线/" + name
+            let repo = try await demo.conflict([peer, target, pending])
+            try await repo.stage("甲线手工结果\n", peer)
+            try await repo.stage("乙线手工结果\n", target)
+            let peerBytes = try repo.read(peer)
+            let otherStages = {
+                // Query the entire index: even a literal single-file request can
+                // return sibling REUC entries on some versions of Git.
+                let all = try await repo.git("ls-files", "--stage", "--resolve-undo", "-z")
+                return Data(all.utf8).split(separator: 0).filter { row in
+                    guard let tab = row.firstIndex(of: 9) else { return true }
+                    return !row[(tab + 1)...].elementsEqual(target.utf8)
+                }
+            }
+            for complete in [false, true] {
+                if complete { try await repo.stage("丙线手工结果\n", pending) }
+                let expected = Set(complete ? [peer, target, pending] : [peer, target])
+                let before = try await otherStages()
+                let originalIndex = try repo.index()
+                #expect(try await Set(repo.paths()) == expected)
+                let reopened = try await repo.open(target)
+                #expect(reopened.stagedResult == (complete ? reopened.ours : "乙线手工结果\n"))
+                #expect(try repo.index() == originalIndex)
+                let result = complete ? reopened.theirs : reopened.ours
+                try await reopened.saveAndStage(result: result)
+                #expect(try await Set(repo.paths()) == expected)
+                #expect(try await repo.open(target).stagedResult == result)
+                #expect(try await repo.open(peer).stagedResult == "甲线手工结果\n")
+                #expect(try await otherStages() == before)
+                #expect(try repo.read(peer) == peerBytes)
+                #expect(try repo.read(target) == Data(result.utf8))
+            }
+        }
+    }
+
+    @Test func exactPathStillRequiresValidUniqueStages() throws {
+        let target = "café/说明.txt"
+        let sibling = "cafe\u{301}/说明.txt"
+        let id = String(repeating: "a", count: 40)
+        func record(_ stage: Int, _ path: String) -> String { "100644 \(id) \(stage)\t\(path)\0" }
+        let foreign = (1...3).map { record($0, sibling) }.joined()
+        let partial = foreign + (0...2).map { record($0, target) }.joined()
+        let valid = partial + record(3, target)
+        #expect(try MergeReviewGit.parseStages(Data(valid.utf8), path: target, resolved: true).count == 4)
+        for bad in [foreign, partial, valid + record(3, target), valid + record(4, target),
+                    partial + "100644 broken 3\t\(target)\0", partial + "120000 \(id) 3\t\(target)\0"] {
+            #expect(throws: MergeReviewError.unsupported) {
+                _ = try MergeReviewGit.parseStages(Data(bad.utf8), path: target, resolved: true)
+            }
+        }
+    }
+
     @Test(arguments: [false, true])
     func reopenKeepsManualResultAndOtherEntries(linked: Bool) async throws {
         try await withDemo { demo in
