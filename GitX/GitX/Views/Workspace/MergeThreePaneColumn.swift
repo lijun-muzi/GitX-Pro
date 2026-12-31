@@ -68,7 +68,7 @@ struct MergePanePadding: Equatable {
     func extra(at row: Int) -> Int { displayRow(for: row) - row }
 }
 
-private final class MergeParagraphSpacing: NSObject, NSLayoutManagerDelegate {
+final class MergeParagraphSpacing: NSObject, NSLayoutManagerDelegate {
     var before: [Int: CGFloat] = [:]
 
     func layoutManager(_ manager: NSLayoutManager, paragraphSpacingBeforeGlyphAt index: Int,
@@ -159,6 +159,12 @@ final class MergeThreePaneColumn: NSView {
         var endRow: Int { empty ? row : lastRow + 1 }
     }
 
+    struct Geometry {
+        var marks: [Mark]
+        let rowCount: Int
+        let logicalCount: Int
+    }
+
     static let lineHeight: CGFloat = 18
     static let inset: CGFloat = 9
     let role: Role
@@ -177,8 +183,8 @@ final class MergeThreePaneColumn: NSView {
         }
     }
     private var attributes: [NSAttributedString.Key: Any] = [:]
-    private let spacing = MergeParagraphSpacing()
-    private var padding = MergePanePadding()
+    private(set) var spacing = MergeParagraphSpacing()
+    private(set) var padding = MergePanePadding()
     private var invalidSpacing: NSRange?
     private(set) var wrapsLines = false
     private var visualCount = 1
@@ -194,10 +200,14 @@ final class MergeThreePaneColumn: NSView {
     private var containerWidth: CGFloat = 0
     var rowCount: Int { visualCount }
     var largeDocument: Bool { lines.starts.count > 1_500 || (textView.textStorage?.length ?? 0) > 64 * 1024 }
+    var shouldStageResize: Bool { lines.starts.count > 160 || (textView.textStorage?.length ?? 0) > 12 * 1024 }
+    var wrapWidth: CGFloat { max(1, scroll.contentSize.width - textView.textContainerInset.width * 2) }
     private var lastOrigin: NSPoint = .zero
+    private var lastClipWidth: CGFloat = 0
     var onChoice: ((Int) -> Void)?
     var onHover: ((Int, Bool) -> Void)?
     var onScroll: (() -> Void)?
+    var onClipResize: (() -> Void)?
     var onVerticalScroll: (() -> Void)?
     override var isFlipped: Bool { true }
 
@@ -372,12 +382,16 @@ final class MergeThreePaneColumn: NSView {
         }
     }
 
-    private func updateSpacingOffsets() {
+    func spacingOffsets(for plan: MergePanePadding) -> [Int: CGFloat] {
         var before = [Int: CGFloat]()
-        for gap in padding.gaps where gap.row < lines.starts.count {
+        for gap in plan.gaps where gap.row < lines.starts.count {
             before[lines.starts[gap.row]] = CGFloat(gap.height) * Self.lineHeight
         }
-        spacing.before = before
+        return before
+    }
+
+    private func updateSpacingOffsets() {
+        spacing.before = spacingOffsets(for: padding)
     }
 
     private func setPadding(_ plan: MergePanePadding) {
@@ -416,15 +430,15 @@ final class MergeThreePaneColumn: NSView {
         return max(scroll.contentSize.height, CGFloat(count + padding.total) * Self.lineHeight + Self.inset * 2)
     }
 
-    private func layoutScrollView() {
+    func layoutScrollView() {
         scroll.frame = NSRect(x: numberOrigin + numberWidth, y: 0,
                               width: max(1, bounds.width - numberWidth - actionWidth), height: bounds.height)
     }
 
     /// TextKit's used rect excludes inter-paragraph padding. Query only block
     /// edges and visible line numbers, not every line in a large document.
-    private func fragmentRow(at offset: Int) -> Int {
-        guard let manager = textView.layoutManager else { return 0 }
+    private func fragmentRow(at offset: Int, using layout: NSLayoutManager? = nil) -> Int {
+        guard let manager = layout ?? textView.layoutManager else { return 0 }
         let glyph = manager.glyphIndexForCharacter(at: offset)
         let y = manager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil).minY
         return Int((y / Self.lineHeight).rounded())
@@ -479,6 +493,10 @@ final class MergeThreePaneColumn: NSView {
         let point = insertionPoint(at: position.offset, length: length)
         scrollVertically(to: point.y - position.screenY)
         guard !wrapsLines, position.followCaret else { return }
+        revealHorizontally(point)
+    }
+
+    private func revealHorizontally(_ point: NSPoint) {
         // A horizontal reader offset wins unless the insertion point was
         // actually visible before unwrapping and would now be clipped.
         let clip = scroll.contentView
@@ -488,7 +506,24 @@ final class MergeThreePaneColumn: NSView {
         scroll.reflectScrolledClipView(clip)
     }
 
-    func prepare(wrapping wrap: Bool) {
+    func didReflow(spacing: MergeParagraphSpacing, padding: MergePanePadding) {
+        self.spacing = spacing
+        self.padding = padding
+        invalidSpacing = nil
+        if !wrapsLines {
+            unwrappedX = scroll.contentView.bounds.minX
+            wrapsLines = true
+            scroll.hasHorizontalScroller = false
+            textView.isHorizontallyResizable = false
+        }
+        containerWidth = textView.textContainer?.containerSize.width ?? 0
+        metricsChanged = true
+        pendingLine = nil
+        textView.needsDisplay = true
+        needsLayout = true
+    }
+
+    func prepare(wrapping wrap: Bool, deferWidth: Bool = false) {
         layoutScrollView()
         let changed = wrap != wrapsLines
         if changed {
@@ -497,7 +532,7 @@ final class MergeThreePaneColumn: NSView {
             scroll.hasHorizontalScroller = !wrap
             textView.isHorizontallyResizable = !wrap
         }
-        let width = wrap ? max(1, scroll.contentSize.width - textView.textContainerInset.width * 2) : textView.maxSize.width
+        let width = wrap ? (deferWidth ? containerWidth : wrapWidth) : textView.maxSize.width
         if changed || width != containerWidth {
             pendingLine = nil
             containerWidth = width
@@ -520,27 +555,38 @@ final class MergeThreePaneColumn: NSView {
             needsLayout = true
             return
         }
+        let result = measure(using: wrap ? textView.layoutManager : nil)
+        marks = result.marks
+        visualCount = result.rowCount
+        needsLayout = true
+    }
+
+    var geometry: Geometry { Geometry(marks: marks, rowCount: visualCount, logicalCount: lines.starts.count) }
+
+    // The same calculation serves both the live column and an already
+    // typeset candidate. Only the live column owns selection and editing.
+    func measure(using manager: NSLayoutManager?) -> Geometry {
         let length = textView.textStorage?.length ?? 0
-        if wrap && length > 0 {
+        var count = lines.starts.count
+        if let manager, length > 0 {
             let trailingLF = lines.starts.last == length
             let last = lines.starts.count - (trailingLF ? 2 : 1)
-            visualCount = fragmentRow(at: length - 1) + (trailingLF ? 2 : 1) - padding.extra(at: last)
-        } else {
-            visualCount = lines.starts.count
+            count = fragmentRow(at: length - 1, using: manager) + (trailingLF ? 2 : 1) - padding.extra(at: last)
         }
-        for i in marks.indices {
-            let mark = marks[i]
-            let first = displayRow(for: mark.row) - padding.extra(at: mark.row)
-            marks[i].rawRow = first
-            if !wrap || mark.empty || lines.starts[mark.lastRow] >= length {
-                marks[i].height = mark.empty ? 0 : mark.lastRow - mark.row + 1
-            } else {
-                let end = mark.endRow < lines.starts.count ? lines.starts[mark.endRow] : length
-                let last = fragmentRow(at: end - 1) - padding.extra(at: mark.lastRow)
-                marks[i].height = max(1, last - first + 1)
-            }
+        var result = Geometry(marks: marks, rowCount: count, logicalCount: lines.starts.count)
+        for (i, mark) in marks.enumerated() {
+            result.marks[i].rawRow = mark.row
+            result.marks[i].height = mark.empty ? 0 : mark.lastRow - mark.row + 1
+            guard let manager else { continue }
+            let start = lines.starts[mark.row]
+            let first = start < length ? fragmentRow(at: start, using: manager) - padding.extra(at: mark.row) : count - 1
+            result.marks[i].rawRow = first
+            guard !mark.empty, lines.starts[mark.lastRow] < length else { continue }
+            let end = mark.endRow < lines.starts.count ? lines.starts[mark.endRow] : length
+            let last = fragmentRow(at: end - 1, using: manager) - padding.extra(at: mark.lastRow)
+            result.marks[i].height = max(1, last - first + 1)
         }
-        needsLayout = true
+        return result
     }
 
     override func layout() {
@@ -552,10 +598,22 @@ final class MergeThreePaneColumn: NSView {
         if !wrapsLines && unwrappedX > 0, let container = textView.textContainer {
             textView.layoutManager?.ensureLayout(for: container)
         }
-        let width = wrapsLines ? minimum.width : max(minimum.width, textView.frame.width)
+        // While a narrower width is being typeset, the old layout and its
+        // gutter stay active. Keep its right edge reachable, including the
+        // insertion point while continued typing supersedes a pending layout.
+        let narrowing = wrapsLines && containerWidth > wrapWidth
+        let width = wrapsLines ? max(minimum.width, containerWidth + textView.textContainerInset.width * 2)
+                               : max(minimum.width, textView.frame.width)
         let size = NSSize(width: width, height: minimum.height)
         if textView.frame.size != size { textView.setFrameSize(size) }
-        if wrapsLines && scroll.contentView.bounds.minX != 0 {
+        if narrowing {
+            let selection = textView.selectedRange()
+            if role == .result, selection.length == 0, let length = textView.textStorage?.length,
+               selection.location <= length {
+                let point = insertionPoint(at: selection.location, length: length)
+                if point.y >= scrollY && point.y < scroll.contentView.bounds.maxY { revealHorizontally(point) }
+            }
+        } else if wrapsLines && scroll.contentView.bounds.minX != 0 {
             scroll.contentView.scroll(to: NSPoint(x: 0, y: scrollY))
         } else if !wrapsLines && unwrappedX > 0 {
             scroll.contentView.scroll(to: NSPoint(x: min(unwrappedX, width - minimum.width), y: scrollY))
@@ -573,6 +631,10 @@ final class MergeThreePaneColumn: NSView {
     }
 
     @objc private func scrolled() {
+        if lastClipWidth != scroll.contentView.bounds.width {
+            lastClipWidth = scroll.contentView.bounds.width
+            onClipResize?()
+        }
         let origin = scroll.contentView.bounds.origin
         guard origin != lastOrigin else { return }
         let vertical = lastOrigin.y != origin.y

@@ -16,8 +16,9 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
     private var split: MergePaneSplit
     private var wrapsLines: Bool
     private var lastWidths: [CGFloat] = []
+    private var lastClipWidths: [CGFloat] = []
     private var measuredWidths: [CGFloat] = []
-    private var resizeWork: DispatchWorkItem?
+    private var resizeTask: Task<Void, Never>?
     private struct Composition {
         var original: NSRange
         var delta = 0
@@ -42,6 +43,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
     private var activeID: Int?
     private let history = UndoManager()
     private let status = NSTextField(labelWithString: "")
+    private var blockStatus = ""
     private let confirm = NSButton()
     private let both = NSButton()
     private let rule = NSBox()
@@ -68,6 +70,10 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
                 if let column { self?.synchronize(from: column) }
             }
             column.onScroll = { [weak self] in self?.clearFeedback() }
+            column.onClipResize = { [weak self] in
+                guard let self, !self.syncing, self.wrapsLines, !self.detached else { return }
+                self.needsLayout = true
+            }
             let source: MergeDraft.Resolution = column === left ? .ours : column === right ? .theirs : .manual
             column.onHover = { [weak self] id, entered in
                 self?.hover(id: id, source: source, entered: entered)
@@ -125,6 +131,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         guard value.documentID == documentID, !detached else { return }
         binding = draft
         if self.split != split || self.wrapsLines != wrapsLines {
+            cancelResize()
             clearFeedback()
             self.split = split
             self.wrapsLines = wrapsLines
@@ -191,14 +198,24 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         case .both: message = lang.t("已保留双方", "Accepted both")
         case .manual: message = lang.t("已确认合并结果", "Merge result confirmed")
         }
-        status.stringValue = lang.t("第 \(anchor.id) 段", "Conflict \(anchor.id)") + "  ·  " + message
-        status.toolTip = status.stringValue
+        blockStatus = lang.t("第 \(anchor.id) 段", "Conflict \(anchor.id)") + "  ·  " + message
+        updateStatus()
         both.title = lang.t("保留双方", "Keep Both")
         both.toolTip = lang.t("先插入左侧内容，再插入右侧内容", "Insert the left version followed by the right version")
         both.isEnabled = enabled && !anchor.crossedBoundary
         confirm.title = lang.t("确认此段", "Confirm Block")
         confirm.isEnabled = enabled && anchor.resolution == .pending
         if composition != nil { showInputPending() }
+    }
+
+    private func updateStatus() {
+        guard composition == nil else { return }
+        let pending = wrapsLines && !center.wrapsLines
+        let value = pending ? lang.t("正在换行，可继续编辑", "Wrapping lines. You can keep editing.") + "  ·  " + blockStatus
+                            : blockStatus
+        guard value != status.stringValue else { return }
+        status.stringValue = value
+        status.toolTip = value
     }
 
     private func showInputPending() {
@@ -215,37 +232,35 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
         let sizes = split.widths(for: bounds.width)
         let widths = [sizes.left, sizes.center, sizes.right]
         let height = max(0, bounds.height - barHeight)
-        let resizing = !lastWidths.isEmpty && lastWidths != widths
-        let toggling = wrapsLines != center.wrapsLines
-        if resizing || toggling || height != center.bounds.height { clearFeedback() }
-        if toggling || !wrapsLines {
-            cancelResize()
-        } else if resizing && columns.contains(where: \.largeDocument) {
-            // Keep the clips and headings moving together. Reflow expensive
-            // documents once after successive drag events have settled.
-            cancelResize()
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.detached else { return }
-                self.resizeWork = nil
-                self.needsLayout = true
-            }
-            resizeWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.07, execute: work)
-        }
-        lastWidths = widths
-        let reflow = resizeWork == nil && (toggling || (wrapsLines && measuredWidths != widths))
-        let position = reflow && !locateOnLayout ? center.viewport() : nil
+        let heightChanged = height != center.bounds.height
         var x: CGFloat = 0
         for (column, width) in zip(columns, widths) {
             column.frame = NSRect(x: x, y: 0, width: width, height: height)
-            if width > 0, resizeWork == nil { column.prepare(wrapping: wrapsLines) }
+            column.layoutScrollView()
             x += width
         }
-        if resizeWork == nil {
-            measuredWidths = widths
-            alignConflicts()
+        // A change to the system scroller style can also resize the clip
+        // without changing the outer split or even the window frame.
+        let clips = columns.map(\.wrapWidth)
+        let resizing = !lastWidths.isEmpty && (lastWidths != widths || lastClipWidths != clips)
+        let toggling = wrapsLines != center.wrapsLines
+        if resizing || heightChanged { clearFeedback() }
+        if resizing || !wrapsLines { cancelResize() }
+        lastWidths = widths
+        lastClipWidths = clips
+        let staging = wrapsLines && widths.allSatisfy { $0 > 0 } && (toggling
+            ? columns.contains(where: \.largeDocument)
+            : measuredWidths != clips && columns.contains(where: \.shouldStageResize))
+        let reflow = !staging && (toggling || (wrapsLines && measuredWidths != clips))
+        let position = reflow && !locateOnLayout ? center.viewport() : nil
+        for column in columns where column.bounds.width > 0 {
+            column.prepare(wrapping: staging ? column.wrapsLines : wrapsLines, deferWidth: staging)
         }
+        updateStatus()
+        if !staging { measuredWidths = columns.map(\.wrapWidth) }
+        alignConflicts()
         columns.forEach { $0.layoutSubtreeIfNeeded() }
+        if staging && !composing && resizeTask == nil { scheduleResize(clips) }
         if let position {
             center.restore(position)
             syncing = false
@@ -269,25 +284,79 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
     }
 
     private func cancelResize() {
-        resizeWork?.cancel()
-        resizeWork = nil
+        resizeTask?.cancel()
+        resizeTask = nil
+    }
+
+    private func scheduleResize(_ widths: [CGFloat]) {
+        let expected = revision
+        resizeTask = Task { @MainActor [weak self] in
+            // Coalesce events from the same frame. Each turn then advances
+            // the changed columns in rotation for at most a few milliseconds.
+            try? await Task.sleep(nanoseconds: 16_000_000)
+            guard !Task.isCancelled, let panes = self?.columns else { return }
+            var work = panes.map { pane in
+                pane.textView.textContainer?.containerSize.width == pane.wrapWidth ? nil : MergeThreePaneReflow(pane)
+            }
+            defer { work.forEach { $0?.discard() } }
+            await MergeThreePaneReflow.typeset(work)
+            guard !Task.isCancelled else { return }
+            // Different wrapping can add or remove virtual spacing even in
+            // the third, unchanged column. Prepare that spacing before the
+            // swap too, so restoring a scrolled viewport never lays out a tail.
+            let metrics = panes.indices.map { work[$0]?.geometry ?? panes[$0].geometry }
+            let plans = Self.alignment(metrics, wrapped: true).plans
+            for i in panes.indices where panes[i].padding != plans[i] {
+                if work[i] == nil && panes[i].spacing.before != panes[i].spacingOffsets(for: plans[i]) {
+                    work[i] = MergeThreePaneReflow(panes[i])
+                }
+                work[i]?.align(to: plans[i])
+            }
+            await MergeThreePaneReflow.typeset(work)
+            guard let self, !Task.isCancelled else { return }
+            self.resizeTask = nil
+            guard !self.detached, !self.composing, self.wrapsLines, self.lastClipWidths == widths,
+                  self.revision == expected else { return }
+            guard self.columns.map(\.wrapWidth) == widths else {
+                self.needsLayout = true
+                return
+            }
+            let position = self.center.viewport()
+            self.syncing = true
+            self.applying = true
+            self.clearFeedback()
+            work.forEach { $0?.install() }
+            self.measuredWidths = widths
+            self.needsLayout = true
+            self.layoutSubtreeIfNeeded()
+            if let position { self.center.restore(position) }
+            self.applying = false
+            self.syncing = false
+            self.synchronize(from: self.center)
+        }
     }
 
     private func alignConflicts() {
         let panes = columns
+        let (plans, starts) = Self.alignment(panes.map(\.geometry), wrapped: center.wrapsLines)
+        for j in panes.indices { panes[j].align(plans[j], starts: starts) }
+    }
+
+    private static func alignment(_ panes: [MergeThreePaneColumn.Geometry], wrapped: Bool)
+        -> (plans: [MergePanePadding], starts: [Int]) {
+        var plans = Array(repeating: MergePanePadding(), count: panes.count)
+        let conflicts = panes[1].marks
         // A manual edit can merge two logical blocks onto a single text line.
         // Never insert spacing inside a line or invent a missing side range.
         guard panes.allSatisfy({ pane in
-            pane.marks.count == center.marks.count && zip(pane.marks, pane.marks.dropFirst()).allSatisfy {
+            pane.marks.count == conflicts.count && zip(pane.marks, pane.marks.dropFirst()).allSatisfy {
                 $0.endRow <= $1.row
             }
         }) else {
-            for pane in panes { pane.align(MergePanePadding(), starts: []) }
-            return
+            return (plans, [])
         }
-        var plans = Array(repeating: MergePanePadding(), count: panes.count)
         var starts = [Int]()
-        for i in center.marks.indices {
+        for i in conflicts.indices {
             var first = 0, height = 1
             for j in panes.indices {
                 let mark = panes[j].marks[i]
@@ -301,13 +370,13 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
                 plans[j].pad(before: mark.endRow, from: mark.rawRow + mark.height, to: first + height)
             }
         }
-        if wrapsLines {
+        if wrapped {
             let end = panes.indices.map { panes[$0].rowCount + plans[$0].total }.max() ?? 0
             for j in panes.indices {
-                plans[j].pad(before: panes[j].lines.starts.count, from: panes[j].rowCount, to: end)
+                plans[j].pad(before: panes[j].logicalCount, from: panes[j].rowCount, to: end)
             }
         }
-        for j in panes.indices { panes[j].align(plans[j], starts: starts) }
+        return (plans, starts)
     }
 
     private func locateActiveBlock(resetHorizontal: Bool = false, preferredY: CGFloat? = nil) {
@@ -482,6 +551,7 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
             // Keep marked text local to AppKit. In particular a save shortcut
             // must never see the intermediate spelling or a partial undo.
             clearFeedback()
+            cancelResize()
             if composition == nil {
                 columns.forEach { $0.inputPending = true }
                 showInputPending()
@@ -521,7 +591,10 @@ final class MergeThreePaneHost: NSView, NSTextViewDelegate, NSTextStorageDelegat
             textView.insertText(normalized, replacementRange: affectedCharRange)
             return false
         }
-        if textView === center.textView { center.willEdit(affectedCharRange) }
+        if textView === center.textView {
+            cancelResize()
+            center.willEdit(affectedCharRange)
+        }
         return true
     }
 
