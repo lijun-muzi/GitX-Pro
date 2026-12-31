@@ -173,6 +173,48 @@ struct MergeDraftTests {
         }
     }
 
+    @Test(arguments: [598, 780])
+    @MainActor func nativeBaselinesAlignWithoutAddingTextOrScrollingOnReselect(height: Int) throws {
+        let prefix = String(repeating: "sky\n", count: 11)
+        let suffix = String(repeating: "nebula\n", count: 14)
+        let left = prefix + "// start 🪐\nleft\nleft 2\ncommon\nalpha\nend\n" + suffix
+        let right = prefix + "// start 🪐\nright\ncommon\nbeta\nend\n" + suffix
+        let snapshot = MergeReviewSnapshot(
+            parsed: parsed(prefix + example + suffix), ours: left, theirs: right,
+            oursRanges: [1: (left as NSString).range(of: "left\nleft 2"), 2: (left as NSString).range(of: "alpha")],
+            theirsRanges: [1: (right as NSString).range(of: "right"), 2: (right as NSString).range(of: "beta")]
+        )
+        var draft = MergeDraft(snapshot: snapshot)
+        let view = MergeThreePaneHost(snapshot: snapshot, draft: Binding(get: { draft }, set: { draft = $0 }),
+                                      lang: .zhHans, enabled: true)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 1020, height: height)
+        view.layoutSubtreeIfNeeded()
+        let columns = [view.left, view.center, view.right]
+        for choice in [MergeDraft.Resolution.ours, .theirs] {
+            view.left.scrollVertically(to: 8)
+            let position = view.left.scrollY
+            view.accept(choice, id: 1)
+            view.layoutSubtreeIfNeeded()
+            #expect(abs(view.left.scrollY - position) < 0.5)
+            #expect(columns.map { $0.textView.string } == [left, draft.text, right])
+            for column in columns {
+                #expect(column.lines.starts == MergeLineMap(column.textView.string).starts)
+            }
+            for i in 0...1 {
+                let baselines = try columns.map { column -> CGFloat in
+                    let manager = try #require(column.textView.layoutManager)
+                    let offset = column.lines.starts[column.marks[i].row]
+                    let glyph = manager.glyphIndexForCharacter(at: offset)
+                    let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                    return fragment.minY + manager.location(forGlyphAt: glyph).y
+                        + column.textView.textContainerOrigin.y - column.scrollY
+                }
+                #expect(baselines.max()! - baselines.min()! < 0.5)
+            }
+        }
+    }
+
     @Test @MainActor func nativeEditsComposeWithArrowsAndUndoWithoutCrossingFiles() throws {
         let left = "// start 🪐\nleft\nleft 2\ncommon\nalpha\nend\n"
         let right = "// start 🪐\nright\ncommon\nbeta\nend\n"

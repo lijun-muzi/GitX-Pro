@@ -33,9 +33,61 @@ struct MergeLineMap {
     }
 }
 
+/// Virtual rows participate in layout only. The text storage, UTF-16 offsets,
+/// copy/paste and undo all continue to use the original characters.
+struct MergePanePadding: Equatable {
+    struct Gap: Equatable {
+        var row: Int
+        var height: Int
+        var cumulative: Int
+    }
+
+    private(set) var gaps: [Gap] = []
+    var total: Int { gaps.last?.cumulative ?? 0 }
+
+    mutating func pad(before row: Int, to displayRow: Int) {
+        let extra = displayRow - row - total
+        guard extra > 0 else { return }
+        if gaps.last?.row == row {
+            gaps[gaps.count - 1].height += extra
+            gaps[gaps.count - 1].cumulative += extra
+        } else {
+            gaps.append(Gap(row: row, height: extra, cumulative: total + extra))
+        }
+    }
+
+    func displayRow(for row: Int) -> Int {
+        var low = 0, high = gaps.count
+        while low < high {
+            let mid = (low + high) / 2
+            if gaps[mid].row <= row { low = mid + 1 } else { high = mid }
+        }
+        return row + (low > 0 ? gaps[low - 1].cumulative : 0)
+    }
+}
+
+private final class MergeParagraphSpacing: NSObject, NSLayoutManagerDelegate {
+    var before: [Int: CGFloat] = [:]
+
+    func layoutManager(_ manager: NSLayoutManager, paragraphSpacingBeforeGlyphAt index: Int,
+                       withProposedLineFragmentRect rect: NSRect) -> CGFloat {
+        guard !before.isEmpty else { return 0 }
+        return before[manager.characterIndexForGlyph(at: index)] ?? 0
+    }
+}
+
 final class MergePaneTextView: NSTextView {
     var localUndo: UndoManager?
     override var undoManager: UndoManager? { localUndo ?? super.undoManager }
+
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        var caret = rect
+        if caret.height > MergeThreePaneColumn.lineHeight {
+            caret.origin.y = caret.maxY - MergeThreePaneColumn.lineHeight
+            caret.size.height = MergeThreePaneColumn.lineHeight
+        }
+        super.drawInsertionPoint(in: caret, color: color, turnedOn: flag)
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
@@ -60,6 +112,8 @@ final class MergeThreePaneColumn: NSView {
         let empty: Bool
         let resolution: MergeDraft.Resolution
         let crossedBoundary: Bool
+        var displayRow: Int
+        var height: Int { empty ? 0 : lastRow - row + 1 }
     }
 
     static let lineHeight: CGFloat = 18
@@ -74,6 +128,9 @@ final class MergeThreePaneColumn: NSView {
     private var lang: AppLanguage = .zhHans
     private var canReview = true
     private var attributes: [NSAttributedString.Key: Any] = [:]
+    private let spacing = MergeParagraphSpacing()
+    private var padding = MergePanePadding()
+    private var invalidateSpacing = false
     private var lastY: CGFloat = 0
     var onChoice: ((Int) -> Void)?
     var onVerticalScroll: (() -> Void)?
@@ -84,6 +141,7 @@ final class MergeThreePaneColumn: NSView {
     private var numberOrigin: CGFloat { role == .ours ? 0 : actionWidth }
     private var actionOrigin: CGFloat { role == .ours ? bounds.width - actionWidth : 0 }
     var scrollY: CGFloat { scroll.contentView.bounds.minY }
+    var maximumScrollY: CGFloat { max(0, textView.frame.height - scroll.contentView.bounds.height) }
 
     init(role: Role) {
         self.role = role
@@ -136,6 +194,7 @@ final class MergeThreePaneColumn: NSView {
         textView.textContainer?.containerSize = textView.maxSize
         textView.textContainer?.lineFragmentPadding = 0
         textView.layoutManager?.usesFontLeading = false
+        textView.layoutManager?.delegate = spacing
         scroll.documentView = textView
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
@@ -177,19 +236,49 @@ final class MergeThreePaneColumn: NSView {
                   range.location != NSNotFound else { return nil }
             let first = lines.row(at: range.location)
             let last = lines.row(at: max(range.location, NSMaxRange(range) - 1))
-            return Mark(id: anchor.id, row: first, lastRow: last, empty: range.length == 0,
-                        resolution: anchor.resolution, crossedBoundary: anchor.crossedBoundary)
+            let empty: Bool
+            switch role {
+            case .ours: empty = anchor.block.oursLines.isEmpty
+            case .theirs: empty = anchor.block.theirsLines.isEmpty
+            case .result: empty = range.length == 0
+            }
+            return Mark(id: anchor.id, row: first, lastRow: last, empty: empty,
+                        resolution: anchor.resolution, crossedBoundary: anchor.crossedBoundary, displayRow: first)
+        }
+    }
+
+    func align(_ plan: MergePanePadding, starts: [Int]) {
+        for index in marks.indices where index < starts.count {
+            marks[index].displayRow = starts[index]
+        }
+        var before = [Int: CGFloat]()
+        for gap in plan.gaps where gap.row < lines.starts.count {
+            before[lines.starts[gap.row]] = CGFloat(gap.height) * Self.lineHeight
+        }
+        if padding != plan || spacing.before != before {
+            padding = plan
+            spacing.before = before
+            // NSTextStorage can still be processing an IME edit. Invalidate
+            // layout later, never mutate its contents from the delegate.
+            invalidateSpacing = true
+            needsLayout = true
         }
         updateButtons()
         needsDisplay = true
     }
 
     private var documentHeight: CGFloat {
-        max(scroll.contentSize.height, CGFloat(lines.starts.count) * Self.lineHeight + Self.inset * 2)
+        max(scroll.contentSize.height, CGFloat(lines.starts.count + padding.total) * Self.lineHeight + Self.inset * 2)
     }
 
     override func layout() {
         super.layout()
+        if invalidateSpacing {
+            invalidateSpacing = false
+            let full = NSRange(location: 0, length: textView.textStorage?.length ?? 0)
+            textView.layoutManager?.invalidateLayout(forCharacterRange: full, actualCharacterRange: nil)
+            textView.needsDisplay = true
+        }
         scroll.frame = NSRect(x: numberOrigin + numberWidth, y: 0,
                               width: max(1, bounds.width - numberWidth - actionWidth), height: bounds.height)
         let minimum = NSSize(width: scroll.contentSize.width, height: documentHeight)
@@ -201,7 +290,7 @@ final class MergeThreePaneColumn: NSView {
 
     func scrollVertically(to offset: CGFloat) {
         let clip = scroll.contentView
-        let target = min(max(0, offset.rounded()), max(0, textView.frame.height - clip.bounds.height))
+        let target = min(max(0, offset.rounded()), maximumScrollY)
         guard abs(target - scrollY) > 0.25 else { return }
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: target))
         scroll.reflectScrolledClipView(clip)
@@ -226,11 +315,11 @@ final class MergeThreePaneColumn: NSView {
         guard bounds.width > 0, bounds.height > 0 else { return }
         var visible: [Int: Mark] = [:]
         for mark in marks {
-            let top = y(for: mark.row) - scrollY
+            let top = y(for: mark.displayRow) - scrollY
             guard top + Self.lineHeight > 0, top < bounds.height else { continue }
             // Consecutive deletions can share one insertion point. Navigation
             // brings the active choice to the front, without overlapping controls.
-            if visible[mark.row] == nil || activeID == mark.id { visible[mark.row] = mark }
+            if visible[mark.displayRow] == nil || activeID == mark.id { visible[mark.displayRow] = mark }
         }
         let ids = Set(visible.values.map(\.id))
         for id in buttons.keys where !ids.contains(id) { buttons.removeValue(forKey: id)?.removeFromSuperview() }
@@ -250,7 +339,7 @@ final class MergeThreePaneColumn: NSView {
                 addSubview(button)
                 buttons[mark.id] = button
             }
-            button.frame = NSRect(x: actionOrigin + 1, y: y(for: mark.row) - scrollY,
+            button.frame = NSRect(x: actionOrigin + 1, y: y(for: mark.displayRow) - scrollY,
                                   width: actionWidth - 2, height: Self.lineHeight)
             let title: String
             let symbol: String
@@ -265,7 +354,7 @@ final class MergeThreePaneColumn: NSView {
                 title = mark.resolution == .pending
                     ? lang.t("确认第 \(mark.id) 段的结果", "Confirm conflict \(mark.id)")
                     : lang.t("第 \(mark.id) 段已解决", "Conflict \(mark.id) resolved")
-                symbol = mark.resolution == .pending ? "checkmark.circle" : "checkmark.circle.fill"
+                symbol = mark.resolution == .pending ? "circle.dashed" : "checkmark.circle.fill"
             }
             button.isEnabled = canReview && (role == .result ? mark.resolution == .pending : !mark.crossedBoundary)
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
@@ -294,7 +383,7 @@ final class MergeThreePaneColumn: NSView {
         NSColor.labelColor.withAlphaComponent(0.035).setFill()
         NSRect(x: numberOrigin, y: 0, width: numberWidth, height: bounds.height).fill()
         for mark in marks {
-            let top = y(for: mark.row) - scrollY
+            let top = y(for: mark.displayRow) - scrollY
             let height = CGFloat(mark.lastRow - mark.row + 1) * Self.lineHeight
             guard top + height >= dirtyRect.minY, top <= dirtyRect.maxY else { continue }
             let color = tint(mark)
@@ -312,16 +401,20 @@ final class MergeThreePaneColumn: NSView {
         }
         let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         let numbers: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.secondaryLabelColor]
-        let first = max(0, Int((dirtyRect.minY + scrollY - Self.inset) / Self.lineHeight))
-        let end = min(lines.starts.count, Int((dirtyRect.maxY + scrollY - Self.inset) / Self.lineHeight) + 1)
-        if first < end {
-            for row in first..<end {
-                let label = String(row + 1) as NSString
-                let size = label.size(withAttributes: numbers)
-                label.draw(at: NSPoint(x: numberOrigin + numberWidth - size.width - 7,
-                                       y: y(for: row) - scrollY + (Self.lineHeight - size.height) / 2),
-                           withAttributes: numbers)
-            }
+        let firstVisible = max(0, Int((dirtyRect.minY + scrollY - Self.inset) / Self.lineHeight))
+        var low = 0, high = lines.starts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if padding.displayRow(for: mid) < firstVisible { low = mid + 1 } else { high = mid }
+        }
+        for row in low..<lines.starts.count {
+            let top = y(for: padding.displayRow(for: row)) - scrollY
+            if top >= dirtyRect.maxY { break }
+            let label = String(row + 1) as NSString
+            let size = label.size(withAttributes: numbers)
+            label.draw(at: NSPoint(x: numberOrigin + numberWidth - size.width - 7,
+                                   y: top + (Self.lineHeight - size.height) / 2),
+                       withAttributes: numbers)
         }
         NSColor.separatorColor.setFill()
         NSRect(x: numberOrigin + numberWidth - 1, y: 0, width: 1, height: bounds.height).fill()
