@@ -8,16 +8,19 @@ struct MergeReviewSnapshot: Sendable {
     let theirs: String
     let oursRanges: [Int: NSRange]
     let theirsRanges: [Int: NSRange]
+    /// The last staged resolution in LF form, including any final newline.
+    let stagedResult: String?
     private var source: MergeReviewSource?
 
     /// Construct a read-only sample without binding it to a workspace.
     init(parsed: ParsedConflictFile, ours: String, theirs: String,
-         oursRanges: [Int: NSRange], theirsRanges: [Int: NSRange]) {
+         oursRanges: [Int: NSRange], theirsRanges: [Int: NSRange], stagedResult: String? = nil) {
         self.parsed = parsed
         self.ours = ours
         self.theirs = theirs
         self.oursRanges = oursRanges
         self.theirsRanges = theirsRanges
+        self.stagedResult = stagedResult
     }
 
     static func load(repoPath: String, filePath: String) async throws -> MergeReviewSnapshot {
@@ -27,6 +30,26 @@ struct MergeReviewSnapshot: Sendable {
     static func load(repoPath: String, filePath: String, runner: GitRunner) async throws -> MergeReviewSnapshot {
         let source = try await MergeReviewSource(repoPath: repoPath, path: filePath, runner: runner)
         var snapshot = try await source.snapshot()
+        snapshot.source = source
+        return snapshot
+    }
+
+    static func resolvedPaths(repoPath: String) async throws -> [String] {
+        try await resolvedPaths(repoPath: repoPath, runner: .shared)
+    }
+
+    static func resolvedPaths(repoPath: String, runner: GitRunner) async throws -> [String] {
+        try await MergeReviewResolved.paths(in: repoPath, runner: runner)
+    }
+
+    static func loadResolved(repoPath: String, filePath: String) async throws -> MergeReviewSnapshot {
+        try await loadResolved(repoPath: repoPath, filePath: filePath, runner: .shared)
+    }
+
+    static func loadResolved(repoPath: String, filePath: String, runner: GitRunner) async throws -> MergeReviewSnapshot {
+        let source = try await MergeReviewSource(repoPath: repoPath, path: filePath, runner: runner, reopening: true)
+        var snapshot = try await source.snapshot()
+        try await source.verifyOriginal()
         snapshot.source = source
         return snapshot
     }
@@ -46,9 +69,16 @@ struct MergeReviewSnapshot: Sendable {
 
 enum MergeReviewError: LocalizedError, Equatable {
     case unsupported, tooLarge, mixedEndings, unaligned, changed, markers, locked, notSaved, interrupted
+    case unstaged, unavailable
 
     var errorDescription: String? {
         switch self {
+        case .unstaged:
+            return L10n.t("此文件暂存后又有改动。请先保留或处理未暂存的改动，再重新解决冲突。",
+                          "This file has changed since it was staged. Preserve or handle the unstaged changes before reopening it.")
+        case .unavailable:
+            return L10n.t("当前合并已结束或缺少匹配的冲突记录，无法重新解决此文件。请刷新后重试。",
+                          "The merge ended or its conflict records no longer match this file. Refresh before reopening it.")
         case .unsupported:
             return L10n.t("冲突详情仅支持两侧都存在的普通 UTF-8 文本。请返回原冲突处理界面。",
                           "Conflict Details requires regular UTF-8 text files on both sides. Use the existing conflict controls.")

@@ -53,22 +53,35 @@ extension MergeReviewSource {
         try await install(content, indexDir: dir, prepared: name, stillCurrent: stillCurrent)
     }
 
-    private func verifyOriginal() async throws {
+    func verifyOriginal() async throws {
         do {
-            guard try await git.stages() == stages, try matchesOriginal() else { throw MergeReviewError.changed }
+            try await verifyIndex()
+            guard try matchesOriginal() else { throw MergeReviewError.changed }
         } catch {
             try Task.checkCancellation()
             throw MergeReviewError.changed
         }
     }
 
-    private func stageWorkingFile(in alternate: String) async throws {
+    private func verifyIndex() async throws {
+        guard try await git.stages(resolved: resolution != nil) == stages else { throw MergeReviewError.changed }
+        if let resolution { try await resolution.merge.verify(git) }
+    }
+
+    private func stageWorkingFile(in alternate: String, content: Data) async throws {
         // Stage the installed inode, including its stat data, via the literal path.
         // --cacheinfo leaves zero timestamps, which breaks an immediate merge --abort.
         // --update requires an existing entry and respects the stage-2 mode if
         // core.fileMode is off. A missing private index cannot add a new path.
         // A post-index-change hook must not mutate this private copy behind our back.
         try await git.run(["-c", "core.hooksPath=/dev/null", "add", "--update", "--", git.path], index: alternate)
+        if resolution != nil {
+            var prepared = try await git.stages(resolved: true, index: alternate)
+            let result = prepared.removeValue(forKey: 0)
+            guard prepared == stages.filter({ $0.key != 0 }),
+                  result != stages[0] || content == original.bytes else { throw MergeReviewError.notSaved }
+            return
+        }
         let staged = try await git.run(["ls-files", "-s", "-z", "--", git.path], index: alternate)
         guard let tab = staged.firstIndex(of: 9),
               staged[(tab + 1)...].elementsEqual((git.path + "\0").utf8) else { throw MergeReviewError.notSaved }
@@ -120,10 +133,11 @@ extension MergeReviewSource {
         }
         do {
             guard unchanged() else { throw MergeReviewError.changed }
-            try await stageWorkingFile(in: git.dir + "/" + prepared)
+            try await stageWorkingFile(in: git.dir + "/" + prepared, content: content)
             // A clean filter can run arbitrary work. Recheck the original index,
             // its lock, the displaced file and the new working file afterwards.
-            guard try await git.stages() == stages, unchanged() else { throw MergeReviewError.changed }
+            try await verifyIndex()
+            guard unchanged() else { throw MergeReviewError.changed }
             try Task.checkCancellation()
             guard renameat(indexDir, prepared, indexDir, "index") == 0 else { throw MergeReviewError.notSaved }
         } catch {

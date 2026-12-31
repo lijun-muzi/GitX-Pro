@@ -10,22 +10,36 @@ struct MergeReviewSource: Sendable {
     let stages: [Int: Stage]
     let operation: [Data?]
     let forInlineEditor: Bool
+    let resolution: MergeReviewResolved?
 
     struct Stage: Equatable, Sendable {
         let mode: String
         let oid: String
     }
 
-    init(repoPath: String, path: String, runner: GitRunner, forInlineEditor: Bool = false) async throws {
+    static func accepts(path: String) -> Bool {
+        !path.isEmpty && !path.utf8.contains(0) &&
+            path.utf8.split(separator: 47, omittingEmptySubsequences: false).allSatisfy {
+                let part = String(decoding: $0, as: UTF8.self)
+                return !part.isEmpty && part != "." && part != ".." && part.lowercased() != ".git"
+            }
+    }
+
+    init(repoPath: String, path: String, runner: GitRunner, forInlineEditor: Bool = false,
+         reopening: Bool = false) async throws {
         try Task.checkCancellation()
-        guard repoPath.hasPrefix("/"), !repoPath.utf8.contains(0), !path.utf8.contains(0),
-              path.utf8.split(separator: 47, omittingEmptySubsequences: false).allSatisfy({
-                  let part = String(decoding: $0, as: UTF8.self)
-                  return !part.isEmpty && part != "." && part != ".." && part.lowercased() != ".git"
-              }), let dir = GitService.resolveGitDirectory(at: repoPath) else { throw MergeReviewError.unsupported }
+        guard repoPath.hasPrefix("/"), !repoPath.utf8.contains(0), Self.accepts(path: path),
+              let dir = GitService.resolveGitDirectory(at: repoPath) else { throw MergeReviewError.unsupported }
         git = MergeReviewGit(repo: repoPath, dir: dir, path: path, runner: runner)
         operation = try git.operation()
-        stages = try await git.stages()
+        if reopening {
+            let resolved = try await MergeReviewResolved.file(git)
+            resolution = resolved
+            stages = resolved.stages
+        } else {
+            resolution = nil
+            stages = try await git.stages()
+        }
         self.forInlineEditor = forInlineEditor
         original = try MergeReviewFile(repo: repoPath, path: path, read: forInlineEditor ? .inline : .bounded)
     }
@@ -54,10 +68,22 @@ struct MergeReviewSource: Sendable {
 
     func snapshot() async throws -> MergeReviewSnapshot {
         let text = try Self.text(original.bytes)
-        let versions = try await git.blobs(stages)
+        var names = stages.values.map(\.oid)
+        if let resolution { names.append(resolution.conflict.oid) }
+        let blobs = try await git.blobs(names, limit: names.count * (Self.byteLimit + 128))
+        let versions = try stages.mapValues { entry in
+            guard let data = blobs[entry.oid] else { throw MergeReviewError.unsupported }
+            return try Self.text(data).replacingOccurrences(of: "\r\n", with: "\n")
+        }
         guard let ours = versions[2], let theirs = versions[3] else { throw MergeReviewError.unsupported }
-        var parsed = try parseWorkingText(text)
-        let alignment = try await MergeReviewAlignment(git: git, parsed: parsed, versions: versions)
+        var parsed: ParsedConflictFile
+        if let resolution {
+            parsed = try await resolution.parse(git: git, original: original, text: text, blobs: blobs)
+        } else {
+            parsed = try parseWorkingText(text)
+        }
+        let alignment = try await MergeReviewAlignment(git: git, parsed: parsed,
+                                                       versions: versions.filter { (1...3).contains($0.key) })
         // Reuse the actual working context, including clean merges and manual edits.
         for index in parsed.segments.indices {
             guard case .conflict(let block) = parsed.segments[index], block.baseLines == nil,
@@ -70,7 +96,8 @@ struct MergeReviewSource: Sendable {
         }
         try Task.checkCancellation()
         return MergeReviewSnapshot(parsed: parsed, ours: ours, theirs: theirs,
-                                   oursRanges: alignment.ours, theirsRanges: alignment.theirs)
+                                   oursRanges: alignment.ours, theirsRanges: alignment.theirs,
+                                   stagedResult: versions[0])
     }
 
     /// Git can insert LF-only markers into a CRLF file (and vice versa).
@@ -120,40 +147,41 @@ struct MergeReviewGit: Sendable {
         }
     }
 
-    func stages() async throws -> [Int: MergeReviewSource.Stage] {
-        let data = try await run(["ls-files", "--unmerged", "-z", "--", path])
+    func stages(resolved: Bool = false, index: String? = nil) async throws -> [Int: MergeReviewSource.Stage] {
+        let flags = resolved ? ["--stage", "--resolve-undo"] : ["--unmerged"]
+        let data = try await run(["ls-files"] + flags + ["-z", "--", path], index: index)
         var stages = [Int: MergeReviewSource.Stage]()
         for row in data.split(separator: 0) {
             guard let tab = row.firstIndex(of: 9),
                   row.suffix(from: tab + 1).elementsEqual(path.utf8) else { throw MergeReviewError.unsupported }
             let fields = String(decoding: row[..<tab], as: UTF8.self).split(separator: " ")
             guard fields.count == 3, ["100644", "100755"].contains(fields[0]),
-                  let stage = Int(fields[2]), (1...3).contains(stage), stages[stage] == nil else {
+                  let stage = Int(fields[2]), (0...3).contains(stage), stages[stage] == nil else {
                 throw MergeReviewError.unsupported
             }
             stages[stage] = .init(mode: String(fields[0]), oid: String(fields[1]))
         }
-        guard stages[2] != nil, stages[3] != nil else { throw MergeReviewError.unsupported }
+        guard stages[2] != nil, stages[3] != nil, (stages[0] != nil) == resolved else {
+            throw MergeReviewError.unsupported
+        }
         return stages
     }
 
-    func blobs(_ stages: [Int: MergeReviewSource.Stage]) async throws -> [Int: String] {
-        let entries = stages.sorted { $0.key < $1.key }
-        let input = Data(entries.map { "\($0.value.oid)\n" }.joined().utf8)
-        let data = try await run(["cat-file", "--batch"], input: input,
-                                 limit: entries.count * (MergeReviewSource.byteLimit + 128))
-        var result = [Int: String]()
+    func blobs(_ names: [String], limit: Int) async throws -> [String: Data] {
+        let entries = Set(names)
+        let input = Data(entries.map { "\($0)\n" }.joined().utf8)
+        let data = try await run(["cat-file", "--batch"], input: input, limit: limit)
+        var result = [String: Data]()
         var start = 0
-        for (stage, entry) in entries {
+        for oid in entries {
             guard let newline = data[start...].firstIndex(of: 10) else { throw MergeReviewError.unsupported }
             let header = String(decoding: data[start..<newline], as: UTF8.self).split(separator: " ")
-            guard header.count == 3, header[0] == entry.oid, header[1] == "blob",
+            guard header.count == 3, header[0] == oid, header[1] == "blob",
                   let size = Int(header[2]), size >= 0, size < data.count - newline - 1 else {
                 throw MergeReviewError.unsupported
             }
             let end = newline + 1 + size
-            let text = try MergeReviewSource.text(data[(newline + 1)..<end])
-            result[stage] = text.replacingOccurrences(of: "\r\n", with: "\n")
+            result[oid] = data[(newline + 1)..<end]
             start = end + 1
         }
         return result
